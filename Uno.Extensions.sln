@@ -186,6 +186,7 @@ EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Uno.Extensions.Aspire.DevServer", "src\Uno.Extensions.Aspire.DevServer\Uno.Extensions.Aspire.DevServer.csproj", "{09870243-49FA-4B46-BDB4-0DD2FADB5092}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Uno.Extensions.Aspire.Bridge.CompileCheck", "src\Uno.Extensions.Aspire.Bridge.CompileCheck\Uno.Extensions.Aspire.Bridge.CompileCheck.csproj", "{63379FE0-28F1-47BA-879A-43768A2BBE8F}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Uno.Extensions.Hosting.Tests", "src\Uno.Extensions.Hosting.Tests\Uno.Extensions.Hosting.Tests.csproj", "{65E792C0-B0AC-41D2-9722-9BC9D52F0AD4}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -1151,6 +1152,22 @@ Global
 		{63379FE0-28F1-47BA-879A-43768A2BBE8F}.Release|x64.Build.0 = Release|Any CPU
 		{63379FE0-28F1-47BA-879A-43768A2BBE8F}.Release|x86.ActiveCfg = Release|Any CPU
 		{63379FE0-28F1-47BA-879A-43768A2BBE8F}.Release|x86.Build.0 = Release|Any CPU
+		{65E792C0-B0AC-41D2-9722-9BC9D52F0AD4}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{65E792C0-B0AC-41D2-9722-9BC9D52F0AD4}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{65E792C0-B0AC-41D2-9722-9BC9D52F0AD4}.Debug|arm64.ActiveCfg = Debug|Any CPU
+		{65E792C0-B0AC-41D2-9722-9BC9D52F0AD4}.Debug|arm64.Build.0 = Debug|Any CPU
+		{65E792C0-B0AC-41D2-9722-9BC9D52F0AD4}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{65E792C0-B0AC-41D2-9722-9BC9D52F0AD4}.Debug|x64.Build.0 = Debug|Any CPU
+		{65E792C0-B0AC-41D2-9722-9BC9D52F0AD4}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{65E792C0-B0AC-41D2-9722-9BC9D52F0AD4}.Debug|x86.Build.0 = Debug|Any CPU
+		{65E792C0-B0AC-41D2-9722-9BC9D52F0AD4}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{65E792C0-B0AC-41D2-9722-9BC9D52F0AD4}.Release|Any CPU.Build.0 = Release|Any CPU
+		{65E792C0-B0AC-41D2-9722-9BC9D52F0AD4}.Release|arm64.ActiveCfg = Release|Any CPU
+		{65E792C0-B0AC-41D2-9722-9BC9D52F0AD4}.Release|arm64.Build.0 = Release|Any CPU
+		{65E792C0-B0AC-41D2-9722-9BC9D52F0AD4}.Release|x64.ActiveCfg = Release|Any CPU
+		{65E792C0-B0AC-41D2-9722-9BC9D52F0AD4}.Release|x64.Build.0 = Release|Any CPU
+		{65E792C0-B0AC-41D2-9722-9BC9D52F0AD4}.Release|x86.ActiveCfg = Release|Any CPU
+		{65E792C0-B0AC-41D2-9722-9BC9D52F0AD4}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -1220,6 +1237,7 @@ Global
 		{96B52180-C602-4529-9F4E-403260367150} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{09870243-49FA-4B46-BDB4-0DD2FADB5092} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{63379FE0-28F1-47BA-879A-43768A2BBE8F} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{65E792C0-B0AC-41D2-9722-9BC9D52F0AD4} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {6E7B035D-9A64-4D95-89AA-9D4653F17C42}
