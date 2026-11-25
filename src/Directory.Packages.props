@@ -94,6 +94,8 @@
     <PackageVersion Include="Uno.UI.RuntimeTests.Engine" Version="2.0.0-dev.103" />
     <PackageVersion Include="Uno.WinUI" Version="$(UnoVersion)" />
     <PackageVersion Include="Uno.WinUI.DevServer" Version="$(UnoVersion)" />
+    <!-- Compile-only: the dev server host provides it. The lowest version the add-in supports. -->
+    <PackageVersion Include="Uno.WinUI.DevServer.Messaging" Version="6.3.27" />
     <PackageVersion Include="Uno.WinUI.Markup" Version="7.0.1" />
     <PackageVersion Include="Uno.WinUI.MSAL" Version="$(UnoVersion)" />
     <PackageVersion Include="coverlet.collector" Version="3.1.2" />

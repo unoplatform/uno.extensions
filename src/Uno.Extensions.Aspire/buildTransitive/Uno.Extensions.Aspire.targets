@@ -81,4 +81,35 @@
 				 Code="UNOASPIRE102"
 				 Text="Uno.Extensions.Aspire: this .NET for Android SDK did not write the Aspire AppHost's environment into the app (@(_UnoAspireAndroidEnvironmentMissing->'%(Identity)', ', ')). Update the Android workload: dotnet workload update." />
 	</Target>
+
+	<!--
+		Telemetry through the dev server: the Debug build of an app that uses the dev server compiles a bridge that sends its
+		telemetry over the dev server connection, to the add-in of this package that forwards it to the Aspire dashboard.
+		Any other build leaves the switch off, so the linker drops the telemetry of a WebAssembly app.
+	-->
+	<PropertyGroup>
+		<_UnoAspireTelemetryProcessorPath Condition="Exists('$(MSBuildThisFileDirectory)..\tools\devserver\Uno.Extensions.Aspire.DevServer.dll')">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\tools\devserver\Uno.Extensions.Aspire.DevServer.dll'))</_UnoAspireTelemetryProcessorPath>
+	</PropertyGroup>
+
+	<ItemGroup Condition="'$(Optimize)' == 'true'">
+		<RuntimeHostConfigurationOption Include="Uno.Extensions.Aspire.DevServerTelemetry.IsSupported" Value="false" Trim="true" />
+	</ItemGroup>
+
+	<!-- After the references are resolved: the app uses the dev server when it references its client. -->
+	<Target Name="_UnoAspireTelemetryBridge"
+			AfterTargets="ResolveAssemblyReferences"
+			Condition="'$(Optimize)' != 'true' and '$(_IsPublishing)' != 'true' and '$(OutputType)' != 'Library' and '$(_UnoAspireTelemetryProcessorPath)' != ''">
+		<ItemGroup>
+			<_UnoAspireDevServerClient Include="@(ReferencePath)" Condition="'%(Filename)' == 'Uno.UI.RemoteControl'" />
+		</ItemGroup>
+
+		<ItemGroup Condition="'@(_UnoAspireDevServerClient)' != ''">
+			<Compile Include="$(MSBuildThisFileDirectory)Uno.Extensions.Aspire.TelemetryBridge.cs" Visible="false" />
+			<AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+				<_Parameter1>UnoAspireTelemetryProcessorPath</_Parameter1>
+				<_Parameter2>$(_UnoAspireTelemetryProcessorPath)</_Parameter2>
+			</AssemblyAttribute>
+			<RuntimeHostConfigurationOption Include="Uno.Extensions.Aspire.DevServerTelemetry.IsSupported" Value="true" Trim="true" />
+		</ItemGroup>
+	</Target>
 </Project>

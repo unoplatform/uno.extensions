@@ -102,6 +102,7 @@ internal sealed class TestSolution : IDisposable
 		ClientEnvironment.WriteAsync(
 			head,
 			head is UnoAndroidEmulatorResource ? BakedEnvironment.ForAndroidEmulator : BakedEnvironment.ForWebAssembly,
+			[],
 			builder.ExecutionContext,
 			logger ?? new ListLogger(),
 			CancellationToken.None);

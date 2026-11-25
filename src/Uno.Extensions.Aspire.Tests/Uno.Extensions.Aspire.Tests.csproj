@@ -10,6 +10,7 @@
 	<ItemGroup>
 		<ProjectReference Include="..\Uno.Extensions.Aspire\Uno.Extensions.Aspire.csproj" />
 		<ProjectReference Include="..\Uno.Extensions.Http.Kiota\Uno.Extensions.Http.Kiota.csproj" />
+		<ProjectReference Include="..\Uno.Extensions.Aspire.DevServer\Uno.Extensions.Aspire.DevServer.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>
