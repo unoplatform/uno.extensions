@@ -45,15 +45,17 @@ internal static class ClientEnvironment
 	internal static async Task WriteAsync(
 		UnoHeadResource head,
 		Func<BakePlan, BakePlan> forHead,
+		IReadOnlyCollection<KeyValuePair<string, string>> addedVariables,
 		DistributedApplicationExecutionContext executionContext,
 		ILogger logger,
 		CancellationToken cancellationToken) =>
-		Write(head, await ResolveAsync(head, forHead, executionContext, logger, cancellationToken).ConfigureAwait(false), logger);
+		Write(head, await ResolveAsync(head, forHead, addedVariables, executionContext, logger, cancellationToken).ConfigureAwait(false), logger);
 
 	// Throws when a value cannot be written, so the head fails before it waits for the build lock.
 	internal static async Task<(BakePlan Plan, string Values)> ResolveAsync(
 		UnoHeadResource head,
 		Func<BakePlan, BakePlan> forHead,
+		IReadOnlyCollection<KeyValuePair<string, string>> addedVariables,
 		DistributedApplicationExecutionContext executionContext,
 		ILogger logger,
 		CancellationToken cancellationToken)
@@ -75,6 +77,17 @@ internal static class ClientEnvironment
 			return (Name: name, Unprocessed: (object?)unprocessed, Processed: processed);
 		});
 		var plan = BakedEnvironment.WithoutUnwritable(head.Name, forHead(BakedEnvironment.Plan(environment)));
+		if (addedVariables.Count > 0)
+		{
+			var variables = new SortedDictionary<string, string>(plan.Variables.ToDictionary(), StringComparer.Ordinal);
+			foreach (var (name, value) in addedVariables)
+			{
+				variables[name] = value;
+			}
+
+			plan = plan with { Variables = variables };
+		}
+
 		return (plan, BakedEnvironment.CreateValues(head.Name, plan));
 	}
 
