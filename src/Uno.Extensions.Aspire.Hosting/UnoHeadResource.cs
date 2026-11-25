@@ -52,4 +52,9 @@ public abstract class UnoHeadResource : ExecutableResource
 	/// What this run last wrote into the app, which the lease renewal writes again if a build removed it.
 	/// </summary>
 	internal string? WrittenClientEnvironment { get; set; }
+
+	/// <summary>
+	/// Names the head's telemetry destination for the dev server; new for every run of the AppHost.
+	/// </summary>
+	internal string TelemetryRelayId { get; } = Guid.NewGuid().ToString("N");
 }

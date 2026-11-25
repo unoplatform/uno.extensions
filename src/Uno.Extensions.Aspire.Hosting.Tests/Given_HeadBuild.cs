@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
 using Aspire.Hosting.Eventing;
@@ -16,9 +17,18 @@ public class Given_HeadBuild
 	private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(30);
 
 	private TestSolution? _solution;
+	private UnoHeadResource? _headWithDevServer;
 
 	[TestCleanup]
-	public void DeleteSolution() => _solution?.Dispose();
+	public void DeleteSolution()
+	{
+		_solution?.Dispose();
+		// Written in the user's profile, which a stop that the tests never reach would clear.
+		if (_headWithDevServer is not null)
+		{
+			File.Delete(TelemetryRelay.DestinationPath(_headWithDevServer));
+		}
+	}
 
 	private (DistributedApplication App, UnoDesktopResource Head) CreateApp(string projectContent = TestSolution.BuildTargets)
 	{
@@ -47,8 +57,12 @@ public class Given_HeadBuild
 		builder.Configuration["DcpPublisher:CliPath"] = "dcp";
 		builder.Configuration["DcpPublisher:DashboardPath"] = "dashboard";
 		var head = builder.AddUnoProject("app", _solution.ProjectPath).AddDesktop().Resource;
+		_headWithDevServer = head;
+		_builder = builder;
 		return (builder.Build(), head);
 	}
+
+	private IDistributedApplicationBuilder? _builder;
 
 	private string ReadMarker() => File.ReadAllText(Path.Join(_solution!.AppFolder, "marker.txt")).Trim();
 
@@ -209,6 +223,34 @@ public class Given_HeadBuild
 		await StartAsync(app, head);
 
 		ReadMarker().Should().Be("port=5000");
+	}
+
+	[TestMethod]
+	public async Task When_TheHeadStartsWithADevServer_Then_TheDevServerCanFindTheDashboard()
+	{
+		var (app, head) = CreateAppWithDevServer();
+		await using var _ = app;
+		head.Project.DevServer!.SetPort(5000);
+
+		await StartAsync(app, head);
+
+		var destination = JsonSerializer.Deserialize(File.ReadAllText(TelemetryRelay.DestinationPath(head)), TelemetryJsonContext.Default.TelemetryDestination);
+		destination!.Endpoint.Should().StartWith("http");
+		destination.Headers.Should().StartWith("x-otlp-api-key=");
+	}
+
+	[TestMethod]
+	[DataRow(5000, true)]
+	[DataRow(null, false)]
+	public async Task When_TheDesktopHeadStarts_Then_ItGetsTheRelayIdOnlyWithADevServer(int? port, bool relays)
+	{
+		var (app, head) = CreateAppWithDevServer();
+		await using var _ = app;
+		head.Project.DevServer!.SetPort(port);
+
+		var result = await ExecutionConfiguration.ResolveAsync(_builder!, head);
+
+		result.EnvironmentVariables.Any(variable => variable.Key == TelemetryRelay.RelayIdVariable).Should().Be(relays);
 	}
 
 	[TestMethod]

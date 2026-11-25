@@ -19,12 +19,35 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<InternalsVisibleTo Include="Uno.Extensions.Aspire.Tests" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<!-- The telemetry bridge is compiled into the app, not into this package. -->
+		<Compile Remove="buildTransitive\**" />
 		<None Include="buildTransitive\Uno.Extensions.Aspire.targets" Pack="true" PackagePath="buildTransitive" />
+		<None Include="buildTransitive\Uno.Extensions.Aspire.TelemetryBridge.cs" Pack="true" PackagePath="buildTransitive" />
 	</ItemGroup>
 
 	<ItemGroup>
 		<ProjectReference Include="..\Uno.Extensions.Hosting\Uno.Extensions.Hosting.csproj" />
 		<ProjectReference Include="..\Uno.Extensions.Http\Uno.Extensions.Http.csproj" />
+		<!-- Built for the package only: the dev server loads it from tools/devserver. -->
+		<ProjectReference Include="..\Uno.Extensions.Aspire.DevServer\Uno.Extensions.Aspire.DevServer.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
 	</ItemGroup>
+
+	<PropertyGroup>
+		<TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);_UnoAspirePackDevServerAddIn</TargetsForTfmSpecificContentInPackage>
+	</PropertyGroup>
+
+	<Target Name="_UnoAspirePackDevServerAddIn">
+		<MSBuild Projects="..\Uno.Extensions.Aspire.DevServer\Uno.Extensions.Aspire.DevServer.csproj" Targets="GetTargetPath" Properties="Configuration=$(Configuration)" RemoveProperties="TargetFramework;RuntimeIdentifier">
+			<Output TaskParameter="TargetOutputs" ItemName="_UnoAspireDevServerAddIn" />
+		</MSBuild>
+
+		<ItemGroup>
+			<TfmSpecificPackageFile Include="@(_UnoAspireDevServerAddIn)" PackagePath="tools/devserver" />
+		</ItemGroup>
+	</Target>
 
 </Project>
