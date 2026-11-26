@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using Aspire.Hosting.ApplicationModel;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -275,6 +276,12 @@ public static class UnoProjectBuilderExtensions
 		args.Add(head.TargetFramework);
 		// Built just before, under the app's build lock.
 		args.Add("--no-build");
+
+		// The deploy of an Android head compiles the app again: without the port, it would connect to no dev server.
+		if (head.Project.DevServer?.Port is { IsCompletedSuccessfully: true, Result: { } port })
+		{
+			args.Add($"-p:{UnoDevServer.PortProperty}={port.ToString(CultureInfo.InvariantCulture)}");
+		}
 
 		if (head.LaunchProfile is null)
 		{
