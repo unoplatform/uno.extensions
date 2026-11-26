@@ -47,7 +47,7 @@ internal static partial class UnoDevServer
 	private static readonly TimeSpan RegistrationTimeout = TimeSpan.FromMinutes(2);
 	private static readonly TimeSpan RegistrationPollInterval = TimeSpan.FromSeconds(1);
 
-	// A process with the dev server's id and a start time further away than this is another process.
+	// A process with the dev server's id that started later than its registration by more than this is another process.
 	private static readonly TimeSpan StartTimeTolerance = TimeSpan.FromSeconds(2);
 
 	// Longer than a first restore and registration together: a head built without the port has no Hot Reload.
@@ -380,7 +380,7 @@ internal static partial class UnoDevServer
 		{
 			// The id of a process that exited can be given to another one.
 			if (running.StartTime is { } startTime
-				&& (process.StartTime.ToUniversalTime() - startTime.UtcDateTime).Duration() > StartTimeTolerance)
+				&& !IsTheRegisteredProcess(process.StartTime.ToUniversalTime(), startTime))
 			{
 				process.Dispose();
 				return null;
@@ -393,6 +393,11 @@ internal static partial class UnoDevServer
 
 		return process;
 	}
+
+	// The registration is written once the dev server is up, so its process started before it; a process that started
+	// after it reuses the id of one that exited.
+	internal static bool IsTheRegisteredProcess(DateTime processStartUtc, DateTimeOffset registeredAt) =>
+		processStartUtc - registeredAt.UtcDateTime <= StartTimeTolerance;
 
 	private static async Task PublishFailureAsync(UnoDevServerResource devServer, Exception exception, ResourceNotificationService notifications, ILogger logger)
 	{
