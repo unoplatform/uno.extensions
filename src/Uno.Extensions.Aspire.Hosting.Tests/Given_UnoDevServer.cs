@@ -102,6 +102,19 @@ public class Given_UnoDevServer
 	}
 
 	[TestMethod]
+	[DataRow(-4, true)]
+	[DataRow(-60, true)]
+	[DataRow(1, true)]
+	[DataRow(10, false)]
+	public void When_TheDevServerRegisteredAfterStartingUp_Then_ItsProcessIsStillRecognized(int processStartedSecondsAfterRegistering, bool recognized)
+	{
+		var registeredAt = new DateTimeOffset(2026, 1, 1, 10, 0, 0, TimeSpan.Zero);
+
+		UnoDevServer.IsTheRegisteredProcess(registeredAt.UtcDateTime.AddSeconds(processStartedSecondsAfterRegistering), registeredAt)
+			.Should().Be(recognized);
+	}
+
+	[TestMethod]
 	[DataRow("7.0.29", true)]
 	[DataRow("7.1.0-dev.560", true)]
 	[DataRow("7.0.29 --add-source http://evil", false)]
