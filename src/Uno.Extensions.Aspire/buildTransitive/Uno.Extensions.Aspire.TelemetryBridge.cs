@@ -39,7 +39,9 @@ namespace Uno.Extensions.Aspire.Generated
 					}
 				});
 
+#pragma warning disable UNOASPIRE001 // Experimental: the bridge and the package ship together.
 			global::Uno.Extensions.DevServerTelemetry.Register(SendAsync);
+#pragma warning restore UNOASPIRE001
 		}
 
 		private static async global::System.Threading.Tasks.Task<bool> SendAsync(string relayId, string signal, byte[] payload)
