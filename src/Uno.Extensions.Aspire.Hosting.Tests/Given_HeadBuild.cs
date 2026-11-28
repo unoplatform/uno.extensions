@@ -5,6 +5,7 @@ using Aspire.Hosting.Eventing;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Uno.Extensions.Aspire.DevServer;
 
 namespace Uno.Extensions.Aspire.Hosting.Tests;
 
@@ -234,7 +235,7 @@ public class Given_HeadBuild
 
 		await StartAsync(app, head);
 
-		var destination = JsonSerializer.Deserialize(File.ReadAllText(TelemetryRelay.DestinationPath(head)), TelemetryJsonContext.Default.TelemetryDestination);
+		var destination = JsonSerializer.Deserialize(File.ReadAllText(TelemetryRelay.DestinationPath(head)), TelemetryDestinationJsonContext.Default.TelemetryDestination);
 		destination!.Endpoint.Should().StartWith("http");
 		destination.Headers.Should().StartWith("x-otlp-api-key=");
 	}

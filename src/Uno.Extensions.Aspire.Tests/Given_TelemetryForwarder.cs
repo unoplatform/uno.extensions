@@ -17,7 +17,7 @@ public class Given_TelemetryForwarder
 	private readonly RecordingLogger<Given_TelemetryForwarder> _logger = new();
 	private readonly StubHttpHandler _dashboard = new(HttpStatusCode.OK);
 
-	private string DestinationPath => Path.Combine(TelemetryDestinationFile.Folder, $"{_relayId}.{TelemetryDestinationFile.FormatVersion}.json");
+	private string DestinationPath => TelemetryDestinationFile.PathOf(_relayId);
 
 	[TestCleanup]
 	public void DeleteDestination() => File.Delete(DestinationPath);
@@ -25,7 +25,7 @@ public class Given_TelemetryForwarder
 	private void WriteDestination(TelemetryDestination destination)
 	{
 		Directory.CreateDirectory(TelemetryDestinationFile.Folder);
-		File.WriteAllText(DestinationPath, JsonSerializer.Serialize(destination, TelemetryJsonContext.Default.TelemetryDestination));
+		File.WriteAllText(DestinationPath, JsonSerializer.Serialize(destination, TelemetryDestinationJsonContext.Default.TelemetryDestination));
 	}
 
 	[TestMethod]
