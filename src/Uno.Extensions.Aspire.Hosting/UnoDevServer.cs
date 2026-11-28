@@ -29,9 +29,6 @@ internal static partial class UnoDevServer
 	// The build property the Uno.Sdk turns into the address the app connects to, as the IDE sets it.
 	internal const string PortProperty = "UnoRemoteControlPort";
 
-	// The Uno.Sdk adds it to Debug builds; the CLI is released with the same version.
-	internal const string DevServerPackageId = "Uno.WinUI.DevServer";
-
 	private const string ToolPackageId = "uno.devserver";
 	private const string ResourceType = "DevServer";
 	private const string UnavailableState = "Unavailable";
@@ -238,17 +235,17 @@ internal static partial class UnoDevServer
 		}
 	}
 
-	// The CLI matching the app's dev server package: another version may not know its options or its host. The restore
-	// is a no-op once done, and keeps the version in step with the Uno.Sdk the app uses now.
+	// The CLI of the app's Uno.Sdk version, which its dev server package has too: another version may not know its options
+	// or its host. The CLI finds that host in the NuGet cache only, where the restore puts it; the restore is a no-op once done.
 	internal static async Task<(string? Version, string? Problem)> DevServerVersionAsync(UnoProjectResource project, ILogger logger, CancellationToken cancellationToken)
 	{
 		var output = new List<string>();
 
-		// Two commands: -getProperty without a target skips -restore, and a project names its assets file only once restored.
+		// Two commands: -getProperty without a target skips -restore.
 		string[][] commands =
 		[
 			["restore", project.ProjectPath, "-nologo"],
-			["msbuild", project.ProjectPath, "-getProperty:ProjectAssetsFile", "-nologo"],
+			["msbuild", project.ProjectPath, "-getProperty:UnoVersion", "-nologo"],
 		];
 
 		// A head's build uses the same obj folder.
@@ -293,12 +290,12 @@ internal static partial class UnoDevServer
 		}
 
 		// The property's value is the last line of the evaluation's output.
-		var assetsPath = output.LastOrDefault(line => line.Trim().Length > 0)?.Trim() ?? "";
-		return ProjectAssets.Version(assetsPath, DevServerPackageId) switch
+		var version = output.LastOrDefault(line => line.Trim().Length > 0)?.Trim() ?? "";
+		return version switch
 		{
-			null => (null, $"{project.Name} does not reference {DevServerPackageId}, which the Uno.Sdk adds to Debug builds."),
-			var version when !IsPackageVersion(version) => (null, $"{project.Name} restored {DevServerPackageId} '{version}', which is not a package version."),
-			var version => (version, null),
+			"" => (null, $"{project.Name} does not use the Uno.Sdk, which sets the dev server version (UnoVersion)."),
+			_ when !IsPackageVersion(version) => (null, $"{project.Name} has UnoVersion '{version}', which is not a package version."),
+			_ => (version, null),
 		};
 	}
 

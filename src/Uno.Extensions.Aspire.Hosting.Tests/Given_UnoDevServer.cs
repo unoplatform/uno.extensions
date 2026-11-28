@@ -85,44 +85,28 @@ public class Given_UnoDevServer
 			.Should().Equal("dnx", "-y", "uno.devserver@7.0.29", "start", "--ppid", "7");
 	}
 
-	[TestMethod]
-	public void When_TheAppRestoredTheDevServer_Then_ItsVersionIsRead()
-	{
-		var assets = Path.Join(_root, "artifacts", "project.assets.json");
-		Directory.CreateDirectory(Path.GetDirectoryName(assets)!);
-		File.WriteAllText(assets, """{ "libraries": { "Uno.WinUI/7.0.29": {}, "Uno.WinUI.DevServer/7.0.29": {} } }""");
-
-		ProjectAssets.Version(assets, UnoDevServer.DevServerPackageId).Should().Be("7.0.29");
-	}
-
-	// As on a fresh clone: the project names its assets file only once restored, as an SDK from a package does.
+	// As on a fresh clone: the restore puts the dev server package where the CLI looks for it.
 	[TestMethod]
 	[Timeout(120_000)]
-	public async Task When_TheAppWasNeverRestored_Then_TheVersionIsReadAfterTheRestore()
+	public async Task When_TheAppUsesTheUnoSdk_Then_ItIsRestoredAndItsUnoVersionIsUsed()
 	{
-		const string NamesItsAssetsOnceRestored = """
+		const string UsesTheUnoSdk = """
 			<Project>
-				<PropertyGroup Condition="Exists('$(MSBuildProjectDirectory)/obj/restored.txt')">
-					<ProjectAssetsFile>$(MSBuildProjectDirectory)/obj/project.assets.json</ProjectAssetsFile>
+				<PropertyGroup>
+					<UnoVersion>7.0.29</UnoVersion>
 				</PropertyGroup>
 				<Target Name="Restore">
 					<WriteLinesToFile File="$(MSBuildProjectDirectory)/obj/restored.txt" Lines="restored" Overwrite="true" />
-					<WriteLinesToFile File="$(MSBuildProjectDirectory)/obj/project.assets.json" Lines="{ &quot;libraries&quot;: { &quot;Uno.WinUI.DevServer/7.0.29&quot;: {} } }" Overwrite="true" />
 				</Target>
 			</Project>
 			""";
-		var project = AddProject(null, "app", projectContent: NamesItsAssetsOnceRestored);
+		var project = AddProject(null, "app", projectContent: UsesTheUnoSdk);
 
 		var (version, problem) = await UnoDevServer.DevServerVersionAsync(project, new ListLogger(), CancellationToken.None);
 
 		problem.Should().BeNull();
 		version.Should().Be("7.0.29");
-	}
-
-	[TestMethod]
-	public void When_TheAssetsFileIsMissing_Then_NoVersionIsRead()
-	{
-		ProjectAssets.Version(Path.Join(_root, "obj", "project.assets.json"), UnoDevServer.DevServerPackageId).Should().BeNull();
+		File.Exists(Path.Join(project.ProjectDirectory, "obj", "restored.txt")).Should().BeTrue();
 	}
 
 	[TestMethod]
@@ -204,17 +188,12 @@ public class Given_UnoDevServer
 
 	[TestMethod]
 	[Timeout(120_000)]
-	public async Task When_TheAppDoesNotReferenceTheDevServer_Then_ItIsUnavailableAndTheHeadsGetNoPort()
+	public async Task When_TheAppDoesNotUseTheUnoSdk_Then_ItIsUnavailableAndTheHeadsGetNoPort()
 	{
-		// Restores without the dev server package, so the CLI is never run.
+		// Names no UnoVersion, so the CLI is never run.
 		const string RestoresWithoutIt = """
 			<Project>
-				<PropertyGroup>
-					<ProjectAssetsFile>$(MSBuildProjectDirectory)/obj/project.assets.json</ProjectAssetsFile>
-				</PropertyGroup>
-				<Target Name="Restore">
-					<WriteLinesToFile File="$(ProjectAssetsFile)" Lines="{ &quot;libraries&quot;: { &quot;Other.Package/1.0.0&quot;: {} } }" Overwrite="true" />
-				</Target>
+				<Target Name="Restore" />
 			</Project>
 			""";
 		File.WriteAllText(Path.Join(_root, "MyApp.sln"), "");
@@ -233,7 +212,7 @@ public class Given_UnoDevServer
 
 		state.Snapshot.State?.Text.Should().Be("Unavailable");
 		state.Snapshot.Properties.Should().Contain(property =>
-			property.Name == "Reason" && ((string)property.Value!).Contains($"does not reference {UnoDevServer.DevServerPackageId}"));
+			property.Name == "Reason" && ((string)property.Value!).Contains("does not use the Uno.Sdk"));
 		(await devServer.Port.WaitAsync(TimeSpan.FromSeconds(10))).Should().BeNull();
 		devServer.IsStarting.Should().BeTrue();
 	}
