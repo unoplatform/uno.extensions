@@ -4,6 +4,7 @@ using Aspire.Hosting.ApplicationModel;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Uno.Extensions.Aspire.DevServer;
 
 namespace Aspire.Hosting;
 
@@ -29,9 +30,6 @@ internal static class TelemetryRelay
 	// A starting head has a state already; without one the telemetry still arrives, shown apart from the head.
 	private static readonly TimeSpan ResourceIdWait = TimeSpan.FromSeconds(2);
 
-	// Part of the file name; the add-in reads only its own version. Keep in step with TelemetryDestinationFile there.
-	private const string FormatVersion = "v1";
-
 	private const string TemporarySuffix = ".tmp";
 
 	// The files hold the dashboard's API key: only the user may read them.
@@ -42,13 +40,7 @@ internal static class TelemetryRelay
 	private static readonly TimeSpan LeaseRenewal = TimeSpan.FromMinutes(1);
 	internal static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(5);
 
-	internal static string Folder { get; } = Path.Combine(
-		Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify),
-		"Uno Platform",
-		"Aspire",
-		"telemetry");
-
-	internal static string DestinationPath(UnoHeadResource head) => Path.Combine(Folder, $"{head.TelemetryRelayId}.{FormatVersion}.json");
+	internal static string DestinationPath(UnoHeadResource head) => TelemetryDestinationFile.PathOf(head.TelemetryRelayId);
 
 	// The file holds only while this AppHost runs: its dashboard and key go with it. A killed AppHost cannot delete its files,
 	// so the next one removes those it stopped renewing.
@@ -56,7 +48,7 @@ internal static class TelemetryRelay
 		builder.Eventing.Subscribe<BeforeStartEvent>((@event, _) =>
 		{
 			var logger = @event.Services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(UnoProjectBuilderExtensions));
-			RemoveStale(Folder, DateTime.UtcNow, logger);
+			RemoveStale(TelemetryDestinationFile.Folder, DateTime.UtcNow, logger);
 			var lease = new Timer(_ => RenewLease(head, logger), null, LeaseRenewal, LeaseRenewal);
 			@event.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.Register(() =>
 			{
@@ -117,7 +109,7 @@ internal static class TelemetryRelay
 
 		using (var file = new FileStream(temporaryPath, options))
 		{
-			JsonSerializer.Serialize(file, destination, TelemetryJsonContext.Default.TelemetryDestination);
+			JsonSerializer.Serialize(file, destination, TelemetryDestinationJsonContext.Default.TelemetryDestination);
 		}
 
 		File.Move(temporaryPath, path, overwrite: true);

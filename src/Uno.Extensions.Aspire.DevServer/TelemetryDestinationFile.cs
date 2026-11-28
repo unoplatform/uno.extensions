@@ -7,8 +7,8 @@ namespace Uno.Extensions.Aspire.DevServer;
 /// it stays in the user's profile and never reaches the app, which only knows the relay id.
 /// </summary>
 /// <remarks>
-/// Uno.Extensions.Aspire.Hosting (TelemetryRelay) writes the same path and format: keep the two in step, and change
-/// <see cref="FormatVersion"/> with the format.
+/// Uno.Extensions.Aspire.Hosting compiles this file too, and writes to <see cref="PathOf"/>: change <see cref="FormatVersion"/>
+/// with the format.
 /// </remarks>
 internal static class TelemetryDestinationFile
 {
@@ -19,6 +19,8 @@ internal static class TelemetryDestinationFile
 		"Uno Platform",
 		"Aspire",
 		"telemetry");
+
+	internal static string PathOf(string relayId) => Path.Combine(Folder, $"{relayId}.{FormatVersion}.json");
 
 	/// <summary>
 	/// The destination of <paramref name="relayId"/>, or <c>null</c> when the id is malformed or the AppHost wrote no file.
@@ -33,12 +35,12 @@ internal static class TelemetryDestinationFile
 			return null;
 		}
 
-		var path = Path.Combine(Folder, $"{relayId}.{FormatVersion}.json");
+		var path = PathOf(relayId);
 		if (!File.Exists(path))
 		{
 			return null;
 		}
 
-		return JsonSerializer.Deserialize(File.ReadAllText(path), TelemetryJsonContext.Default.TelemetryDestination);
+		return JsonSerializer.Deserialize(File.ReadAllText(path), TelemetryDestinationJsonContext.Default.TelemetryDestination);
 	}
 }
