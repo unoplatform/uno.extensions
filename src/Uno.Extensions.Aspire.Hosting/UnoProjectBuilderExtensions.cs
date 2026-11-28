@@ -483,6 +483,9 @@ public static class UnoProjectBuilderExtensions
 				writeClientEnvironment = () => ClientEnvironment.Write(head, resolved, logger);
 			}
 
+			// Aspire waits only after this event, and its own build of a dependency can share a project with the app.
+			await notifications.WaitForDependenciesAsync(head, cancellationToken).ConfigureAwait(false);
+
 			var buildArguments = await HeadBuild.RunAsync(head, notifications, executionContext, logger, writeClientEnvironment, cancellationToken).ConfigureAwait(false);
 			if (afterBuild is not null)
 			{
