@@ -12,17 +12,30 @@ internal sealed class TelemetryForwarder(ILogger logger, HttpMessageHandler hand
 	// An export is small and the dashboard local: a slow one is a stopped one.
 	private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
+	// A stopped dashboard holds each request until the timeout: past this many, exports are dropped instead of piling up.
+	internal const int MaxInFlight = 16;
+
 	private readonly HttpClient _client = new(handler) { Timeout = Timeout };
 	private readonly ConcurrentDictionary<string, TelemetryDestination> _destinations = new(StringComparer.Ordinal);
 
-	// One warning per head: an export fails again every few seconds while the dashboard is gone.
-	private readonly ConcurrentDictionary<string, bool> _warned = new(StringComparer.Ordinal);
+	// One warning per head and reason: an export fails again every few seconds while the dashboard is gone, and an early
+	// failure must not hide a later one of another kind.
+	private readonly ConcurrentDictionary<(string RelayId, string Message), bool> _warned = new();
+
+	private int _inFlight;
 
 	/// <summary>
 	/// Delivers <paramref name="export"/>. Never throws: telemetry is best effort, and a failure is logged.
 	/// </summary>
 	internal async Task ForwardAsync(TelemetryExport export)
 	{
+		if (Interlocked.Increment(ref _inFlight) > MaxInFlight)
+		{
+			Interlocked.Decrement(ref _inFlight);
+			Warn(export.RelayId, "The Aspire dashboard is not keeping up with telemetry relay {RelayId}: its {Signal} is dropped.", export.RelayId, export.Signal);
+			return;
+		}
+
 		try
 		{
 			if (FindDestination(export.RelayId) is not { } destination)
@@ -50,9 +63,17 @@ internal sealed class TelemetryForwarder(ILogger logger, HttpMessageHandler hand
 		{
 			Warn(export.RelayId, "The {Signal} of telemetry relay {RelayId} could not reach the Aspire dashboard: {Reason}", export.Signal, export.RelayId, exception.Message);
 		}
+		catch (ObjectDisposedException)
+		{
+			// The connection closed while the export was on its way.
+		}
 		catch (Exception exception)
 		{
 			logger.LogError(exception, "Forwarding the {Signal} of telemetry relay {RelayId} failed.", export.Signal, export.RelayId);
+		}
+		finally
+		{
+			Interlocked.Decrement(ref _inFlight);
 		}
 	}
 
@@ -71,7 +92,7 @@ internal sealed class TelemetryForwarder(ILogger logger, HttpMessageHandler hand
 
 	private void Warn(string relayId, string message, params object?[] arguments)
 	{
-		var level = _warned.TryAdd(relayId, true) ? LogLevel.Warning : LogLevel.Debug;
+		var level = _warned.TryAdd((relayId, message), true) ? LogLevel.Warning : LogLevel.Debug;
 		if (logger.IsEnabled(level))
 		{
 #pragma warning disable CA2254 // The template is one of the constants above.

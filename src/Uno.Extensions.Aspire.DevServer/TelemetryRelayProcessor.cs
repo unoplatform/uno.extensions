@@ -39,12 +39,14 @@ internal sealed class TelemetryRelayProcessor(ILoggerFactory loggerFactory) : IS
 			return Task.CompletedTask;
 		}
 
-		if (export is not null)
+		if (export is not { IsWellFormed: true })
 		{
-			// Not awaited: the dev server handles the connection's frames one at a time, Hot Reload ones included.
-			_ = _forwarder.ForwardAsync(export);
+			_logger.LogDebug("Dropped a telemetry export with no valid relay id, signal or payload.");
+			return Task.CompletedTask;
 		}
 
+		// Not awaited: the dev server handles the connection's frames one at a time, Hot Reload ones included.
+		_ = _forwarder.ForwardAsync(export);
 		return Task.CompletedTask;
 	}
 
