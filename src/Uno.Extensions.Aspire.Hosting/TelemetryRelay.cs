@@ -32,6 +32,16 @@ internal static class TelemetryRelay
 	// Part of the file name; the add-in reads only its own version. Keep in step with TelemetryDestinationFile there.
 	private const string FormatVersion = "v1";
 
+	private const string TemporarySuffix = ".tmp";
+
+	// The files hold the dashboard's API key: only the user may read them.
+	private const UnixFileMode UserOnlyFolderMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+	private const UnixFileMode UserOnlyFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+	// While the AppHost runs it renews its files this often; a file not renewed for StaleAfter was left by a killed one.
+	private static readonly TimeSpan LeaseRenewal = TimeSpan.FromMinutes(1);
+	internal static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(5);
+
 	internal static string Folder { get; } = Path.Combine(
 		Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify),
 		"Uno Platform",
@@ -40,15 +50,78 @@ internal static class TelemetryRelay
 
 	internal static string DestinationPath(UnoHeadResource head) => Path.Combine(Folder, $"{head.TelemetryRelayId}.{FormatVersion}.json");
 
-	// The file holds only while this AppHost runs: its dashboard and key go with it.
+	// The file holds only while this AppHost runs: its dashboard and key go with it. A killed AppHost cannot delete its files,
+	// so the next one removes those it stopped renewing.
 	internal static void RemoveOutsideTheRun(IDistributedApplicationBuilder builder, UnoHeadResource head) =>
 		builder.Eventing.Subscribe<BeforeStartEvent>((@event, _) =>
 		{
 			var logger = @event.Services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(UnoProjectBuilderExtensions));
-			Delete(head, logger);
-			@event.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.Register(() => Delete(head, logger));
+			RemoveStale(Folder, DateTime.UtcNow, logger);
+			var lease = new Timer(_ => RenewLease(head, logger), null, LeaseRenewal, LeaseRenewal);
+			@event.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.Register(() =>
+			{
+				lease.Dispose();
+				Delete(head, logger);
+			});
 			return Task.CompletedTask;
 		});
+
+	/// <summary>
+	/// Removes the destinations and half-written files in <paramref name="folder"/> not renewed for <see cref="StaleAfter"/>.
+	/// </summary>
+	internal static void RemoveStale(string folder, DateTime now, ILogger logger)
+	{
+		if (!Directory.Exists(folder))
+		{
+			return;
+		}
+
+		foreach (var path in Directory.EnumerateFiles(folder))
+		{
+			try
+			{
+				if (now - File.GetLastWriteTimeUtc(path) > StaleAfter)
+				{
+					File.Delete(path);
+				}
+			}
+			catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+			{
+				logger.LogWarning(exception, "The telemetry destination '{Path}' left by a stopped AppHost could not be removed.", path);
+			}
+		}
+	}
+
+	/// <summary>
+	/// Writes <paramref name="destination"/> to <paramref name="path"/> without ever leaving a half-written file, readable by the
+	/// user only.
+	/// </summary>
+	internal static void Write(string path, TelemetryDestination destination)
+	{
+		var folder = Path.GetDirectoryName(path) ?? throw new ArgumentException("The path has no directory.", nameof(path));
+		if (OperatingSystem.IsWindows())
+		{
+			Directory.CreateDirectory(folder);
+		}
+		else
+		{
+			Directory.CreateDirectory(folder, UserOnlyFolderMode);
+		}
+
+		var temporaryPath = $"{path}.{Path.GetRandomFileName()}{TemporarySuffix}";
+		var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+		if (!OperatingSystem.IsWindows())
+		{
+			options.UnixCreateMode = UserOnlyFileMode;
+		}
+
+		using (var file = new FileStream(temporaryPath, options))
+		{
+			JsonSerializer.Serialize(file, destination, TelemetryJsonContext.Default.TelemetryDestination);
+		}
+
+		File.Move(temporaryPath, path, overwrite: true);
+	}
 
 	internal static TelemetryProbeResource CreateProbe(IDistributedApplicationBuilder builder, UnoHeadResource head)
 	{
@@ -88,13 +161,16 @@ internal static class TelemetryRelay
 			endpoint,
 			environment.GetValueOrDefault(ProtocolVariable) ?? DefaultProtocol,
 			environment.GetValueOrDefault(HeadersVariable));
-		BakedEnvironment.Write(head.Name, DestinationPath(head), JsonSerializer.Serialize(destination, TelemetryJsonContext.Default.TelemetryDestination));
+		try
+		{
+			Write(DestinationPath(head), destination);
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+		{
+			throw new DistributedApplicationException($"The telemetry destination of '{head.Name}' could not be written to '{DestinationPath(head)}': {exception.Message}", exception);
+		}
 	}
 
-	/// <summary>
-	/// For a head whose environment is written into the app, before its dev server is known: the relay id, which it has no other
-	/// way to use, and the names under which the dashboard shows its telemetry, which Aspire leaves for the process launcher.
-	/// </summary>
 	/// <summary>
 	/// The id the dashboard knows the head by, from the state of the starting head; its name when no state is known yet.
 	/// </summary>
@@ -113,6 +189,10 @@ internal static class TelemetryRelay
 		}
 	}
 
+	/// <summary>
+	/// For a head whose environment is written into the app, before its dev server is known: the relay id, which it has no other
+	/// way to use, and the names under which the dashboard shows its telemetry, which Aspire leaves for the process launcher.
+	/// </summary>
 	/// <param name="head">The head.</param>
 	/// <param name="resourceId">The id the dashboard knows the head by: its name and an instance suffix.</param>
 	internal static IEnumerable<KeyValuePair<string, string>> ClientVariables(UnoHeadResource head, string resourceId)
@@ -124,6 +204,22 @@ internal static class TelemetryRelay
 		if (resourceId.StartsWith($"{head.Name}-", StringComparison.Ordinal))
 		{
 			yield return new(ResourceAttributesVariable, $"service.instance.id={resourceId[(head.Name.Length + 1)..]}");
+		}
+	}
+
+	private static void RenewLease(UnoHeadResource head, ILogger logger)
+	{
+		try
+		{
+			if (File.Exists(DestinationPath(head)))
+			{
+				File.SetLastWriteTimeUtc(DestinationPath(head), DateTime.UtcNow);
+			}
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+		{
+			// The next renewal tries again; the file counts as stale only after several failures in a row.
+			logger.LogWarning(exception, "The telemetry destination of '{Head}' could not be renewed.", head.Name);
 		}
 	}
 
