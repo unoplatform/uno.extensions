@@ -281,12 +281,12 @@ app.AddAndroidEmulator().WithReference(api).WaitFor(api);
 Every head connects to a dev server, with or without an IDE. The `uno.devserver` CLI does the
 work; the AppHost only runs it and reads the result.
 
-- **Which CLI.** The version of the `Uno.WinUI.DevServer` package the app restores, which the
-  Uno.Sdk chooses: the CLI is released with the same version, and another version may not know the
-  options or the dev server of that release. Before any head builds, the AppHost restores the app,
-  under its build lock, and reads the version from the assets file the restore names. The restore
-  is a no-op once done, and keeps the version in step with an Uno.Sdk update or another `obj` folder.
-  A value that is not a package version is not passed to the CLI.
+- **Which CLI.** The app's `UnoVersion`, which the Uno.Sdk sets: its `Uno.WinUI.DevServer` package
+  and the CLI are released with that version, the CLI picks its dev server by it, and another
+  version may not know the options or the dev server of that release. Before any head builds, the
+  AppHost restores the app, under its build lock, since the CLI finds the dev server in the NuGet
+  cache only, then reads the property. The restore is a no-op once done. An app without the Uno.Sdk
+  gets no dev server, and a value that is not a package version is not passed to the CLI.
 - **Where.** In the first folder above the app's project that holds a solution: the CLI looks for a
   solution in its working folder only, and a dev server serves a solution. An app in no solution
   gets none.
