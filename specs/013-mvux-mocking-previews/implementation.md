@@ -107,10 +107,10 @@ For each Model/VM pair found in referenced assemblies with `__Mock_*` hooks + at
 ```csharp
 public record RecipeModelMock
 {
-    public static RecipeModelMock Empty { get; }              // ServiceDependent → FeedMock/ListFeedMock.Empty
     public required IListFeed<Step> Steps { get; init; }      // exactly the ServiceDependent set
     public IFeed<int>? StepsCount { get; init; }               // Derived → optional override; null = real derivation
 
+    [Browsable(false)]
     public static RecipeModelMock Empty { get; }               // every input pinned to its Empty state
 }
 public static partial class RecipeViewModelMock   // partial → user extends with named catalogs
@@ -128,6 +128,11 @@ Rules:
 - **Command mocking is deferred to vNext**: the record carries no command member and `SetMock` wires none (the MVUX `__Mock_SetCommand` seam stays available for that future work).
 - `Create` opens the `MockingService.Enable()` scope around construction, so user code never opens it. `SetMock` callable repeatedly → live transitions (`vm.SetMock(RecipeModelMock.Empty with { Steps = ... })`).
 - Concrete generic types preserved throughout; **no tier-1 type or conversion path is emitted**.
+- `Empty` is `[Browsable(false)]`. Preview tooling that matches a page's `{Subject}{|Model|ViewModel}Mock` types by
+  name lists each public static property as a preview; the record matches that name, and its `Empty` is the record,
+  not a view-model, so the page would preview with nothing bound. `Browsable` is the designer opt-out: it hides
+  nothing from code completion (that is `EditorBrowsable`), and `Empty` stays public, so `Empty with { … }` is
+  unchanged. The named catalog entries of the partial `{Vm}Mock` are the previews.
 - Diagnostic `MOCK0001` (warning) when a model is reachable but its mock cannot be generated: its view-model
   exposes no public constructor for `Create` to null-inject. (A model whose assembly lacks the hooks is not
   enumerated at all, so that case cannot be reported.)
