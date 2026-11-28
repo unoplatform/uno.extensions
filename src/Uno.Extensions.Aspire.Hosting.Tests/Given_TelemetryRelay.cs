@@ -3,6 +3,7 @@ using Aspire.Hosting.ApplicationModel;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Uno.Extensions.Aspire.DevServer;
 
 namespace Uno.Extensions.Aspire.Hosting.Tests;
 

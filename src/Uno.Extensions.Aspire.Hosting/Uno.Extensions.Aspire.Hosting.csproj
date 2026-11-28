@@ -14,6 +14,13 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<!-- The dev server add-in reads the telemetry relay file: one definition of its path and format for both. -->
+		<Compile Include="..\Uno.Extensions.Aspire.DevServer\TelemetryDestination.cs" Link="Telemetry\TelemetryDestination.cs" />
+		<Compile Include="..\Uno.Extensions.Aspire.DevServer\TelemetryDestinationFile.cs" Link="Telemetry\TelemetryDestinationFile.cs" />
+		<Compile Include="..\Uno.Extensions.Aspire.DevServer\TelemetryDestinationJsonContext.cs" Link="Telemetry\TelemetryDestinationJsonContext.cs" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<InternalsVisibleTo Include="Uno.Extensions.Aspire.Hosting.Tests" />
 	</ItemGroup>
 
