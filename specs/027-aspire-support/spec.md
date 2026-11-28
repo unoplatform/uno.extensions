@@ -170,8 +170,8 @@ through it (see *Telemetry through the dev server*); otherwise they go to the en
   bridge, behind the feature switch `Uno.Extensions.Aspire.DevServerTelemetry.IsSupported`, which
   every other build sets to `false`, so the linker still removes the OpenTelemetry code from a
   Release `browserwasm` build.
-- **An unreachable collector never fails or delays a request.** Export is batched off the request
-  path.
+- **An unreachable collector never fails or delays a request.** Export runs off the request path,
+  and through the dev server it never waits for the dev server.
 - **Flushing.** The last batch is sent when the host stops. With the collector unreachable,
   stopping the host took about nine seconds in a test, so an app never stops or disposes its host
   synchronously on the UI thread. A killed process loses its last batch. The how-to does not yet
@@ -350,19 +350,29 @@ on the host's loopback, which an emulator cannot reach.
   module initializer registers a send function with `DevServerTelemetry`, and asks the dev server to
   load the add-in, again after each reconnection: the dev server loads add-ins per connection. When
   the app has a relay id, `UseAspire` points the OTLP exporters, over HTTP and protobuf, at a
-  handler that passes each export to that function. A browser exports each log as it is written,
-  since it has no background thread, and no metrics.
+  handler that queues each export and returns at once: on WebAssembly and Android the exporter blocks
+  on the send, on WebAssembly from the logging call itself. A browser exports each log as it is
+  written, since it has no background thread, and no metrics.
+- **Queue.** One sender passes the exports to the send function one at a time, in order, so the
+  add-in is requested before the first export of each connection. Exports wait while the dev server
+  is not connected, up to 4 MB, and the oldest are dropped past that. Consecutive exports of one
+  signal go as one frame, up to 256 KB: OTLP export requests concatenate into one. Exports still
+  queued when the process exits are lost.
 - **Dev server.** The add-in, `tools/devserver/Uno.Extensions.Aspire.DevServer.dll` in the client
   package, receives each export and posts it to the dashboard, framed for gRPC or as HTTP protobuf,
-  as the head's `OTEL_EXPORTER_OTLP_PROTOCOL` says, with the dashboard's API key. It does not wait for
-  the dashboard before handling the connection's next frame, and logs the first failure of a head as
-  a warning.
+  as the head's `OTEL_EXPORTER_OTLP_PROTOCOL` says, with the dashboard's API key. It drops a frame
+  whose relay id is not a bare GUID, whose signal is not `logs`, `traces` or `metrics`, or that has
+  no payload. It does not wait for the dashboard before handling the connection's next frame; with 16
+  exports already on their way it drops the next one, so a stalled dashboard does not pile them up.
+  It logs the first failure of each kind for a head as a warning, the rest at Debug.
 - **AppHost.** Each head gets a relay id, new for every run. Before the head builds, the AppHost
   writes the OTLP endpoint, protocol and headers Aspire resolves for a resource that is never added
   to the model to `%LOCALAPPDATA%\Uno Platform\Aspire\telemetry\<relay id>.v1.json` (the user's local
-  application data folder elsewhere), and removes the file when it starts and stops. The dashboard key
-  never reaches the app or the environment of a WebAssembly or Android head. The add-in reads only a
-  file named by a well-formed relay id.
+  application data folder elsewhere), readable by the user only off Windows. It renews the file every
+  minute and removes it when it stops; a starting AppHost removes the files no AppHost renewed for
+  five minutes, which a killed one left. The dashboard key never reaches a WebAssembly or Android
+  head; a desktop head gets it in its environment, as Aspire gives every process it starts. The
+  add-in reads only a file named by a well-formed relay id.
 - **Desktop** gets the relay id in its environment only when its dev server has a port; otherwise it
   exports to the endpoint directly, as before.
 - **WebAssembly and Android** get the relay id written into the app with `OTEL_SERVICE_NAME`, the
@@ -376,7 +386,19 @@ on the host's loopback, which an emulator cannot reach.
 Verified on the generated sample with a dev server started outside the AppHost and reused by it: the
 browser's logs and the desktop head's metrics reached the dashboard under their resources. The
 desktop head ran with Vulkan rendering off: on the test machine, Uno's Win32 host crashed creating a
-Vulkan swapchain with or without this change. Not verified: the Android head, macOS and Linux.
+Vulkan swapchain with or without this change. The Android emulator head's logs and metrics reached
+the dashboard too. Not verified: macOS, Linux, and a dev server Visual Studio or Rider started.
+
+**Alternatives considered.**
+
+- **The dashboard's OTLP endpoint over HTTP, with CORS for the browser.** The browser would hold
+  the dashboard's API key, and an emulator still cannot reach the host's loopback over the
+  development certificate it does not trust.
+- **`adb reverse` for Android.** Android only, set up again for every emulator start, and the key
+  would be written into the app.
+- **A dev tunnel**, as Aspire's MAUI integration does. Every developer signs in to the tunnel
+  service, the traffic leaves the machine, and an anonymous tunnel exposes the dashboard endpoint
+  publicly. It remains the option for a physical device, which this does not cover.
 
 ### Desktop
 
