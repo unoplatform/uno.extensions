@@ -240,22 +240,37 @@ internal static partial class UnoDevServer
 
 	// The CLI matching the app's dev server package: another version may not know its options or its host. The restore
 	// is a no-op once done, and keeps the version in step with the Uno.Sdk the app uses now.
-	private static async Task<(string? Version, string? Problem)> DevServerVersionAsync(UnoProjectResource project, ILogger logger, CancellationToken cancellationToken)
+	internal static async Task<(string? Version, string? Problem)> DevServerVersionAsync(UnoProjectResource project, ILogger logger, CancellationToken cancellationToken)
 	{
 		var output = new List<string>();
 
+		// Two commands: -getProperty without a target skips -restore, and a project names its assets file only once restored.
+		string[][] commands =
+		[
+			["restore", project.ProjectPath, "-nologo"],
+			["msbuild", project.ProjectPath, "-getProperty:ProjectAssetsFile", "-nologo"],
+		];
+
 		// A head's build uses the same obj folder.
 		await project.BuildLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-		int? exitCode;
+		int? exitCode = 0;
 		try
 		{
-			exitCode = await DotnetCommand.RunAsync(
-				["msbuild", project.ProjectPath, "-restore", "-getProperty:ProjectAssetsFile", "-nologo"],
-				project.ProjectDirectory,
-				RestoreTimeout,
-				output.Add,
-				line => logger.LogWarning("{Line}", line),
-				cancellationToken).ConfigureAwait(false);
+			foreach (var arguments in commands)
+			{
+				output.Clear();
+				exitCode = await DotnetCommand.RunAsync(
+					arguments,
+					project.ProjectDirectory,
+					RestoreTimeout,
+					output.Add,
+					line => logger.LogWarning("{Line}", line),
+					cancellationToken).ConfigureAwait(false);
+				if (exitCode is not 0)
+				{
+					break;
+				}
+			}
 		}
 		finally
 		{
@@ -277,7 +292,7 @@ internal static partial class UnoDevServer
 			return (null, $"Restoring {project.Name} failed, offline or with a package feed out of reach: its output is in this log. {TurnOffHint}");
 		}
 
-		// The property's value is the last line: the restore can write before it.
+		// The property's value is the last line of the evaluation's output.
 		var assetsPath = output.LastOrDefault(line => line.Trim().Length > 0)?.Trim() ?? "";
 		return ProjectAssets.Version(assetsPath, DevServerPackageId) switch
 		{
