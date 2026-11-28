@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Immutable;
+using System.ComponentModel;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -61,6 +62,16 @@ public class Given_GeneratedMock : FeedUITests
 
 		(await CurrentItems(SourceContext.GetOrCreate(vm.Model), vm.Model.Steps))
 			.Should().BeEquivalentTo(new[] { 7, 8 });
+	}
+
+	[TestMethod]
+	public void When_MockIsGenerated_Then_EmptyIsHiddenFromDesigners()
+	{
+		// Preview tooling lists a matching type's static properties as previews; Empty is the record, not a view model.
+		var empty = typeof(RecipeModelMock).GetProperty(nameof(RecipeModelMock.Empty), BindingFlags.Public | BindingFlags.Static)!;
+
+		empty.GetCustomAttribute<BrowsableAttribute>().Should().BeEquivalentTo(new BrowsableAttribute(false));
+		empty.GetCustomAttribute<EditorBrowsableAttribute>().Should().BeNull("Empty stays visible in code completion");
 	}
 
 	[TestMethod]
