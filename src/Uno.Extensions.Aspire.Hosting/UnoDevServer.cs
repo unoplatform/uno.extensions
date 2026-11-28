@@ -307,6 +307,7 @@ internal static partial class UnoDevServer
 		var recognized = true;
 		while (elapsed.Elapsed < RegistrationTimeout)
 		{
+			// One builder per run: a run that timed out keeps forwarding its lines after RunAsync returns.
 			var output = new StringBuilder();
 			if (await DotnetCommand.RunAsync(ToolArguments(version, "disco", "--json"), solutionDirectory, CommandTimeout, line => output.AppendLine(line), _ => { }, stopping).ConfigureAwait(false) is 0)
 			{
@@ -429,7 +430,7 @@ internal static partial class UnoDevServer
 		{
 			await notifications.PublishUpdateAsync(devServer, update).ConfigureAwait(false);
 		}
-		catch (Exception exception)
+		catch (InvalidOperationException exception)
 		{
 			logger.LogDebug(exception, "The state of the dev server could not be published.");
 		}
