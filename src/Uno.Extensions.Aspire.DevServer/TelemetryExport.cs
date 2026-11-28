@@ -14,4 +14,12 @@ internal sealed record TelemetryExport(string RelayId, string Signal, byte[] Pay
 	internal const string Scope = "UnoAspireTelemetry";
 
 	internal const string FrameName = "TelemetryExport";
+
+	/// <summary>
+	/// Whether the export can be forwarded: it comes from the app, so its relay id becomes part of a path only as a bare GUID.
+	/// </summary>
+	internal bool IsWellFormed =>
+		Guid.TryParseExact(RelayId, "N", out _)
+		&& OtlpRequest.IsSignal(Signal)
+		&& Payload is not null;
 }
