@@ -95,6 +95,30 @@ public class Given_UnoDevServer
 		ProjectAssets.Version(assets, UnoDevServer.DevServerPackageId).Should().Be("7.0.29");
 	}
 
+	// As on a fresh clone: the project names its assets file only once restored, as an SDK from a package does.
+	[TestMethod]
+	[Timeout(120_000)]
+	public async Task When_TheAppWasNeverRestored_Then_TheVersionIsReadAfterTheRestore()
+	{
+		const string NamesItsAssetsOnceRestored = """
+			<Project>
+				<PropertyGroup Condition="Exists('$(MSBuildProjectDirectory)/obj/restored.txt')">
+					<ProjectAssetsFile>$(MSBuildProjectDirectory)/obj/project.assets.json</ProjectAssetsFile>
+				</PropertyGroup>
+				<Target Name="Restore">
+					<WriteLinesToFile File="$(MSBuildProjectDirectory)/obj/restored.txt" Lines="restored" Overwrite="true" />
+					<WriteLinesToFile File="$(MSBuildProjectDirectory)/obj/project.assets.json" Lines="{ &quot;libraries&quot;: { &quot;Uno.WinUI.DevServer/7.0.29&quot;: {} } }" Overwrite="true" />
+				</Target>
+			</Project>
+			""";
+		var project = AddProject(null, "app", projectContent: NamesItsAssetsOnceRestored);
+
+		var (version, problem) = await UnoDevServer.DevServerVersionAsync(project, new ListLogger(), CancellationToken.None);
+
+		problem.Should().BeNull();
+		version.Should().Be("7.0.29");
+	}
+
 	[TestMethod]
 	public void When_TheAssetsFileIsMissing_Then_NoVersionIsRead()
 	{
