@@ -45,8 +45,16 @@ internal sealed class TestSolution : IDisposable
 			<WriteLinesToFile File="$(IntermediateOutputPath)__environment__.txt" Lines="mono.enable_assembly_preload=0;@(_Line)" Overwrite="true" />
 			<WriteLinesToFile File="environment.txt" Lines="@(_Line)" Overwrite="true" />
 		</Target>
-		<Target Name="Build" DependsOnTargets="$(_PlatformBuild)">
+		<!-- An app that uses the dev server references its client. -->
+		<Target Name="ResolveAssemblyReferences">
+			<ItemGroup>
+				<ReferencePath Include="Uno.UI.RemoteControl.dll" />
+			</ItemGroup>
+		</Target>
+		<Target Name="Build" DependsOnTargets="ResolveAssemblyReferences;$(_PlatformBuild)">
 			<Error Condition="Exists('fail.txt')" Text="Requested failure." />
+			<WriteLinesToFile File="compiled.txt" Lines="@(Compile->'%(Filename)')" Overwrite="true" />
+			<WriteLinesToFile File="switches.txt" Lines="@(RuntimeHostConfigurationOption->'%(Identity)=%(Value)')" Overwrite="true" />
 		</Target>
 		<Target Name="Restore" />
 		""";

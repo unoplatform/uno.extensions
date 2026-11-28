@@ -98,7 +98,7 @@
 	<!-- After the references are resolved: the app uses the dev server when it references its client. -->
 	<Target Name="_UnoAspireTelemetryBridge"
 			AfterTargets="ResolveAssemblyReferences"
-			Condition="'$(Optimize)' != 'true' and '$(_IsPublishing)' != 'true' and '$(OutputType)' != 'Library' and '$(_UnoAspireTelemetryProcessorPath)' != ''">
+			Condition="'$(Optimize)' != 'true' and '$(_IsPublishing)' != 'true' and ('$(OutputType)' != 'Library' or '$(AndroidApplication)' == 'true') and '$(_UnoAspireTelemetryProcessorPath)' != ''">
 		<ItemGroup>
 			<_UnoAspireDevServerClient Include="@(ReferencePath)" Condition="'%(Filename)' == 'Uno.UI.RemoteControl'" />
 		</ItemGroup>
