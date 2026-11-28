@@ -25,6 +25,9 @@ public static class HostBuilderExtensions
 	// Never contacted: the relay handler takes every request.
 	private static readonly Uri RelayEndpoint = new("http://uno-devserver.invalid/");
 
+	// While the dev server is not connected yet, or reconnects.
+	private static readonly TimeSpan RelayRetryDelay = TimeSpan.FromSeconds(1);
+
 	private static readonly object OptionsKey = typeof(AspireOptions);
 
 	/// <summary>
@@ -105,7 +108,7 @@ public static class HostBuilderExtensions
 
 			if (context.Configuration[TelemetryRelayKey] is { Length: > 0 } relayId && DevServerTelemetry.Send is { } send)
 			{
-				AddRelayedOpenTelemetry(services, new DevServerTelemetryHandler(relayId, send));
+				AddRelayedOpenTelemetry(services, new DevServerTelemetryHandler(new DevServerTelemetryQueue(relayId, send, RelayRetryDelay)));
 			}
 			else if (!OperatingSystem.IsBrowser() && !string.IsNullOrWhiteSpace(context.Configuration[OtlpEndpointKey]))
 			{

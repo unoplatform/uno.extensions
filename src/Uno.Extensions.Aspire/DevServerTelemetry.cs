@@ -13,6 +13,9 @@ namespace Uno.Extensions;
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class DevServerTelemetry
 {
+	// For the build logic of this package only: the bridge it compiles into the app suppresses it.
+	internal const string ExperimentalId = "UNOASPIRE001";
+
 	internal const string IsSupportedSwitch = "Uno.Extensions.Aspire.DevServerTelemetry.IsSupported";
 
 	private static Func<string, string, byte[], Task<bool>>? _send;
@@ -32,6 +35,7 @@ public static class DevServerTelemetry
 	/// Sends the relay id the Aspire AppHost gave the head, the OTLP signal (<c>logs</c>, <c>traces</c> or <c>metrics</c>) and
 	/// the export in protobuf. Returns <c>false</c> when the dev server is not connected.
 	/// </param>
+	[Experimental(ExperimentalId)]
 	public static void Register(Func<string, string, byte[], Task<bool>> send)
 	{
 		ArgumentNullException.ThrowIfNull(send);

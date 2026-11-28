@@ -7,51 +7,47 @@ namespace Uno.Extensions.Aspire.Tests;
 [TestClass]
 public class Given_DevServerTelemetryHandler
 {
-	private const string LogsEndpoint = "http://uno-devserver.invalid/v1/logs";
+	private readonly FakeDevServer _devServer = new();
 
-	private readonly List<(string RelayId, string Signal, byte[] Payload)> _sent = [];
-
-	private Func<string, string, byte[], Task<bool>> SendReturning(Task<bool> result) => (relayId, signal, payload) =>
-	{
-		lock (_sent)
-		{
-			_sent.Add((relayId, signal, payload));
-		}
-
-		return result;
-	};
+	private HttpMessageInvoker CreateInvoker() =>
+		new(new DevServerTelemetryHandler(new DevServerTelemetryQueue("relay", _devServer.SendAsync, TimeSpan.FromMilliseconds(10))));
 
 	[TestMethod]
 	public async Task When_AnExportIsPosted_Then_ItIsSentWithTheRelayIdAndSignal()
 	{
-		using var client = new HttpClient(new DevServerTelemetryHandler("relay", SendReturning(Task.FromResult(true))));
+		using var invoker = CreateInvoker();
+		using var request = new HttpRequestMessage(HttpMethod.Post, "http://uno-devserver.invalid/v1/logs") { Content = new ByteArrayContent([1, 2, 3]) };
 
-		using var response = await client.PostAsync(LogsEndpoint, new ByteArrayContent([1, 2, 3]));
+		using var response = await invoker.SendAsync(request, CancellationToken.None);
 
 		response.StatusCode.Should().Be(HttpStatusCode.OK);
-		_sent.Should().ContainSingle().Which.Should().BeEquivalentTo(("relay", "logs", new byte[] { 1, 2, 3 }));
+		(await _devServer.WaitForFramesAsync(1)).Should().ContainSingle().Which.Should().BeEquivalentTo(("relay", "logs", new byte[] { 1, 2, 3 }));
+	}
+
+	// On WebAssembly and Android the exporter blocks on the task: on WebAssembly's single thread a pending one fails every export.
+	[TestMethod]
+	public void When_TheDevServerDoesNotAnswer_Then_TheAsyncExportCompletesAtOnce()
+	{
+		_devServer.Answer = new TaskCompletionSource<bool>().Task;
+		using var invoker = CreateInvoker();
+		using var request = new HttpRequestMessage(HttpMethod.Post, "http://uno-devserver.invalid/v1/logs") { Content = new ByteArrayContent([1]) };
+
+		var response = invoker.SendAsync(request, CancellationToken.None);
+
+		response.IsCompletedSuccessfully.Should().BeTrue();
+		response.Result.StatusCode.Should().Be(HttpStatusCode.OK);
 	}
 
 	[TestMethod]
-	public async Task When_TheDevServerIsNotConnected_Then_TheExportFails()
+	public async Task When_AnExportIsPostedSynchronously_Then_ItIsSentWithoutWaitingForTheDevServer()
 	{
-		using var client = new HttpClient(new DevServerTelemetryHandler("relay", SendReturning(Task.FromResult(false))));
-
-		using var response = await client.PostAsync(LogsEndpoint, new ByteArrayContent([1]));
-
-		response.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
-	}
-
-	[TestMethod]
-	public void When_AnExportIsPostedSynchronously_Then_ItIsSentWithoutWaitingForTheDevServer()
-	{
-		var neverSent = new TaskCompletionSource<bool>();
-		using var client = new HttpClient(new DevServerTelemetryHandler("relay", SendReturning(neverSent.Task)));
+		_devServer.Answer = new TaskCompletionSource<bool>().Task;
+		using var invoker = CreateInvoker();
 		using var request = new HttpRequestMessage(HttpMethod.Post, "http://uno-devserver.invalid/v1/traces") { Content = new ByteArrayContent([4]) };
 
-		using var response = client.Send(request);
+		using var response = invoker.Send(request, CancellationToken.None);
 
 		response.StatusCode.Should().Be(HttpStatusCode.OK);
-		_sent.Should().ContainSingle().Which.Signal.Should().Be("traces");
+		(await _devServer.WaitForFramesAsync(1)).Should().ContainSingle().Which.Signal.Should().Be("traces");
 	}
 }
