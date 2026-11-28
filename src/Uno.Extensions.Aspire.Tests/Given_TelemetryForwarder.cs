@@ -60,4 +60,49 @@ public class Given_TelemetryForwarder
 
 		_dashboard.Attempts.Should().Be(0);
 	}
+
+	// As Uno.Extensions.Aspire.Hosting writes it: Given_TelemetryRelay asserts the same text.
+	[TestMethod]
+	public async Task When_TheAppHostWroteTheDestinationInItsFormat_Then_TheExportReachesTheDashboard()
+	{
+		Directory.CreateDirectory(TelemetryDestinationFile.Folder);
+		File.WriteAllText(DestinationPath, """{"Endpoint":"http://localhost:4318","Protocol":"http/protobuf","Headers":"x-otlp-api-key=secret"}""");
+		using var forwarder = new TelemetryForwarder(_logger, _dashboard);
+
+		await forwarder.ForwardAsync(new TelemetryExport(_relayId, "logs", [1]));
+
+		_dashboard.RequestUris.Should().Equal(new Uri("http://localhost:4318/v1/logs"));
+	}
+
+	[TestMethod]
+	public async Task When_TheDashboardStalls_Then_ExportsPastTheLimitAreDroppedAndItSaysWhy()
+	{
+		WriteDestination(new TelemetryDestination("http://localhost:4318", "http/protobuf", null));
+		var dashboard = new StalledHttpHandler();
+		using var forwarder = new TelemetryForwarder(_logger, dashboard);
+
+		var forwards = Enumerable.Range(0, TelemetryForwarder.MaxInFlight + 1)
+			.Select(_ => forwarder.ForwardAsync(new TelemetryExport(_relayId, "logs", [1])))
+			.ToList();
+
+		forwards[^1].IsCompleted.Should().BeTrue();
+		_logger.Warnings.Should().ContainSingle().Which.Should().Contain("not keeping up");
+		dashboard.Release();
+		await Task.WhenAll(forwards);
+		dashboard.Attempts.Should().Be(TelemetryForwarder.MaxInFlight);
+	}
+
+	[TestMethod]
+	public async Task When_AHeadFailsForAnotherReason_Then_ThatIsAWarningToo()
+	{
+		using var forwarder = new TelemetryForwarder(_logger, new StubHttpHandler(HttpStatusCode.Unauthorized));
+		await forwarder.ForwardAsync(new TelemetryExport(_relayId, "logs", [1]));
+		WriteDestination(new TelemetryDestination("http://localhost:4318", "http/protobuf", null));
+
+		await forwarder.ForwardAsync(new TelemetryExport(_relayId, "logs", [1]));
+		await forwarder.ForwardAsync(new TelemetryExport(_relayId, "logs", [1]));
+
+		_logger.Warnings.Should().HaveCount(2);
+		_logger.Warnings[1].Should().Contain("refused").And.Contain("401");
+	}
 }

@@ -53,6 +53,8 @@ internal static class OtlpRequest
 		return request;
 	}
 
+	internal static bool IsSignal(string? signal) => signal is not null && PathOf(signal, isGrpc: false) is not null;
+
 	/// <summary>
 	/// Whether the destination accepted the export. A gRPC call answers 200 even when it fails: its status is in a header.
 	/// </summary>
