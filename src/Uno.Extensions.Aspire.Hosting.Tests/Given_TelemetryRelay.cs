@@ -1,6 +1,7 @@
 using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
 using FluentAssertions;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Uno.Extensions.Aspire.Hosting.Tests;
@@ -12,6 +13,50 @@ namespace Uno.Extensions.Aspire.Hosting.Tests;
 public class Given_TelemetryRelay
 {
 	private static readonly UnoWebAssemblyResource Head = new("app-wasm", new UnoProjectResource("app", "app.csproj", ["net10.0-browserwasm"]));
+
+	private readonly string _folder = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+
+	[TestCleanup]
+	public void DeleteFolder()
+	{
+		if (Directory.Exists(_folder))
+		{
+			Directory.Delete(_folder, recursive: true);
+		}
+	}
+
+	// The dev server add-in reads this text: Given_TelemetryForwarder in Uno.Extensions.Aspire.Tests writes the same.
+	[TestMethod]
+	public void When_TheDestinationIsWritten_Then_ItIsTheJsonTheAddInReads()
+	{
+		var path = Path.Join(_folder, "relay.v1.json");
+
+		TelemetryRelay.Write(path, new TelemetryDestination("http://localhost:4318", "http/protobuf", "x-otlp-api-key=secret"));
+
+		File.ReadAllText(path).Should().Be("""{"Endpoint":"http://localhost:4318","Protocol":"http/protobuf","Headers":"x-otlp-api-key=secret"}""");
+		Directory.EnumerateFiles(_folder).Should().ContainSingle();
+	}
+
+	[TestMethod]
+	public void When_AKilledAppHostLeftFiles_Then_TheNextRunRemovesOnlyThose()
+	{
+		Directory.CreateDirectory(_folder);
+		var now = DateTime.UtcNow;
+		var left = Path.Join(_folder, "left.v1.json");
+		var leftHalfWritten = Path.Join(_folder, "left.v1.json.abc.tmp");
+		var running = Path.Join(_folder, "running.v1.json");
+		foreach (var path in new[] { left, leftHalfWritten, running })
+		{
+			File.WriteAllText(path, "{}");
+		}
+
+		File.SetLastWriteTimeUtc(left, now - TelemetryRelay.StaleAfter - TimeSpan.FromMinutes(1));
+		File.SetLastWriteTimeUtc(leftHalfWritten, now - TelemetryRelay.StaleAfter - TimeSpan.FromMinutes(1));
+
+		TelemetryRelay.RemoveStale(_folder, now, NullLogger.Instance);
+
+		Directory.EnumerateFiles(_folder).Should().Equal(running);
+	}
 
 	[TestMethod]
 	public void When_TheDashboardKnowsTheHead_Then_TheAppNamesItselfAsThatResource() =>
