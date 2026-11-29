@@ -624,8 +624,10 @@ public sealed class FeedsMockGenerator : ISourceGenerator
 			? $"{m.Name} = {HotTesting}.ListFeedMock.Empty<{m.ItemOrValueFullName}>()"
 			: $"{m.Name} = {HotTesting}.FeedMock.Empty<{m.ItemOrValueFullName}>()"));
 
-		// Empty state lives on the record so it composes with `with` (spec §8).
+		// Empty state lives on the record so it composes with `with` (spec §8). Hidden from designers: preview
+		// tooling lists a matching type's static properties as previews, and this one is the record, not a view model.
 		recordMembers.AppendLine();
+		recordMembers.AppendLine("\t[global::System.ComponentModel.Browsable(false)]");
 		recordMembers.AppendLine($"\tpublic static {mockName} Empty {{ get; }} = new() {{ {emptyInits} }};");
 
 		// SetMock body.
