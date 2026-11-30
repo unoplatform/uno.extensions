@@ -75,6 +75,32 @@ public class Given_ServiceDefaults_ServiceDiscovery
 	}
 
 	[TestMethod]
+	[DataRow("services__mixedtest__http__0", DisplayName = "As passed on desktop")]
+	[DataRow("SERVICES__MIXEDTEST__HTTP__0", DisplayName = "Upper-case name, as on Android")]
+	public async Task When_SettingsGiveAnotherSchemeThanAspire_Then_OnlyTheInjectedAddressIsUsed(string variable)
+	{
+		var stub = new StubHttpHandler(HttpStatusCode.OK);
+		Environment.SetEnvironmentVariable(variable, "http://injected.test:2");
+		try
+		{
+			using var host = TestHost.CreateBuilder(("services:mixedtest:https:0", "https://settings.test:1"))
+				.UseServiceDefaults()
+				.ConfigureServices(services => services
+					.AddHttpClient(TestHost.ClientName, client => client.BaseAddress = new Uri("https+http://mixedtest"))
+					.ConfigurePrimaryHttpMessageHandler(() => stub))
+				.Build();
+
+			await host.CreateTestClient().GetAsync("items");
+
+			stub.RequestUris.Should().ContainSingle().Which.Should().Be(new Uri("http://injected.test:2/items"));
+		}
+		finally
+		{
+			Environment.SetEnvironmentVariable(variable, null);
+		}
+	}
+
+	[TestMethod]
 	public async Task When_AspireGivesNoAddress_Then_TheSettingsAddressIsUsed()
 	{
 		var stub = new StubHttpHandler(HttpStatusCode.OK);
