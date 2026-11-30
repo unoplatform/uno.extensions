@@ -25,7 +25,7 @@ public static class HostBuilderExtensions
 	/// </summary>
 	/// <remarks>
 	/// <list type="bullet">
-	/// <item><description>The service addresses Aspire passes win over the same keys in the app's settings files.</description></item>
+	/// <item><description>A service Aspire passes addresses for uses those only: they replace that service's section of the app's settings files.</description></item>
 	/// <item><description>The resilience handler applies to every client, authentication, upload and download ones
 	/// included: each attempt times out after 10 seconds, the whole request after 30, and a circuit breaker stops
 	/// calls for 5 seconds when 10% of at least 100 calls in 30 seconds fail. Change it with
@@ -74,7 +74,7 @@ public static class HostBuilderExtensions
 		// A host configuration step runs before every app configuration step, so the source added here comes after
 		// the app's settings files whatever the call order.
 		builder.ConfigureHostConfiguration(_ => builder.ConfigureAppConfiguration((_, config) =>
-			config.AddInMemoryCollection(ServiceAddresses.FromEnvironment())));
+			config.Add(new ServiceAddresses())));
 
 		return builder.ConfigureServices((context, services) =>
 		{
