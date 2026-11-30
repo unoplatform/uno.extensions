@@ -89,7 +89,9 @@ source from a host configuration step, which runs before the app configuration s
 so the source lands last whatever the order of `UseServiceDefaults` and `UseConfiguration`.
 
 - For a service Aspire passes addresses for, those are its only addresses: the source hides that
-  service's section of every settings file. Other services and other keys keep the usual precedence.
+  service's section in every source before it, settings files and command-line arguments
+  included. Other services and other keys keep the usual precedence. A variable with no service
+  name or no address is ignored.
 - A `services` section in a settings file is a fallback: it is used when nothing is injected, as
   when the app runs without the AppHost.
 - So a settings file naming `services:api:https:0` while Aspire passes only `services:api:http:0`,
@@ -410,7 +412,8 @@ treats warnings as errors can silence one without silencing the experimental API
 - A value that changes between two AppHost runs reaches the next build.
 - **Not covered:** `dotnet publish --no-build` after a Debug build copies the bootstrapper
   configuration as built, address included. Nothing runs without a build. The how-to says to
-  publish with a build.
+  publish with a build. Such an app calls only the address it was built with, since that address
+  replaces the service's section of its settings.
 
 **Incremental builds stay incremental.** The file is not imported, so a changed value does not
 compile the app again. It is written only when its content changes, with variables in a fixed order,
