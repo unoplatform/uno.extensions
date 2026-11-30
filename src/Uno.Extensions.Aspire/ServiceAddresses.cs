@@ -23,15 +23,24 @@ internal sealed class ServiceAddresses : ConfigurationProvider, IConfigurationSo
 	{
 		foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables())
 		{
-			if (variable.Key is string name && name.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
+			if (variable.Key is not string name
+				|| !name.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase)
+				|| variable.Value is not string { Length: > 0 } address)
 			{
-				var key = name.Replace("__", ConfigurationPath.KeyDelimiter, StringComparison.Ordinal);
-				Data[key] = variable.Value as string;
-				_services.Add(ServiceName(key));
+				continue;
+			}
+
+			var key = name.Replace("__", ConfigurationPath.KeyDelimiter, StringComparison.Ordinal);
+			var service = ServiceName(key);
+			if (service.Length > 0)
+			{
+				Data[key] = address;
+				_services.Add(service);
 			}
 		}
 	}
 
+	// Fixed once built, with no reload: one instance can serve every configuration built from it.
 	public IConfigurationProvider Build(IConfigurationBuilder builder) => this;
 
 	// A key it does not have under a service it names reads as unset, hiding the settings' value.

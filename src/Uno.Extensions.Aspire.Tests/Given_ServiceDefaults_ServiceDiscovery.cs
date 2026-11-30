@@ -83,7 +83,9 @@ public class Given_ServiceDefaults_ServiceDiscovery
 		Environment.SetEnvironmentVariable(variable, "http://injected.test:2");
 		try
 		{
-			using var host = TestHost.CreateBuilder(("services:mixedtest:https:0", "https://settings.test:1"))
+			using var host = TestHost.CreateBuilder(
+					("services:mixedtest:https:0", "https://settings.test:1"),
+					("services:mixedtest2:https:0", "https://settings.test:3"))
 				.UseServiceDefaults()
 				.ConfigureServices(services => services
 					.AddHttpClient(TestHost.ClientName, client => client.BaseAddress = new Uri("https+http://mixedtest"))
@@ -93,6 +95,31 @@ public class Given_ServiceDefaults_ServiceDiscovery
 			await host.CreateTestClient().GetAsync("items");
 
 			stub.RequestUris.Should().ContainSingle().Which.Should().Be(new Uri("http://injected.test:2/items"));
+			var configuration = host.Services.GetRequiredService<IConfiguration>();
+			configuration.GetSection("services:mixedtest:https").Exists().Should().BeFalse();
+			configuration["services:mixedtest:https:0"].Should().BeNull();
+			configuration["services:mixedtest2:https:0"].Should().Be("https://settings.test:3", "only the service Aspire names is replaced");
+		}
+		finally
+		{
+			Environment.SetEnvironmentVariable(variable, null);
+		}
+	}
+
+	[TestMethod]
+	public void When_AspirePassesNoServiceName_Then_TheSettingsAreKept()
+	{
+		const string variable = "services__";
+		Environment.SetEnvironmentVariable(variable, "http://injected.test:2");
+		try
+		{
+			using var host = TestHost.CreateBuilder(("services:emptytest:https:0", "https://settings.test:1"))
+				.UseServiceDefaults()
+				.Build();
+
+			var configuration = host.Services.GetRequiredService<IConfiguration>();
+			configuration["services:emptytest:https:0"].Should().Be("https://settings.test:1");
+			configuration.GetSection("services").GetChildren().Select(service => service.Key).Should().NotContain("");
 		}
 		finally
 		{
