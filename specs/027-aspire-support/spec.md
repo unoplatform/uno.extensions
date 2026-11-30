@@ -88,12 +88,12 @@ holding the `services__*` environment variables only, after every other source. 
 source from a host configuration step, which runs before the app configuration steps are walked,
 so the source lands last whatever the order of `UseServiceDefaults` and `UseConfiguration`.
 
-- An address Aspire passes wins over the same key in a settings file. Every other key keeps the
-  usual precedence.
+- For a service Aspire passes addresses for, those are its only addresses: the source hides that
+  service's section of every settings file. Other services and other keys keep the usual precedence.
 - A `services` section in a settings file is a fallback: it is used when nothing is injected, as
   when the app runs without the AppHost.
-- The override is per key: a settings file naming `services:api:https:0` while Aspire injects only
-  `services:api:http:0` keeps both, and `https+http` then picks the settings' `https` address.
+- So a settings file naming `services:api:https:0` while Aspire passes only `services:api:http:0`,
+  as on Android, leaves `https+http` with the `http` address Aspire passed.
 - A literal `Url` in a settings file is still used as is, since the resolver never sees it. Apps
   that run under Aspire keep the logical form in every settings file.
 - Names are compared ignoring case: an Android app receives them in upper case.
