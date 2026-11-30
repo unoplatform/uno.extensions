@@ -265,7 +265,7 @@ export services__api__http__0=http://localhost:5171
 $env:services__api__http__0 = "http://localhost:5171"
 ```
 
-Under the AppHost, an address Aspire passes wins over the same key in a settings file, so the section can stay.
+Under the AppHost, the addresses Aspire passes for a service replace that service's section, so the section can stay.
 
 ## Limits
 
