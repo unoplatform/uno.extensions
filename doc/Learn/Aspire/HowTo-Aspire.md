@@ -16,7 +16,7 @@ The `Uno.Extensions.Aspire` package gives the app the client half of Aspire's se
 > [!IMPORTANT]
 > This guide assumes you used the template wizard or `dotnet new unoapp` to create your solution, with the `Http` UnoFeature, and that the solution already has an Aspire AppHost project that starts your API.
 
-The steps cover the **desktop** target. For the browser and the Android emulator, see [WebAssembly](#webassembly) and [Android emulator](#android-emulator).
+The steps cover the **desktop** target. For the browser, the Android emulator and the iOS simulator, see [WebAssembly](#webassembly), [Android emulator](#android-emulator) and [iOS simulator](#ios-simulator).
 
 ### 1. Installation
 
@@ -229,12 +229,41 @@ What to know:
 * **Build warning `UNOASPIRE102`, saying the SDK did not write the environment:** update the Android workload, `dotnet workload update`.
 * **The build output has no `Uno.Extensions.Aspire: written into the app` line:** the app does not reference `Uno.Extensions.Aspire`; the head's log warns about it too.
 
+## iOS simulator
+
+An iOS app does not inherit the environment of the command that starts it either, so the address of the API is written into the app when it is built. The `Uno.Extensions.Aspire` package from step 1 does this. The AppHost has to run on a Mac with Xcode.
+
+* Boot an iOS simulator. The AppHost runs the app on the one booted; it does not boot one.
+* Add the head in the AppHost's `Program.cs`:
+
+    ```csharp
+    app.AddiOSSimulator().WithReference(api).WaitFor(api);
+    ```
+
+    To run on another simulator, name it with `.WithDevice("<UDID>")`; `xcrun simctl list devices` lists them.
+
+* Start `app-ios` from the dashboard. The first start builds the app, which takes a few minutes.
+
+What to know:
+
+* A service address on your machine reaches the app unchanged, since the simulator shares your machine's `localhost`, but over `http` only: the simulator does not trust your machine's development certificate, so `https+http://api` resolves to `http`.
+* `.WithClientEnvironment("Name")` passes one more variable; a `services__` variable is treated as a service address. Anyone who unpacks the app can read it, so never pass a secret.
+* The app's telemetry reaches the dashboard through the dev server, in Debug builds.
+* As for WebAssembly, the address is in every Debug build made while the AppHost runs, and in no Release build or publish.
+
+### If the iOS app cannot reach the API
+
+* **The head stops right away, saying it found no booted simulator or several:** boot exactly one, or name one with `.WithDevice`.
+* **The head's log warns that the app gets no address for a service:** the API offers only `https` on your machine. Give it an `http` endpoint.
+* **The API answers with a redirect to `https`:** it calls `UseHttpsRedirection()`. Skip that call in Development, or the simulator ends on the untrusted certificate.
+* **The app's log says App Transport Security blocked the request:** allow local networking in `Info.plist` with `NSAppTransportSecurity` / `NSAllowsLocalNetworking`.
+
 ## Debugging the app
 
 The heads are processes the AppHost starts; your IDE does not attach to them. To debug the app, keep the AppHost running for the backend and start the app from your IDE:
 
 * **Desktop:** the app reads the address from the environment or from a `services` section, see below.
-* **WebAssembly and Android:** a Debug build reads the address the AppHost wrote, once the head has been started from the dashboard in this AppHost run. Stop the head, then start the app from your IDE.
+* **WebAssembly, Android and iOS:** a Debug build reads the address the AppHost wrote, once the head has been started from the dashboard in this AppHost run. Stop the head, then start the app from your IDE.
 
 ## Running the app without the AppHost
 
@@ -266,7 +295,7 @@ Under the AppHost, the addresses Aspire passes for a service replace that servic
 
 ## Limits
 
-* Supported heads: desktop, WebAssembly and the Android emulator. iOS, Mac Catalyst, Windows (WinAppSDK) and physical devices are not supported yet.
+* Supported heads: desktop, WebAssembly, the Android emulator and the iOS simulator. Mac Catalyst, Windows (WinAppSDK) and physical devices are not supported yet.
 * The AppHost API is experimental (`UNOASPIRE001`).
 
 ## Resilience
@@ -324,7 +353,7 @@ Kiota has its own retry handler. With `UseAspire()`, `AddKiotaClient` turns it o
 
 Telemetry is exported only when the app runs in the Development environment, which the AppHost sets on every head, and has somewhere to send it:
 
-* A head started by the AppHost with a dev server sends its telemetry through the dev server, which forwards it to the dashboard. This is how the WebAssembly and Android heads reach it, in Debug builds. The dashboard's key stays on your machine.
+* A head started by the AppHost with a dev server sends its telemetry through the dev server, which forwards it to the dashboard. This is how the WebAssembly, Android and iOS heads reach it, in Debug builds. The dashboard's key stays on your machine.
 * Otherwise the app sends it to the OTLP endpoint it is given (`OTEL_EXPORTER_OTLP_ENDPOINT`), which `AddDesktop()` does.
 
 An app started any other way registers no exporter and no instrumentation.

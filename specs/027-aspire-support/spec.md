@@ -213,6 +213,7 @@ var app = builder.AddUnoProject("app", "../MyApp/MyApp.csproj");
 app.AddDesktop().WithReference(api).WaitFor(api);
 app.AddWebAssembly().WithReference(api).WaitFor(api);
 app.AddAndroidEmulator().WithReference(api).WaitFor(api);
+app.AddiOSSimulator().WithReference(api).WaitFor(api);
 ```
 
 | Method | Returns |
@@ -221,14 +222,16 @@ app.AddAndroidEmulator().WithReference(api).WaitFor(api);
 | `AddDesktop(string? name = null)` | `IResourceBuilder<UnoDesktopResource>` |
 | `AddWebAssembly(string? name = null)` | `IResourceBuilder<UnoWebAssemblyResource>` |
 | `AddAndroidEmulator(string? name = null)` | `IResourceBuilder<UnoAndroidEmulatorResource>` |
+| `AddiOSSimulator(string? name = null)` | `IResourceBuilder<UnoiOSSimulatorResource>` |
+| `WithDevice(string udid)` | the iOS head it was called on |
 | `WithTargetFramework(string tfm)` | the head it was called on |
 | `WithLaunchProfile(string profileName)` | the desktop head it was called on |
-| `WithClientEnvironment(string name)` | the WebAssembly or Android head it was called on |
+| `WithClientEnvironment(string name)` | the WebAssembly, Android or iOS head it was called on |
 
 - `WithLaunchProfile` takes the desktop head only: a profile's `applicationUrl` overrides the port
   the AppHost serves the WebAssembly head on.
 - `WithClientEnvironment` has one overload per head whose environment is written into the app,
-  WebAssembly and Android. It is not on the base type, where it would do nothing for the desktop
+  WebAssembly, Android and iOS. It is not on the base type, where it would do nothing for the desktop
   head, and it is not turned into a generic method later, which would break binary compatibility.
   Its name does not say how the environment reaches the app: for WebAssembly, delivery at run time
   can replace build time without another rename (see *Alternatives considered*).
@@ -240,7 +243,7 @@ app.AddAndroidEmulator().WithReference(api).WaitFor(api);
   has the same shape: a project path that starts no process, with one resource per platform.
 - The API is in the `Aspire.Hosting` namespace, as Aspire integrations are, and is marked
   experimental under the diagnostic id `UNOASPIRE001`.
-- Default head names are `<app>-desktop`, `<app>-wasm` and `<app>-android`.
+- Default head names are `<app>-desktop`, `<app>-wasm`, `<app>-android` and `<app>-ios`.
 - References are declared per head, because the address a head can use differs per head.
 
 ### How a head runs
@@ -250,6 +253,7 @@ app.AddAndroidEmulator().WithReference(api).WaitFor(api);
 | Desktop | `dotnet run --project <path> -f <tfm> --no-build --no-launch-profile` in the project folder | Process environment |
 | WebAssembly | the same, plus an HTTP endpoint for the served app | Baked into the bootstrapper at build time |
 | Android emulator | the same, plus `-p:AdbTarget=-e` | Baked into the APK at build time |
+| iOS simulator | the same, plus `--device <udid>` | Baked into the app bundle at build time |
 
 - **Target framework.** The one of the head's platform in the project file's `TargetFramework` or
   `TargetFrameworks`, read without evaluating the project. When the file names none or computes
@@ -274,8 +278,9 @@ app.AddAndroidEmulator().WithReference(api).WaitFor(api);
   value reaches a binary log. A build fails the head after ten minutes. Builds an IDE makes are not
   serialized with these. This follows the build queue of Aspire's own MAUI integration, which holds
   its lock until an Android app ends.
-- **Start.** The desktop head starts with the AppHost. The WebAssembly and Android heads start from
-  the dashboard, so a run does not build every head, and an Android head needs an emulator.
+- **Start.** The desktop head starts with the AppHost. The WebAssembly, Android and iOS heads start
+  from the dashboard, so a run does not build every head, and an Android or iOS head needs an
+  emulator or a simulator.
   Aspire's own `WithExplicitStart()` turns automatic start off for the desktop head.
 - **Stop.** Stopping a head ends the app, not only `dotnet run`, whether the head or the whole
   AppHost is stopped. For the Android head, the app on the emulator ends too. No code of the integration does this: it is Aspire's process handling,
@@ -408,7 +413,7 @@ service name are injected.
 When no dev server is available, the Hot Reload client's failed connection attempts appear in the
 dashboard as failed requests of the head.
 
-### Baking the environment (WebAssembly and Android)
+### Baking the environment (WebAssembly, Android and iOS)
 
 Proven for WebAssembly in lot 3 and for the Android emulator in lot 4.
 
@@ -420,7 +425,8 @@ The client package `Uno.Extensions.Aspire` ships build logic (`buildTransitive`)
 when it exists and turns the pairs into what the platform understands: `WasmShellMonoEnvironment`
 items for WebAssembly; for Android, the `RuntimeEnvironmentVariable` items `dotnet run -e` adds,
 added before .NET for Android's `_GenerateEnvironmentFiles`, which writes them into the app's own
-environment file. Nothing is passed on the command line, so every build of the app finds it: the
+environment file; for iOS, the environment variables .NET for iOS compiles into the app (see
+*iOS simulator*). Nothing is passed on the command line, so every build of the app finds it: the
 head's own, and the one an IDE makes while the AppHost runs.
 
 **Alternatives considered.**
@@ -582,10 +588,33 @@ another framework, with the address set by hand; a stable package cannot depend 
 - The head needs exactly one running emulator: with `-p:AdbTarget=-e`, adb targets the only
   emulator and ignores attached devices. Booting one is out of scope.
 
+### iOS simulator
+
+Implemented in lot 7, *unproven*: its tests run on Windows, and no simulator has run the head yet.
+
+- The AppHost has to run on macOS with Xcode. Elsewhere, the head's start fails saying so.
+- The head runs `dotnet run -f net10.0-ios --no-build --device <udid>`. `dotnet run` lists every
+  simulator installed, and with no terminal to ask in, it stops unless it is given one. So the head
+  takes the one booted iOS simulator, found with `xcrun simctl list devices booted --json` when it
+  starts; none, or several, stop the start with a message naming them. `WithDevice(udid)` names
+  one instead. Booting it is out of scope.
+- The simulator shares the host's loopback, so a service address there is written unchanged, over
+  **`http` only**: the simulator does not trust the development certificate either. What is left
+  out is logged as for Android. Names keep their case.
+- The build logic adds the values to the environment variables .NET for iOS compiles into the app,
+  the ones `--setenv` in `MtouchExtraArgs` adds, after its `_ParseBundlerArguments` target. They
+  are in the app, not in its launch, so an app an IDE starts gets them too. Neither the target nor
+  the item is public, and nothing checks after the build that the values arrived.
+- An API that redirects `http` to `https` sends the simulator to the untrusted certificate, as on
+  Android.
+- No `WithOtlpExporter()`: its telemetry goes through the dev server, as on Android.
+- *Unproven:* the head on a Mac, Hot Reload, and whether an incremental build picks up a changed
+  value.
+
 ## Out of scope
 
-- iOS, physical Android devices and WinAppSDK heads. A device needs the API behind an
-  authenticated tunnel.
+- Physical iOS and Android devices, and a WinAppSDK head of its own. A device needs the API behind
+  an authenticated tunnel.
 - Publishing or deploying an Uno head through Aspire. This is the local development loop only.
 - Booting an emulator from the dashboard.
 - A server-side service defaults project: the Aspire template covers it.
@@ -620,6 +649,7 @@ Later lots are one pull request each.
 5. **Feature and template.** An `Aspire` entry in `UnoFeatures` and a template option. Both live
    in other repositories and follow the packages.
 6. **Telemetry through the dev server**, for every head.
+7. **AppHost package, iOS simulator.** `AddiOSSimulator`, `WithDevice`, the bundler hook.
 
 Lots 1 and 2 are enough to run an app's desktop head with its backend in one step.
 
