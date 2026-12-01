@@ -240,19 +240,20 @@ An iOS app does not inherit the environment of the command that starts it either
     app.AddiOSSimulator().WithReference(api).WaitFor(api);
     ```
 
-    To run on another simulator, name it with `.WithDevice("<UDID>")`; `xcrun simctl list devices` lists them.
+    To run on another simulator, name it with `.WithDevice("<UDID>")`; `xcrun simctl list devices` lists them. The head's log names the simulator it runs on.
 
 * Start `app-ios` from the dashboard. The first start builds the app, which takes a few minutes.
 
 What to know:
 
 * A service address on your machine reaches the app unchanged, since the simulator shares your machine's `localhost`, but over `http` only: the simulator does not trust your machine's development certificate, so `https+http://api` resolves to `http`.
-* `.WithClientEnvironment("Name")` passes one more variable; a `services__` variable is treated as a service address. Anyone who unpacks the app can read it, so never pass a secret.
+* `.WithClientEnvironment("Name")` passes one more variable; a `services__` variable is treated as a service address. Anyone who unpacks the app can read it, so never pass a secret. A value with a backslash cannot be passed.
 * The app's telemetry reaches the dashboard through the dev server, in Debug builds.
-* As for WebAssembly, the address is in every Debug build made while the AppHost runs, and in no Release build or publish.
+* As for WebAssembly, the address is in every Debug build made while the AppHost runs, and in no Release build or publish. It replaces a variable of the same name set with `--setenv` in `MtouchExtraArgs`.
 
 ### If the iOS app cannot reach the API
 
+* **Build warning `UNOASPIRE104`, saying the SDK did not pass the environment to the bundler:** update the iOS workload, `dotnet workload update`.
 * **The head stops right away, saying it found no booted simulator or several:** boot exactly one, or name one with `.WithDevice`.
 * **The head's log warns that the app gets no address for a service:** the API offers only `https` on your machine. Give it an `http` endpoint.
 * **The API answers with a redirect to `https`:** it calls `UseHttpsRedirection()`. Skip that call in Development, or the simulator ends on the untrusted certificate.

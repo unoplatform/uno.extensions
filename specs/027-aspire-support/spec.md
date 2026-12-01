@@ -253,7 +253,7 @@ app.AddiOSSimulator().WithReference(api).WaitFor(api);
 | Desktop | `dotnet run --project <path> -f <tfm> --no-build --no-launch-profile` in the project folder | Process environment |
 | WebAssembly | the same, plus an HTTP endpoint for the served app | Baked into the bootstrapper at build time |
 | Android emulator | the same, plus `-p:AdbTarget=-e` | Baked into the APK at build time |
-| iOS simulator | the same, plus `--device <udid>` | Baked into the app bundle at build time |
+| iOS simulator | the same, plus `-p:Device=<udid>` | Baked into the app bundle at build time |
 
 - **Target framework.** The one of the head's platform in the project file's `TargetFramework` or
   `TargetFrameworks`, read without evaluating the project. When the file names none or computes
@@ -501,7 +501,9 @@ unpacks the APK.
 - Everything else, including connection strings, parameters, literal values and `OTEL_*`, is left
   out. It does not stop the head: Aspire itself adds a variable such as `API_HTTP` to every
   reference, so refusing unknown names would stop every head.
-- The AppHost opts a single variable in by name with `WithClientEnvironment`, whatever its value.
+- The AppHost opts a single variable in by name with `WithClientEnvironment`, whatever its value,
+  except the exporter's headers (`OTEL_EXPORTER_OTLP_*HEADERS`): they hold the dashboard's key,
+  which only the dev server gets.
 - The check follows a value into the expressions it is built from, so an endpoint wrapped around a
   secret parameter is left out.
 
@@ -515,7 +517,7 @@ The head's log says what happened, with names and never values:
 - Warning: a name opted in that the head does not have, or one whose value holds a secret.
 - Debug: the other names left out.
 
-The build logic's warnings have their own codes, `UNOASPIRE101`, `UNOASPIRE102` and `UNOASPIRE103`, so a build that
+The build logic's warnings have their own codes, `UNOASPIRE101` to `UNOASPIRE104`, so a build that
 treats warnings as errors can silence one without silencing the experimental API's `UNOASPIRE001`.
 
 **No baked value reaches a shipped artifact.**
@@ -590,26 +592,34 @@ another framework, with the address set by hand; a stable package cannot depend 
 
 ### iOS simulator
 
-Implemented in lot 7, *unproven*: its tests run on Windows, and no simulator has run the head yet.
+*Unproven*: its tests run on Windows, and no simulator has run the head yet.
 
-- The AppHost has to run on macOS with Xcode. Elsewhere, the head's start fails saying so.
-- The head runs `dotnet run -f net10.0-ios --no-build --device <udid>`. `dotnet run` lists every
-  simulator installed, and with no terminal to ask in, it stops unless it is given one. So the head
-  takes the one booted iOS simulator, found with `xcrun simctl list devices booted --json` when it
-  starts; none, or several, stop the start with a message naming them. `WithDevice(udid)` names
-  one instead. Booting it is out of scope.
+- The AppHost has to run on macOS with Xcode. Elsewhere, the head's start fails saying so, before
+  the build, whether or not it names a simulator.
+- The head runs `dotnet run -f net10.0-ios --no-build -p:Device=<udid>`. `dotnet run` lists every
+  simulator installed, and with no terminal to ask in, it stops unless it is given one. The
+  `Device` property is what its `--device` option sets, and SDKs without that option read it too.
+  So the head takes the one booted iOS simulator, found with `xcrun simctl list devices booted
+  --json` when it starts, and logs its UDID; none, or several, stop the start with a message
+  naming them. `WithDevice(udid)` names one instead, and refuses anything but a UDID. Booting it is
+  out of scope.
 - The simulator shares the host's loopback, so a service address there is written unchanged, over
   **`http` only**: the simulator does not trust the development certificate either. What is left
-  out is logged as for Android. Names keep their case.
+  out is logged as for Android. Names keep their case. A value with a backslash stops the start:
+  the bundler writes values into C source without escaping it.
 - The build logic adds the values to the environment variables .NET for iOS compiles into the app,
   the ones `--setenv` in `MtouchExtraArgs` adds, after its `_ParseBundlerArguments` target. They
-  are in the app, not in its launch, so an app an IDE starts gets them too. Neither the target nor
-  the item is public, and nothing checks after the build that the values arrived.
+  are in the app, not in its launch, so an app an IDE starts gets them too. A variable of the same
+  name set by the project is replaced, since the bundler refuses a name given twice. Neither the
+  target nor the item is public: after the build, the build logic checks that the bundler's options
+  carry every value, and warns (`UNOASPIRE104`) naming the ones they do not.
+- A changed value changes the bundler's options, whose hash makes .NET for iOS run the trimmer
+  again, so an incremental build carries it. Each AppHost run changes the telemetry relay id, so
+  the first build of a run does that work once.
 - An API that redirects `http` to `https` sends the simulator to the untrusted certificate, as on
   Android.
 - No `WithOtlpExporter()`: its telemetry goes through the dev server, as on Android.
-- *Unproven:* the head on a Mac, Hot Reload, and whether an incremental build picks up a changed
-  value.
+- *Unproven:* the head on a Mac, Hot Reload, and App Transport Security for `http` to the host.
 
 ## Out of scope
 
@@ -649,9 +659,10 @@ Later lots are one pull request each.
 5. **Feature and template.** An `Aspire` entry in `UnoFeatures` and a template option. Both live
    in other repositories and follow the packages.
 6. **Telemetry through the dev server**, for every head.
-7. **AppHost package, iOS simulator.** `AddiOSSimulator`, `WithDevice`, the bundler hook.
 
-Lots 1 and 2 are enough to run an app's desktop head with its backend in one step.
+Lots 1 and 2 are enough to run an app's desktop head with its backend in one step. The iOS simulator
+head (`AddiOSSimulator`, `WithDevice`, the bundler hook) follows lot 6, unnumbered until the device
+heads are planned.
 
 ## Tests
 
