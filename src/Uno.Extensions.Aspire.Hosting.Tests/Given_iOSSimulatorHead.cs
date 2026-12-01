@@ -1,6 +1,8 @@
 using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
+using Aspire.Hosting.Eventing;
 using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -17,19 +19,80 @@ public class Given_iOSSimulatorHead
 	public void DeleteSolution() => _solution.Dispose();
 
 	[TestMethod]
-	public async Task When_ADeviceIsNamed_Then_ItRunsTheiOSFrameworkOnIt()
+	public async Task When_ASimulatorIsSelected_Then_ItRunsTheiOSFrameworkOnIt()
 	{
 		var builder = _solution.CreateBuilder();
+		var ios = _solution.AddiOSSimulator(builder);
 
-		var ios = _solution.AddiOSSimulator(builder).WithDevice(Udid);
+		ios.Resource.SelectedDevice = Udid;
 
 		ios.Resource.Name.Should().Be("app-ios");
 		var result = await ExecutionConfiguration.ResolveAsync(builder, ios.Resource);
 		result.Arguments.Select(argument => argument.Value).Should()
-			.Equal("run", "--project", _solution.ProjectPath, "-f", TestSolution.IOSTargetFramework, "--no-build", "--no-launch-profile", "--device", Udid);
+			.Equal("run", "--project", _solution.ProjectPath, "-f", TestSolution.IOSTargetFramework, "--no-build", "--no-launch-profile", $"-p:Device={Udid}");
 		result.EnvironmentVariables.Should().NotContainKey("OTEL_EXPORTER_OTLP_ENDPOINT");
 		ios.Resource.Annotations.OfType<ExplicitStartupAnnotation>().Should().ContainSingle();
 		ios.Resource.Annotations.OfType<ManifestPublishingCallbackAnnotation>().Should().Equal(ManifestPublishingCallbackAnnotation.Ignore);
+	}
+
+	[TestMethod]
+	public void When_ADeviceIsNamed_Then_ItMustBeAUdid()
+	{
+		var builder = _solution.CreateBuilder();
+		var ios = _solution.AddiOSSimulator(builder);
+
+		ios.WithDevice(Udid).Resource.Device.Should().Be(Udid);
+		var withOption = () => ios.WithDevice("-p:Other=1");
+		withOption.Should().Throw<ArgumentException>().WithMessage("*not the UDID of a simulator*");
+	}
+
+	[TestMethod]
+	[OSCondition(ConditionMode.Exclude, OperatingSystems.OSX)]
+	[DataRow(false, DisplayName = "The booted simulator")]
+	[DataRow(true, DisplayName = "A named simulator")]
+	public async Task When_TheAppHostIsNotOnMacOS_Then_TheStartFailsBeforeTheBuild(bool namesDevice)
+	{
+		var builder = _solution.CreateBuilder();
+		// Aspire's own start subscribers check these paths; nothing is started.
+		builder.Configuration["DcpPublisher:CliPath"] = "dcp";
+		builder.Configuration["DcpPublisher:DashboardPath"] = "dashboard";
+		var ios = _solution.AddiOSSimulator(builder);
+		if (namesDevice)
+		{
+			ios.WithDevice(Udid);
+		}
+
+		await using var app = builder.Build();
+
+		var start = () => app.Services.GetRequiredService<IDistributedApplicationEventing>()
+			.PublishAsync(new BeforeResourceStartedEvent(ios.Resource, app.Services));
+
+		await start.Should().ThrowAsync<DistributedApplicationException>().WithMessage("*needs the AppHost to run on macOS*");
+		File.Exists(Path.Join(_solution.AppFolder, "compiled.txt")).Should().BeFalse("the start fails before the build");
+		ios.Resource.SelectedDevice.Should().BeNull();
+	}
+
+	[TestMethod]
+	public void When_AValueHasABackslash_Then_ItIsNotWrittenIntoTheApp()
+	{
+		var plan = new BakePlan(new Dictionary<string, string> { ["Path"] = @"C:\data" }, [], [], [], []);
+
+		var forSimulator = () => BakedEnvironment.ForIOSSimulator(plan);
+
+		forSimulator.Should().Throw<DistributedApplicationException>().WithMessage("*'Path'*backslash*");
+	}
+
+	[TestMethod]
+	[DataRow("OTEL_EXPORTER_OTLP_HEADERS")]
+	[DataRow("otel_exporter_otlp_traces_headers")]
+	public void When_TheDashboardKeyIsOptedIn_Then_ItIsRefused(string name)
+	{
+		var builder = _solution.CreateBuilder();
+		var ios = _solution.AddiOSSimulator(builder);
+
+		var optIn = () => ios.WithClientEnvironment(name);
+
+		optIn.Should().Throw<ArgumentException>().WithMessage("*key of the Aspire dashboard*");
 	}
 
 	[TestMethod]

@@ -1,5 +1,5 @@
 using System.ComponentModel;
-using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 
 namespace Aspire.Hosting;
@@ -12,20 +12,28 @@ internal static class IOSSimulators
 {
 	private const string BootedState = "Booted";
 
+	// The stub every macOS has, which runs the tool of the active Xcode: a bare name would be looked up in the working folder too.
+	private const string Xcrun = "/usr/bin/xcrun";
+
 	// A runtime key reads com.apple.CoreSimulator.SimRuntime.iOS-26-0; watchOS, tvOS and visionOS ones are left out.
 	private const string IOSRuntimeMarker = ".SimRuntime.iOS-";
 
+	// The first simctl call after a restart starts the simulator service, which takes a few seconds.
 	private static readonly TimeSpan ListTimeout = TimeSpan.FromSeconds(30);
 
-	internal static async Task<string> FindBootedAsync(string headName, CancellationToken cancellationToken)
+	/// <summary>
+	/// Fails the start of a head unless the AppHost runs on macOS, where the simulators are.
+	/// </summary>
+	internal static void EnsureHost(string headName, bool isMacOS)
 	{
-		if (!OperatingSystem.IsMacOS())
+		if (!isMacOS)
 		{
 			throw new DistributedApplicationException($"'{headName}' runs on an iOS simulator, which needs the AppHost to run on macOS.");
 		}
-
-		return SelectBooted(await ListBootedAsync(headName, cancellationToken).ConfigureAwait(false), headName);
 	}
+
+	internal static async Task<string> FindBootedAsync(string headName, CancellationToken cancellationToken) =>
+		SelectBooted(await ListBootedAsync(headName, cancellationToken).ConfigureAwait(false), headName);
 
 	/// <summary>
 	/// The UDID of the one booted iOS simulator in the output of <c>xcrun simctl list devices booted --json</c>.
@@ -50,7 +58,7 @@ internal static class IOSSimulators
 
 		return booted switch
 		{
-			[var simulator] => simulator.Udid!,
+			[{ Udid: { } udid }] => udid,
 			[] => throw new DistributedApplicationException(
 				$"'{headName}' found no booted iOS simulator. Boot one, for example with Xcode's Simulator app, or name one with WithDevice."),
 			_ => throw new DistributedApplicationException(
@@ -60,54 +68,32 @@ internal static class IOSSimulators
 
 	private static async Task<string> ListBootedAsync(string headName, CancellationToken cancellationToken)
 	{
-		var start = new ProcessStartInfo("xcrun")
-		{
-			RedirectStandardOutput = true,
-			RedirectStandardError = true,
-			UseShellExecute = false,
-		};
-		foreach (var argument in new[] { "simctl", "list", "devices", "booted", "--json" })
-		{
-			start.ArgumentList.Add(argument);
-		}
-
-		Process process;
+		var output = new StringBuilder();
+		var error = new StringBuilder();
+		int? exitCode;
 		try
 		{
-			process = Process.Start(start) ?? throw new DistributedApplicationException("xcrun could not be started.");
+			exitCode = await DotnetCommand.RunAsync(
+				Xcrun,
+				["simctl", "list", "devices", "booted", "--json"],
+				Environment.CurrentDirectory,
+				ListTimeout,
+				line => output.AppendLine(line),
+				line => error.AppendLine(line),
+				cancellationToken).ConfigureAwait(false);
 		}
 		catch (Win32Exception exception)
 		{
-			throw new DistributedApplicationException($"'{headName}' needs Xcode's command line tools to find its simulator: {exception.Message}", exception);
+			throw new DistributedApplicationException(
+				$"'{headName}' needs Xcode's command line tools to find its simulator ({exception.Message}). Install them with xcode-select --install.",
+				exception);
 		}
 
-		using (process)
+		return exitCode switch
 		{
-			using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-			timeout.CancelAfter(ListTimeout);
-			var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
-			var error = process.StandardError.ReadToEndAsync(timeout.Token);
-			try
-			{
-				await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-			}
-			catch (OperationCanceledException)
-			{
-				DotnetCommand.StopTree(process);
-				if (cancellationToken.IsCancellationRequested)
-				{
-					throw;
-				}
-
-				throw new DistributedApplicationException($"xcrun simctl did not list the simulators for '{headName}' in {ListTimeout.TotalSeconds} seconds.");
-			}
-
-			if (process.ExitCode != 0)
-			{
-				throw new DistributedApplicationException($"xcrun simctl could not list the simulators for '{headName}': {await error.ConfigureAwait(false)}");
-			}
-
-			return await output.ConfigureAwait(false);
-		}
+			null => throw new DistributedApplicationException($"xcrun simctl did not list the simulators for '{headName}' in {ListTimeout.TotalSeconds} seconds."),
+			0 => output.ToString(),
+			_ => throw new DistributedApplicationException($"xcrun simctl could not list the simulators for '{headName}' (exit code {exitCode}): {error.ToString().Trim()}"),
+		};
 	}
 }

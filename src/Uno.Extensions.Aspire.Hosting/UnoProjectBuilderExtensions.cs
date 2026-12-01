@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using Aspire.Hosting.ApplicationModel;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Aspire.Hosting;
 
@@ -14,7 +15,8 @@ public static class UnoProjectBuilderExtensions
 	// Deploys to the running emulator, not to a connected device.
 	private const string EmulatorTargetArgument = "-p:AdbTarget=-e";
 
-	private const string DeviceArgument = "--device";
+	// The simulator dotnet run deploys to, as its --device option sets it, which older SDKs do not have.
+	private const string DevicePropertyPrefix = "-p:Device=";
 
 	/// <summary>
 	/// Adds the project of an Uno Platform app. It starts nothing until a head is added, for example with <see cref="AddDesktop"/>.
@@ -174,10 +176,9 @@ public static class UnoProjectBuilderExtensions
 			{
 				AddRunArguments(head, context.Args);
 				// Without it, dotnet run lists every simulator installed and, with no terminal to ask in, stops.
-				if ((head.SelectedDevice ?? head.Device) is { } device)
+				if (head.SelectedDevice is { } device)
 				{
-					context.Args.Add(DeviceArgument);
-					context.Args.Add(device);
+					context.Args.Add($"{DevicePropertyPrefix}{device}");
 				}
 			})
 			// Started by hand: it needs a booted simulator.
@@ -190,11 +191,16 @@ public static class UnoProjectBuilderExtensions
 	/// <param name="builder">The head builder.</param>
 	/// <param name="udid">The UDID of the simulator.</param>
 	/// <returns>The same head builder.</returns>
+	/// <exception cref="ArgumentException"><paramref name="udid"/> is not a simulator's UDID.</exception>
 	[Experimental(UnoAppDiagnostics.ExperimentalId)]
 	public static IResourceBuilder<UnoiOSSimulatorResource> WithDevice(this IResourceBuilder<UnoiOSSimulatorResource> builder, string udid)
 	{
 		ArgumentNullException.ThrowIfNull(builder);
 		ArgumentException.ThrowIfNullOrEmpty(udid);
+		if (!Guid.TryParseExact(udid, "D", out _))
+		{
+			throw new ArgumentException($"'{udid}' is not the UDID of a simulator, as xcrun simctl list devices shows it.", nameof(udid));
+		}
 
 		builder.Resource.Device = udid;
 		return builder;
@@ -212,9 +218,8 @@ public static class UnoProjectBuilderExtensions
 		string name)
 	{
 		ArgumentNullException.ThrowIfNull(builder);
-		ArgumentException.ThrowIfNullOrEmpty(name);
 
-		builder.Resource.ClientEnvironmentNames.Add(name);
+		AddClientEnvironmentName(builder.Resource, name);
 		return builder;
 	}
 
@@ -231,9 +236,8 @@ public static class UnoProjectBuilderExtensions
 		string name)
 	{
 		ArgumentNullException.ThrowIfNull(builder);
-		ArgumentException.ThrowIfNullOrEmpty(name);
 
-		builder.Resource.ClientEnvironmentNames.Add(name);
+		AddClientEnvironmentName(builder.Resource, name);
 		return builder;
 	}
 
@@ -250,9 +254,8 @@ public static class UnoProjectBuilderExtensions
 		string name)
 	{
 		ArgumentNullException.ThrowIfNull(builder);
-		ArgumentException.ThrowIfNullOrEmpty(name);
 
-		builder.Resource.ClientEnvironmentNames.Add(name);
+		AddClientEnvironmentName(builder.Resource, name);
 		return builder;
 	}
 
@@ -302,7 +305,7 @@ public static class UnoProjectBuilderExtensions
 		this IDistributedApplicationBuilder builder,
 		T head,
 		Func<BakePlan, BakePlan>? clientEnvironment = null,
-		Func<T, CancellationToken, Task>? prepare = null)
+		Func<T, ILogger, CancellationToken, Task>? prepare = null)
 		where T : UnoHeadResource
 	{
 		var resource = builder.AddResource(head)
@@ -350,7 +353,7 @@ public static class UnoProjectBuilderExtensions
 			var notifications = @event.Services.GetRequiredService<ResourceNotificationService>();
 			if (prepare is not null)
 			{
-				await prepare(head, cancellationToken).ConfigureAwait(false);
+				await prepare(head, logger, cancellationToken).ConfigureAwait(false);
 			}
 
 			if (telemetryProbe is not null)
@@ -380,8 +383,24 @@ public static class UnoProjectBuilderExtensions
 		return resource;
 	}
 
-	private static async Task SelectSimulatorAsync(UnoiOSSimulatorResource head, CancellationToken cancellationToken) =>
+	private static async Task SelectSimulatorAsync(UnoiOSSimulatorResource head, ILogger logger, CancellationToken cancellationToken)
+	{
+		IOSSimulators.EnsureHost(head.Name, OperatingSystem.IsMacOS());
 		head.SelectedDevice = head.Device ?? await IOSSimulators.FindBootedAsync(head.Name, cancellationToken).ConfigureAwait(false);
+		logger.LogInformation("Running on the iOS simulator {Udid}.", head.SelectedDevice);
+	}
+
+	private static void AddClientEnvironmentName(UnoHeadResource head, string name)
+	{
+		ArgumentException.ThrowIfNullOrEmpty(name);
+		// Security: the dashboard's key. The dev server sends the app's telemetry with it, so the app never holds it.
+		if (BakedEnvironment.IsOtlpHeaders(name))
+		{
+			throw new ArgumentException($"'{name}' holds the key of the Aspire dashboard, which must not be written into the app.", nameof(name));
+		}
+
+		head.ClientEnvironmentNames.Add(name);
+	}
 
 	private static void AddRunArguments(UnoHeadResource head, IList<object> args)
 	{
