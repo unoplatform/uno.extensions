@@ -1,0 +1,77 @@
+# 027 - Aspire support: progress
+
+Lots 1 to 6 are tracked by their pull requests (#3309, #3310, #3311, #3317, #3321). This file
+tracks lot 7, *API calls through the dev server*, on branch `dev/sb/aspire-api-relay`, stacked on
+`dev/ks/aspire-telemetry` (#3321).
+
+## Lot 7 plan
+
+Spec
+
+- [x] Section *API calls through the dev server* in `spec.md`, lots 7 and 8, tests, out of scope.
+- [x] *Proven and unproven* filled in.
+
+Dev server add-in (`Uno.Extensions.Aspire.DevServer`)
+
+- [x] Frames: `HttpRelayRequest`, `HttpRelayCancel`, `HttpRelayResponse`.
+- [x] Relay file: `ServiceRelayFile` (placeholder origin to real address), shared with the AppHost.
+- [x] `HttpRelayForwarder`: allow-list lookup, forward, `Location` rewrite, limits, no header or body
+      in logs.
+- [x] `HttpRelayProcessor`: answers through `IRemoteControlServer.SendFrame`, one at a time.
+- [x] Tests: `Given_HttpRelayForwarder`, `Given_HttpRelayProcessor`.
+
+Proof on a real dev server (Uno 7.0.29 and 7.1.0-dev.634)
+
+- [x] The processor gets the connection's `IRemoteControlServer` from its constructor.
+- [x] A response frame written by the dev server reads back with System.Text.Json (body, headers).
+- [x] The bridge compiles against `Uno.WinUI.DevServer`, warnings as errors.
+- [x] `FrameReceived` fires for a scope no client processor is registered for: the emulator run
+      got its answers this way.
+
+App (`Uno.Extensions.Aspire`)
+
+- [x] `DevServerHttpRelay`: the hook the bridge registers, and the pending requests.
+- [x] `DevServerHttpHandler`, added innermost through an `IHttpMessageHandlerBuilderFilter`, only
+      when the AppHost gave the app a placeholder.
+- [x] `ServiceAddresses` picks the relayed addresses when the relay is available.
+- [x] Span and trace context on a relayed request; the source added to the exported traces.
+- [x] Bridge: sends request and cancel frames, passes response frames and disconnections.
+- [x] Tests: `Given_DevServerHttpHandler`, `Given_Aspire_HttpRelay`.
+
+AppHost (`Uno.Extensions.Aspire.Hosting`)
+
+- [x] Setting `Uno:DevServer:RelayServices`, off by default.
+- [x] Android emulator head: relayed variables beside the direct ones, the relay file, its lease.
+- [x] Tests: `Given_AndroidEmulatorHead` additions, `Given_ServiceRelay`.
+
+Docs and checks
+
+- [x] `doc/Learn/Aspire/HowTo-Aspire.md`: the setting and what it changes for the Android head.
+- [x] Release build of `Uno.Extensions-packageonly.slnf`: 0 errors; 1536 warnings, none in an Aspire
+      project. The count was not compared with the base branch.
+- [x] `Uno.Extensions.Aspire.Tests`: 106 passed.
+- [x] `Uno.Extensions.Aspire.Hosting.Tests`: 134 passed, 1 failed:
+      `Given_AppBuildLogic.When_AppIsBuiltWhileTheHeadRuns_Then_TheBuildCarriesTheValues`, on macOS,
+      with and without this lot (a `\` in a value comes back as `/`).
+- [x] Run on a generated sample: the Android emulator head called the API over `https` through the
+      dev server, with `Uno__DevServer__RelayServices=true` and no network security configuration.
+      First `GET` and `POST` answered in 1.7 s; see *Proven and unproven* in `spec.md`.
+- [x] Run on a physical Android device (Pixel 10 Pro, API 37) over Wi-Fi, the head's run arguments
+      changed to `--device <serial>` in the test AppHost: first `GET` and `POST` answered in 2.0 s.
+- [x] Run on a physical iOS device (iPhone 14, iOS 26.6) over macOS's device tunnel, built by hand with the
+      AppHost's values as `--setenv` and the dev server port: first `GET` and `POST` answered in 1.3 s.
+- [ ] `/review-panel`, before the commit.
+
+Open, outside this lot
+
+- The emulator's slow dev server connection (lot 6), which keeps the setting off by default. Not
+  tried: `-p:UnoRemoteControlHost=10.0.2.2` on the emulator head's build.
+- The emulator head does not start when a device is attached too: `dotnet run` asks for `--device`
+  and `-p:AdbTarget=-e` does not answer it. Found on the device run; not fixed in this lot.
+- Lot 8: heads for physical Android and iOS devices. The iOS simulator head is in the stack below this lot.
+- With Carl: the certificate of a dev server that serves TLS and how a device trusts it; whether an
+  add-in can open listeners, for the reverse proxy that would cover WebViews, sign-in and streams.
+
+## Review
+
+*To write when the lot is done.*

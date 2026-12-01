@@ -21,6 +21,8 @@
 		<PackageReference Include="Microsoft.NET.Test.Sdk" />
 		<PackageReference Include="FluentAssertions" />
 		<PackageReference Include="OpenTelemetry.Exporter.InMemory" />
+		<!-- The frames the dev server hands the add-in's processors. -->
+		<PackageReference Include="Uno.WinUI.DevServer.Messaging" />
 	</ItemGroup>
 
 </Project>

@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using Aspire.Hosting.ApplicationModel;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -42,13 +43,17 @@ internal static class TelemetryRelay
 
 	internal static string DestinationPath(UnoHeadResource head) => TelemetryDestinationFile.PathOf(head.TelemetryRelayId);
 
-	// The file holds only while this AppHost runs: its dashboard and key go with it. A killed AppHost cannot delete its files,
-	// so the next one removes those it stopped renewing.
+	// The files the dev server add-in reads for the head: where its telemetry goes, and the services its calls are relayed to.
+	private static string[] RelayFiles(UnoHeadResource head) => [DestinationPath(head), ServiceRelay.TargetsPath(head)];
+
+	// The files hold only while this AppHost runs: its dashboard, key and services go with it. A killed AppHost cannot delete
+	// its files, so the next one removes those it stopped renewing.
 	internal static void RemoveOutsideTheRun(IDistributedApplicationBuilder builder, UnoHeadResource head) =>
 		builder.Eventing.Subscribe<BeforeStartEvent>((@event, _) =>
 		{
 			var logger = @event.Services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(UnoProjectBuilderExtensions));
 			RemoveStale(TelemetryDestinationFile.Folder, DateTime.UtcNow, logger);
+			RemoveStale(ServiceRelayFile.Folder, DateTime.UtcNow, logger);
 			var lease = new Timer(_ => RenewLease(head, logger), null, LeaseRenewal, LeaseRenewal);
 			@event.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.Register(() =>
 			{
@@ -79,7 +84,7 @@ internal static class TelemetryRelay
 			}
 			catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
 			{
-				logger.LogWarning(exception, "The telemetry destination '{Path}' left by a stopped AppHost could not be removed.", path);
+				logger.LogWarning(exception, "The dev server relay file '{Path}' left by a stopped AppHost could not be removed.", path);
 			}
 		}
 	}
@@ -88,7 +93,14 @@ internal static class TelemetryRelay
 	/// Writes <paramref name="destination"/> to <paramref name="path"/> without ever leaving a half-written file, readable by the
 	/// user only.
 	/// </summary>
-	internal static void Write(string path, TelemetryDestination destination)
+	internal static void Write(string path, TelemetryDestination destination) =>
+		Write(path, destination, TelemetryDestinationJsonContext.Default.TelemetryDestination);
+
+	/// <summary>
+	/// Writes <paramref name="value"/> to <paramref name="path"/> without ever leaving a half-written file, readable by the
+	/// user only.
+	/// </summary>
+	internal static void Write<T>(string path, T value, JsonTypeInfo<T> typeInfo)
 	{
 		var folder = Path.GetDirectoryName(path) ?? throw new ArgumentException("The path has no directory.", nameof(path));
 		if (OperatingSystem.IsWindows())
@@ -109,7 +121,7 @@ internal static class TelemetryRelay
 
 		using (var file = new FileStream(temporaryPath, options))
 		{
-			JsonSerializer.Serialize(file, destination, TelemetryDestinationJsonContext.Default.TelemetryDestination);
+			JsonSerializer.Serialize(file, value, typeInfo);
 		}
 
 		File.Move(temporaryPath, path, overwrite: true);
@@ -201,29 +213,35 @@ internal static class TelemetryRelay
 
 	private static void RenewLease(UnoHeadResource head, ILogger logger)
 	{
-		try
+		foreach (var path in RelayFiles(head))
 		{
-			if (File.Exists(DestinationPath(head)))
+			try
 			{
-				File.SetLastWriteTimeUtc(DestinationPath(head), DateTime.UtcNow);
+				if (File.Exists(path))
+				{
+					File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
+				}
 			}
-		}
-		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-		{
-			// The next renewal tries again; the file counts as stale only after several failures in a row.
-			logger.LogWarning(exception, "The telemetry destination of '{Head}' could not be renewed.", head.Name);
+			catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+			{
+				// The next renewal tries again; the file counts as stale only after several failures in a row.
+				logger.LogWarning(exception, "The dev server relay file of '{Head}' at '{Path}' could not be renewed.", head.Name, path);
+			}
 		}
 	}
 
 	private static void Delete(UnoHeadResource head, ILogger logger)
 	{
-		try
+		foreach (var path in RelayFiles(head))
 		{
-			File.Delete(DestinationPath(head));
-		}
-		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-		{
-			logger.LogWarning(exception, "The telemetry destination of '{Head}' could not be removed from '{Path}'.", head.Name, DestinationPath(head));
+			try
+			{
+				File.Delete(path);
+			}
+			catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+			{
+				logger.LogWarning(exception, "The dev server relay file of '{Head}' could not be removed from '{Path}'.", head.Name, path);
+			}
 		}
 	}
 }

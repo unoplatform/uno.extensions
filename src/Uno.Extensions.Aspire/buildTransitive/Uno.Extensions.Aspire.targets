@@ -116,8 +116,9 @@
 	</Target>
 
 	<!--
-		Telemetry through the dev server: the Debug build of an app that uses the dev server compiles a bridge that sends its
-		telemetry over the dev server connection, to the add-in of this package that forwards it to the Aspire dashboard.
+		Telemetry and API calls through the dev server: the Debug build of an app that uses the dev server compiles a bridge that
+		sends its telemetry over the dev server connection, to the add-in of this package that forwards it to the Aspire dashboard,
+		and its calls to the services of the Aspire AppHost, which the same add-in makes and answers.
 		Any other build leaves the switch off, so the linker drops the telemetry of a WebAssembly app.
 	-->
 	<PropertyGroup>

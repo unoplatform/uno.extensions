@@ -220,6 +220,19 @@ What to know:
 * As for WebAssembly, the address is in every Debug build made while the AppHost runs, and in no Release build or publish.
 * It needs the Android workload 36.1.118 or later, which writes these values into the app; an older one gives build warning `UNOASPIRE102`.
 
+### Call the API over `https`, through the dev server
+
+The app can call the services on your machine over its dev server connection, the one Hot Reload uses, instead of `10.0.2.2`. It then uses the `https` address of a service, with no certificate to install on the emulator. The relayed calls need no network security configuration; keep the one above if you also make builds without the relay, which still call `10.0.2.2`.
+
+* Turn it on for a run with `Uno__DevServer__RelayServices=true` in the AppHost's environment, or `"Uno": { "DevServer": { "RelayServices": true } }` in its `appsettings.json`. It is off by default for now: an emulator can take minutes to connect to the dev server, and a call waits for that connection.
+* Nothing changes in the app: `https+http://api` resolves to an address that ends with `.uno-relay.invalid`, which stands for the service. The dev server makes the call on your machine and sends the answer back.
+* It applies to Debug builds of an app that uses the dev server. Any other build keeps calling `10.0.2.2` over `http`.
+* When the app is not connected to the dev server, each attempt of a call fails after 5 seconds with a message that names the dev server. A `GET` is retried by the resilience handler, so it takes longer to fail.
+* It carries requests and responses of up to 16 MB, whole. Streamed responses, server-sent events, WebSockets, SignalR and gRPC streaming do not go through it.
+* Only clients from `IHttpClientFactory` use it, which the clients of `UseHttp` are. A WebView, the browser of a sign-in or a client created with `new HttpClient()` cannot resolve the address.
+* A redirect is not followed for the app: the app gets the `3xx` response. Kiota clients follow it themselves.
+* The calls cross the dev server connection unencrypted until the dev server supports TLS. For an emulator they never leave your machine.
+
 ### If the Android app cannot reach the API
 
 * **The head stops right away:** check that exactly one emulator runs: `adb devices`.
@@ -228,6 +241,8 @@ What to know:
 * **The API answers with a redirect to `https`:** it calls `UseHttpsRedirection()`. Skip that call in Development, or the emulator ends on the untrusted certificate.
 * **Build warning `UNOASPIRE102`, saying the SDK did not write the environment:** update the Android workload, `dotnet workload update`.
 * **The build output has no `Uno.Extensions.Aspire: written into the app` line:** the app does not reference `Uno.Extensions.Aspire`; the head's log warns about it too.
+* **A call fails saying the dev server is not connected** (with `RelayServices` on): the app has not reached its dev server yet. Check the `uno-devserver` resource in the dashboard, and wait for Hot Reload to connect in the app.
+* **A call fails saying the dev server has no such service** (with `RelayServices` on): the app was built in an earlier AppHost run. Start the head from the dashboard again.
 
 ## iOS simulator
 
