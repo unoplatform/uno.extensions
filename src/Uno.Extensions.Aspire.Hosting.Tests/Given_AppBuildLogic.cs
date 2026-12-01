@@ -23,7 +23,7 @@ public class Given_AppBuildLogic
 	[TestCleanup]
 	public void DeleteSolution() => _solution.Dispose();
 
-	// What the app's build hands to the WebAssembly bootstrapper or the Android environment file, one NAME=value per line, and the build's output.
+	// What the app's build hands to the WebAssembly bootstrapper, the Android environment file or the iOS bundler, one NAME=value per line, and the build's output.
 	private async Task<(string[] Environment, string Log)> BuildAppAsync(string? property = null, string target = WebAssemblyTarget)
 	{
 		var output = Path.Join(_solution.AppFolder, "environment.txt");
@@ -174,9 +174,36 @@ public class Given_AppBuildLogic
 		var ios = _solution.AddiOSSimulator(builder).WithReference(api.GetEndpoint("http"));
 		await TestSolution.WriteClientEnvironmentAsync(builder, ios.Resource);
 
-		var (environment, _) = await BuildAppAsync($"TargetFramework={TestSolution.IOSTargetFramework}", PlatformTarget);
+		var (environment, log) = await BuildAppAsync($"TargetFramework={TestSolution.IOSTargetFramework}", PlatformTarget);
 
 		environment.Should().Equal("MONO_COMPRESSED_INTERFACE_BITMAP=1|", "API_HTTP=http://localhost:5171|true", "services__api__http__0=http://localhost:5171|true");
+		log.Should().NotContain("warning");
+	}
+
+	[TestMethod]
+	public async Task When_iOSProjectSetsTheSameVariable_Then_TheAppHostValueReplacesIt()
+	{
+		var builder = _solution.CreateBuilder();
+		var api = TestSolution.AddApi(builder);
+		var ios = _solution.AddiOSSimulator(builder).WithReference(api.GetEndpoint("http"));
+		await TestSolution.WriteClientEnvironmentAsync(builder, ios.Resource);
+
+		var (environment, _) = await BuildAppAsync($"TargetFramework={TestSolution.IOSTargetFramework};ProjectSetenv=services__api__http__0", PlatformTarget);
+
+		environment.Should().Equal("MONO_COMPRESSED_INTERFACE_BITMAP=1|", "API_HTTP=http://localhost:5171|true", "services__api__http__0=http://localhost:5171|true");
+	}
+
+	[TestMethod]
+	public async Task When_iOSSdkIgnoresTheValues_Then_TheBuildWarns()
+	{
+		var builder = _solution.CreateBuilder();
+		var api = TestSolution.AddApi(builder);
+		var ios = _solution.AddiOSSimulator(builder).WithReference(api.GetEndpoint("http"));
+		await TestSolution.WriteClientEnvironmentAsync(builder, ios.Resource);
+
+		var (_, log) = await BuildAppAsync($"TargetFramework={TestSolution.IOSTargetFramework};SdkIgnoresBundlerEnvironment=true", PlatformTarget);
+
+		log.Should().Contain("warning UNOASPIRE104").And.Contain("did not pass the Aspire AppHost's environment to the app's bundler (API_HTTP, services__api__http__0)");
 	}
 
 	[TestMethod]

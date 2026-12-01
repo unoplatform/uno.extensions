@@ -24,16 +24,17 @@ internal sealed class TestSolution : IDisposable
 		<Target Name="Restore" />
 		""";
 
-	// Records what the WebAssembly bootstrapper or the Android environment file would get, instead of building the app.
+	// Records what the WebAssembly bootstrapper, the Android environment file or the iOS bundler would get, instead of building the app.
 	public static readonly string AppContent = $"""
 		<PropertyGroup>
 			<TargetFrameworks>{WebAssemblyTargetFramework};{AndroidTargetFramework};{IOSTargetFramework}</TargetFrameworks>
 			<TargetFramework Condition="'$(TargetFramework)' == ''">{WebAssemblyTargetFramework}</TargetFramework>
 			<Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
 			<TargetPlatformIdentifier Condition="$(TargetFramework.EndsWith('-android'))">android</TargetPlatformIdentifier>
+			<TargetPlatformIdentifier Condition="$(TargetFramework.EndsWith('-ios'))">ios</TargetPlatformIdentifier>
 			<IntermediateOutputPath>obj\$(Configuration)\$(TargetFramework)\</IntermediateOutputPath>
 			<_PlatformBuild Condition="'$(TargetPlatformIdentifier)' == 'android'">_GenerateEnvironmentFiles</_PlatformBuild>
-			<_PlatformBuild Condition="$(TargetFramework.EndsWith('-ios'))">_ComputeLinkerArguments</_PlatformBuild>
+			<_PlatformBuild Condition="'$(TargetPlatformIdentifier)' == 'ios'">_ComputeLinkerArguments</_PlatformBuild>
 			<_PlatformBuild Condition="'$(_PlatformBuild)' == ''">GenerateUnoWasmAssets</_PlatformBuild>
 		</PropertyGroup>
 		<Import Project="{Path.Join(AppContext.BaseDirectory, "Uno.Extensions.Aspire.targets")}" />
@@ -48,13 +49,25 @@ internal sealed class TestSolution : IDisposable
 			<WriteLinesToFile File="$(IntermediateOutputPath)__environment__.txt" Lines="mono.enable_assembly_preload=0;@(_Line)" Overwrite="true" />
 			<WriteLinesToFile File="environment.txt" Lines="@(_Line)" Overwrite="true" />
 		</Target>
-		<!-- As .NET for iOS does: the bundler compiles these into the app. -->
+		<!--
+			As .NET for iOS 10.0 does (Xamarin.Shared.targets and Xamarin.Shared.Sdk.targets): the bundler's options file carries
+			the variables it compiles into the app. ProjectSetenv stands in for a setenv option of the project, and the property
+			SdkIgnoresBundlerEnvironment for an SDK that ignores the item.
+		-->
 		<Target Name="_ParseBundlerArguments">
 			<ItemGroup>
 				<_BundlerEnvironmentVariables Include="MONO_COMPRESSED_INTERFACE_BITMAP" Value="1" />
+				<_BundlerEnvironmentVariables Condition="'$(ProjectSetenv)' != ''" Include="$(ProjectSetenv)" Value="from-project" />
 			</ItemGroup>
 		</Target>
 		<Target Name="_ComputeLinkerArguments" DependsOnTargets="_ParseBundlerArguments">
+			<PropertyGroup>
+				<_CustomLinkerOptionsFile>$(IntermediateOutputPath)custom-linker-options.txt</_CustomLinkerOptionsFile>
+			</PropertyGroup>
+			<ItemGroup Condition="'$(SdkIgnoresBundlerEnvironment)' != 'true'">
+				<_Option Include="@(_BundlerEnvironmentVariables->'EnvironmentVariable=Overwrite=%(Overwrite)|%(Identity)=%(Value)')" />
+			</ItemGroup>
+			<WriteLinesToFile File="$(_CustomLinkerOptionsFile)" Lines="Debug=true;@(_Option)" Overwrite="true" />
 			<WriteLinesToFile File="environment.txt" Lines="@(_BundlerEnvironmentVariables->'%(Identity)=%(Value)|%(Overwrite)')" Overwrite="true" />
 		</Target>
 		<!-- An app that uses the dev server references its client. -->
