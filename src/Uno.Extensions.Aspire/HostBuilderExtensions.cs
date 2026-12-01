@@ -17,11 +17,12 @@ public static class HostBuilderExtensions
 {
 	private const string OtlpEndpointKey = "OTEL_EXPORTER_OTLP_ENDPOINT";
 
-	private static readonly object OptionsKey = typeof(ServiceDefaultsOptions);
+	private static readonly object OptionsKey = typeof(AspireOptions);
 
 	/// <summary>
 	/// Adds service discovery and the standard resilience handler to every <see cref="HttpClient"/>,
 	/// and exports OpenTelemetry in the Development environment when an OTLP endpoint is configured.
+	/// The app's counterpart of the <c>AddServiceDefaults()</c> call the Aspire template generates for a service.
 	/// </summary>
 	/// <remarks>
 	/// <list type="bullet">
@@ -29,39 +30,27 @@ public static class HostBuilderExtensions
 	/// <item><description>The resilience handler applies to every client, authentication, upload and download ones
 	/// included: each attempt times out after 10 seconds, the whole request after 30, and a circuit breaker stops
 	/// calls for 5 seconds when 10% of at least 100 calls in 30 seconds fail. Change it with
-	/// <see cref="ServiceDefaultsOptions.ConfigureResilience"/>, or turn it off with
-	/// <see cref="ServiceDefaultsOptions.UseResilience"/>.</description></item>
+	/// <see cref="AspireOptions.ConfigureResilience"/>, or turn it off with
+	/// <see cref="AspireOptions.UseResilience"/>.</description></item>
 	/// <item><description>Unsafe methods (<c>POST</c>, <c>PUT</c>, <c>PATCH</c>, <c>DELETE</c>) are never retried.</description></item>
 	/// <item><description>Kiota clients stop adding their own retries, so a request is retried by one layer only.</description></item>
 	/// <item><description>Telemetry is exported only in the Development environment, unless
-	/// <see cref="ServiceDefaultsOptions.ExportTelemetryInAllEnvironments"/> is set, and never on WebAssembly.</description></item>
+	/// <see cref="AspireOptions.ExportTelemetryInAllEnvironments"/> is set, and never on WebAssembly.</description></item>
+	/// <item><description>Every call changes the same options, in call order, and the parts are added when the host is
+	/// built. A library can call it first and the app change its choice afterwards.</description></item>
 	/// </list>
-	/// </remarks>
-	/// <param name="builder">The host builder to configure.</param>
-	/// <returns>The same <see cref="IHostBuilder"/> for chaining.</returns>
-	public static IHostBuilder UseServiceDefaults(this IHostBuilder builder) =>
-		builder.UseServiceDefaults(_ => { });
-
-	/// <summary>
-	/// Adds the service defaults as <see cref="UseServiceDefaults(IHostBuilder)"/> does, with the parts and settings
-	/// <paramref name="configure"/> chooses.
-	/// </summary>
-	/// <remarks>
-	/// Every call changes the same options, in call order, and the parts are added when the host is built. A library
-	/// can call it first and the app change its choice afterwards.
 	/// </remarks>
 	/// <param name="builder">The host builder to configure.</param>
 	/// <param name="configure">Turns the resilience handler or the telemetry off, or changes the resilience handler.</param>
 	/// <returns>The same <see cref="IHostBuilder"/> for chaining.</returns>
-	public static IHostBuilder UseServiceDefaults(this IHostBuilder builder, Action<ServiceDefaultsOptions> configure)
+	public static IHostBuilder UseAspire(this IHostBuilder builder, Action<AspireOptions>? configure = null)
 	{
 		ArgumentNullException.ThrowIfNull(builder);
-		ArgumentNullException.ThrowIfNull(configure);
 
 		var isFirstCall = !builder.Properties.TryGetValue(OptionsKey, out var stored);
-		var options = stored as ServiceDefaultsOptions ?? new ServiceDefaultsOptions();
+		var options = stored as AspireOptions ?? new AspireOptions();
 		builder.Properties[OptionsKey] = options;
-		configure(options);
+		configure?.Invoke(options);
 
 		// Set at call time, not in ConfigureServices: client registrations read it whatever the call order.
 		builder.Properties[HttpRetryOwnership.ResilienceHandlerKey] = options.UseResilience;
@@ -106,7 +95,7 @@ public static class HostBuilderExtensions
 		});
 	}
 
-	private static bool ShouldExportTelemetry(ServiceDefaultsOptions options, HostBuilderContext context) =>
+	private static bool ShouldExportTelemetry(AspireOptions options, HostBuilderContext context) =>
 		options.UseTelemetry
 		&& !string.IsNullOrWhiteSpace(context.Configuration[OtlpEndpointKey])
 		&& (options.ExportTelemetryInAllEnvironments || context.HostingEnvironment.IsDevelopment());

@@ -4,9 +4,9 @@ using Microsoft.Extensions.Http.Resilience;
 namespace Uno.Extensions;
 
 /// <summary>
-/// What <see cref="HostBuilderExtensions.UseServiceDefaults(IHostBuilder, Action{ServiceDefaultsOptions})"/> adds to the app.
+/// What <see cref="HostBuilderExtensions.UseAspire(IHostBuilder, Action{AspireOptions}?)"/> adds to the app.
 /// </summary>
-public sealed class ServiceDefaultsOptions
+public sealed class AspireOptions
 {
 	/// <summary>
 	/// Whether every <see cref="HttpClient"/> gets the standard resilience handler. <c>true</c> by default.
@@ -18,7 +18,7 @@ public sealed class ServiceDefaultsOptions
 	/// Changes the standard resilience handler, after unsafe methods are excluded from retries.
 	/// </summary>
 	/// <remarks>
-	/// Assigning it replaces what an earlier call to <c>UseServiceDefaults</c> set; use <c>+=</c> to keep it.
+	/// Assigning it replaces what an earlier call to <c>UseAspire</c> set; use <c>+=</c> to keep it.
 	/// </remarks>
 	public Action<HttpStandardResilienceOptions>? ConfigureResilience { get; set; }
 

@@ -11,16 +11,16 @@ using Uno.Extensions.Http.Kiota;
 namespace Uno.Extensions.Aspire.Tests;
 
 [TestClass]
-public class Given_ServiceDefaults_KiotaRetry
+public class Given_Aspire_KiotaRetry
 {
 	private const int AttemptsWithOneRetryLayer = 4;
 
 	[TestMethod]
-	public async Task When_ServiceDefaults_Then_GetHasOneRetryLayer()
+	public async Task When_UseAspire_Then_GetHasOneRetryLayer()
 	{
 		var stub = new StubHttpHandler(HttpStatusCode.ServiceUnavailable);
 		using var host = TestHost.CreateBuilder()
-			.UseServiceDefaults()
+			.UseAspire()
 			.ConfigureServices((context, services) => AddKiotaClient(context, services, stub))
 			.Build();
 
@@ -30,12 +30,12 @@ public class Given_ServiceDefaults_KiotaRetry
 	}
 
 	[TestMethod]
-	public async Task When_ServiceDefaultsCalledAfterClientRegistration_Then_GetHasOneRetryLayer()
+	public async Task When_UseAspireCalledAfterClientRegistration_Then_GetHasOneRetryLayer()
 	{
 		var stub = new StubHttpHandler(HttpStatusCode.ServiceUnavailable);
 		using var host = TestHost.CreateBuilder()
 			.ConfigureServices((context, services) => AddKiotaClient(context, services, stub))
-			.UseServiceDefaults()
+			.UseAspire()
 			.Build();
 
 		await SendAsync(host, Method.GET);
@@ -44,11 +44,11 @@ public class Given_ServiceDefaults_KiotaRetry
 	}
 
 	[TestMethod]
-	public async Task When_ServiceDefaults_Then_PostIsNotRetried()
+	public async Task When_UseAspire_Then_PostIsNotRetried()
 	{
 		var stub = new StubHttpHandler(HttpStatusCode.ServiceUnavailable);
 		using var host = TestHost.CreateBuilder()
-			.UseServiceDefaults()
+			.UseAspire()
 			.ConfigureServices((context, services) => AddKiotaClient(context, services, stub))
 			.Build();
 
@@ -58,7 +58,7 @@ public class Given_ServiceDefaults_KiotaRetry
 	}
 
 	[TestMethod]
-	public async Task When_NoServiceDefaults_Then_KiotaStillRetriesPost()
+	public async Task When_AspireIsNotUsed_Then_KiotaStillRetriesPost()
 	{
 		var stub = new StubHttpHandler(HttpStatusCode.ServiceUnavailable);
 		using var host = TestHost.CreateBuilder()
@@ -79,7 +79,7 @@ public class Given_ServiceDefaults_KiotaRetry
 		var stub = new StubHttpHandler(HttpStatusCode.ServiceUnavailable);
 		var appOption = new RetryHandlerOption { MaxRetry = 1 };
 		using var host = TestHost.CreateBuilder()
-			.UseServiceDefaults()
+			.UseAspire()
 			.ConfigureServices((context, services) =>
 			{
 				if (registerBeforeClient)
