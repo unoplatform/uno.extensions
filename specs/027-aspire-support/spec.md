@@ -441,6 +441,14 @@ dev server: HttpRelayProcessor ─► allow-list of the head's relay file ─►
   `https` left out. The AppHost cannot know whether the app will have the relay: the bridge is in
   Debug builds of an app that uses the dev server, and the dev server's port is known only after
   the values are written.
+- **Only Android and iOS apps have it.** Only a head that cannot reach the host's loopback is given
+  placeholders, and only an Android or iOS app runs as one. The bridge's relay part,
+  `Uno.Extensions.Aspire.HttpRelayBridge.cs`, is compiled into the Debug build of an Android or iOS
+  app only, beside the telemetry bridge, through two partial methods the compiler drops from any
+  other build. The feature switch `Uno.Extensions.Aspire.DevServerHttpRelay.IsSupported` is set to
+  `false` for every other app and for every optimized build, so the linker also drops the handler
+  and the client from a `browserwasm` build. An app the build logic did not set it for keeps the
+  relay, which stays inert without placeholders.
 - **The app picks.** When the app has a relay id and the bridge registered the relay, the injected
   addresses of a service are its relayed ones, and they hide its direct ones: `https+http://api`
   resolves to the `https` placeholder. A service with no relayed address keeps its direct ones.
@@ -528,7 +536,7 @@ dev server: HttpRelayProcessor ─► allow-list of the head's relay file ─►
   the listener's own `Host`; a redirect came back with its `Location` as the placeholder; an unlisted
   placeholder was refused; three requests sent back to back were each answered.
 - *Proven by compiling it:* the bridge builds against `Uno.WinUI.DevServer` 7.0.29 and 7.1.0-dev.634
-  with warnings as errors. The repository's build does not compile it.
+  with warnings as errors, with and without its relay part. The repository's build does not compile it.
 - *Read in the client's code, not run:* `RemoteControlClient.FrameReceived` is raised for a frame
   whose scope has no client processor (7.1.0-dev.634 and 6.5.229).
 - *Proven on an Android emulator* (API 36, macOS host, Uno 7.0.29, Aspire 13.6.5), on a generated

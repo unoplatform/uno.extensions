@@ -129,6 +129,18 @@
 		<RuntimeHostConfigurationOption Include="Uno.Extensions.Aspire.DevServerTelemetry.IsSupported" Value="false" Trim="true" />
 	</ItemGroup>
 
+	<!--
+		API calls through the dev server serve a head that cannot reach the host's loopback, which only an Android or iOS app runs as.
+		Every other app, and every optimized build, turns the relay off, so the linker drops it.
+	-->
+	<PropertyGroup>
+		<_UnoAspireHttpRelayPlatform Condition="'$(TargetPlatformIdentifier)' == 'android' or '$(TargetPlatformIdentifier)' == 'ios'">true</_UnoAspireHttpRelayPlatform>
+	</PropertyGroup>
+
+	<ItemGroup Condition="'$(Optimize)' == 'true' or '$(_UnoAspireHttpRelayPlatform)' != 'true'">
+		<RuntimeHostConfigurationOption Include="Uno.Extensions.Aspire.DevServerHttpRelay.IsSupported" Value="false" Trim="true" />
+	</ItemGroup>
+
 	<!-- After the references are resolved: the app uses the dev server when it references its client. -->
 	<Target Name="_UnoAspireTelemetryBridge"
 			AfterTargets="ResolveAssemblyReferences"
@@ -139,6 +151,7 @@
 
 		<ItemGroup Condition="'@(_UnoAspireDevServerClient)' != ''">
 			<Compile Include="$(MSBuildThisFileDirectory)Uno.Extensions.Aspire.TelemetryBridge.cs" Visible="false" />
+			<Compile Include="$(MSBuildThisFileDirectory)Uno.Extensions.Aspire.HttpRelayBridge.cs" Visible="false" Condition="'$(_UnoAspireHttpRelayPlatform)' == 'true'" />
 			<AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
 				<_Parameter1>UnoAspireTelemetryProcessorPath</_Parameter1>
 				<_Parameter2>$(_UnoAspireTelemetryProcessorPath)</_Parameter2>

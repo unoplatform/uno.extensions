@@ -22,6 +22,9 @@ public class Given_Aspire_HttpRelay
 	private const string RelayedVariable = "UNO_ASPIRE_RELAYED_SERVICES__RELAYTEST__HTTPS__0";
 	private const string Placeholder = "https://relaytest-https-0.uno-relay.invalid";
 
+	// The build logic writes the same name.
+	private const string RelaySupportSwitch = "Uno.Extensions.Aspire.DevServerHttpRelay.IsSupported";
+
 	private readonly FakeRelayConnection _devServer = new();
 	private readonly StubHttpHandler _network = new(HttpStatusCode.OK);
 
@@ -122,6 +125,31 @@ public class Given_Aspire_HttpRelay
 
 		host.Services.GetServices<IHttpMessageHandlerBuilderFilter>().Should().NotContain(filter => filter is DevServerHttpHandlerFilter);
 		_network.RequestUris.Should().Equal(new Uri("http://10.0.2.2:5123/items"));
+	}
+
+	// Only the Android and iOS builds of an app can relay: the build logic turns the switch off for every other one, a
+	// WebAssembly or desktop app's included, so a head with a relay id, the placeholders and the relay keeps its direct addresses.
+	[TestMethod]
+	public async Task When_TheBuildDoesNotSupportTheRelay_Then_TheDirectAddressIsUsed()
+	{
+		Environment.SetEnvironmentVariable(RelayIdVariable, "0123456789abcdef0123456789abcdef");
+		_devServer.RegisterAsTheBridge();
+		AppContext.SetSwitch(RelaySupportSwitch, false);
+		try
+		{
+			using var host = BuildHost();
+
+			using var response = await host.CreateTestClient().GetAsync("items");
+
+			_network.RequestUris.Should().Equal(new Uri("http://10.0.2.2:5123/items"));
+			_devServer.Requests.Should().BeEmpty();
+			host.Services.GetServices<IHttpMessageHandlerBuilderFilter>().Should().NotContain(filter => filter is DevServerHttpHandlerFilter);
+		}
+		finally
+		{
+			// What an app without the switch gets.
+			AppContext.SetSwitch(RelaySupportSwitch, true);
+		}
 	}
 
 	// Through Uno.Extensions.Http itself: it chains the delegating handlers of the container into the primary handler, and

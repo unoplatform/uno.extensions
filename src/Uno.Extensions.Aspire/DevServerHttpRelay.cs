@@ -14,7 +14,16 @@ namespace Uno.Extensions;
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class DevServerHttpRelay
 {
+	internal const string IsSupportedSwitch = "Uno.Extensions.Aspire.DevServerHttpRelay.IsSupported";
+
 	private static DevServerHttpRelayClient? _current;
+
+	/// <summary>
+	/// Only an Android or iOS head runs where the host's loopback is not its own. The build logic sets it off for every other
+	/// app, and for every optimized build, so the linker drops the relay; an app the build logic did not set it for keeps it.
+	/// </summary>
+	[FeatureSwitchDefinition(IsSupportedSwitch)]
+	internal static bool IsSupported => !AppContext.TryGetSwitch(IsSupportedSwitch, out var isSupported) || isSupported;
 
 	internal static DevServerHttpRelayClient? Current => Volatile.Read(ref _current);
 
