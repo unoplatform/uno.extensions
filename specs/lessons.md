@@ -356,3 +356,11 @@ Pass `"Attempts": 1` when diagnosing. The engine retries a failed test up to 3 t
 **Correct pattern:** when local and `origin/<branch>` have diverged (`ahead N, behind N`), find out which side is newer before choosing one: `git reflog <branch>` (look for rebase/amend/rename entries), and compare the **committer** dates of both tips (author dates survive a rebase, committer dates don't). If the local side is newer, it is unpushed work: build on it and ask before force-pushing it (and its base branch, if stacked). Never resolve the divergence silently in either direction.
 
 **Apply to:** any rebase, history rewrite or force-push on a branch whose local and remote tips differ, especially stacked PRs where the base branch may have been rewritten locally too.
+
+## Toolkit's `SkeletonView` / `LoadingView` rebind their `Source`'s `DataContext` — never point one at an ancestor (spec 028)
+
+**Problem:** `SkeletonFeedViewStyle` set `InitialSkeleton.Source="{Binding RelativeSource={RelativeSource TemplatedParent}}"`. In every released Uno Toolkit, `SkeletonView.OnSourceChanged` (and `LoadingView`, `CompositeLoadableSource`) calls `(Source as FrameworkElement)?.InheritDataContextFrom(this)`, binding the source's `DataContext` to its own. With the `FeedView` as source, that binding reads a value the presenter inherits from the same `FeedView`. The cycle settles on `null`, so on a real MVUX page `Source="{Binding Items}"` never resolved and the skeleton never left. Every test and the Playground assigned `FeedView.Source` in code, so none of them read the hijacked `DataContext`, and the bug shipped.
+
+**Correct pattern:** relay through `utu:LoadableSource` (`Source` = the templated parent, presenter `Source="{Binding ElementName=...}"`). It forwards `ILoadable` state without touching its source's `DataContext`. When a test exercises a control whose `Source` users bind, bind it from an inherited `DataContext` the way an app does. A code-assigned `Source` skips the path that breaks.
+
+**Apply to:** any control template or test that hands a Toolkit loading control an element from its own ancestry, and any FeedView/MVUX UI test that sets `Source` imperatively.
