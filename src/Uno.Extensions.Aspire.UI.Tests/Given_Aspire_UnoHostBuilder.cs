@@ -14,7 +14,7 @@ namespace Uno.Extensions.Aspire.UI.Tests;
 /// configuration steps; these tests fail if that order changes.
 /// </summary>
 [TestClass]
-public class Given_ServiceDefaults_UnoHostBuilder
+public class Given_Aspire_UnoHostBuilder
 {
 	private const string EnvironmentName = "services__unoaspiretest__http__0";
 	private const string SettingsKey = "services:unoaspiretest:http:0";
@@ -23,11 +23,11 @@ public class Given_ServiceDefaults_UnoHostBuilder
 
 	[TestMethod]
 	public void When_CalledBeforeTheSettings_Then_TheInjectedAddressWins() =>
-		ResolveAddress(builder => AddSettings(builder.UseServiceDefaults())).Should().Be(InjectedAddress);
+		ResolveAddress(builder => AddSettings(builder.UseAspire())).Should().Be(InjectedAddress);
 
 	[TestMethod]
 	public void When_CalledAfterTheSettings_Then_TheInjectedAddressWins() =>
-		ResolveAddress(builder => AddSettings(builder).UseServiceDefaults()).Should().Be(InjectedAddress);
+		ResolveAddress(builder => AddSettings(builder).UseAspire()).Should().Be(InjectedAddress);
 
 	private static IHostBuilder AddSettings(IHostBuilder builder) =>
 		builder.ConfigureAppConfiguration((_, config) =>

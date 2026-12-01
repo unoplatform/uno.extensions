@@ -12,7 +12,7 @@ using Uno.Extensions.Http.Kiota;
 namespace Uno.Extensions.Aspire.Tests;
 
 [TestClass]
-public class Given_ServiceDefaults_Options
+public class Given_Aspire_Options
 {
 	private const string OtlpEndpointKey = "OTEL_EXPORTER_OTLP_ENDPOINT";
 
@@ -21,7 +21,7 @@ public class Given_ServiceDefaults_Options
 	{
 		var stub = new StubHttpHandler(HttpStatusCode.ServiceUnavailable);
 		using var host = TestHost.CreateBuilder()
-			.UseServiceDefaults(options => options.UseResilience = false)
+			.UseAspire(options => options.UseResilience = false)
 			.ConfigureServices(services => services
 				.AddHttpClient(TestHost.ClientName)
 				.ConfigurePrimaryHttpMessageHandler(() => stub))
@@ -42,7 +42,7 @@ public class Given_ServiceDefaults_Options
 	{
 		var stub = new StubHttpHandler(HttpStatusCode.ServiceUnavailable);
 		using var host = TestHost.CreateBuilder()
-			.UseServiceDefaults(options => options.ConfigureResilience = resilience => resilience.Retry.MaxRetryAttempts = 1)
+			.UseAspire(options => options.ConfigureResilience = resilience => resilience.Retry.MaxRetryAttempts = 1)
 			.ConfigureServices(services => services
 				.WithoutRetryDelay()
 				.AddHttpClient(TestHost.ClientName)
@@ -59,7 +59,7 @@ public class Given_ServiceDefaults_Options
 	{
 		using var host = TestHost.CreateBuilder((OtlpEndpointKey, "http://localhost:4317"))
 			.UseEnvironment(Environments.Development)
-			.UseServiceDefaults(options => options.UseTelemetry = false)
+			.UseAspire(options => options.UseTelemetry = false)
 			.Build();
 
 		host.Services.GetService<TracerProvider>().Should().BeNull();
@@ -71,8 +71,8 @@ public class Given_ServiceDefaults_Options
 		var stub = new StubHttpHandler(HttpStatusCode.ServiceUnavailable);
 		using var host = TestHost.CreateBuilder((OtlpEndpointKey, "http://localhost:4317"))
 			.UseEnvironment(Environments.Development)
-			.UseServiceDefaults()
-			.UseServiceDefaults(options =>
+			.UseAspire()
+			.UseAspire(options =>
 			{
 				options.UseResilience = false;
 				options.UseTelemetry = false;

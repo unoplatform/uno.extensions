@@ -8,7 +8,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 namespace Uno.Extensions.Aspire.Tests;
 
 [TestClass]
-public class Given_ServiceDefaults_ServiceDiscovery
+public class Given_Aspire_ServiceDiscovery
 {
 	private const string InjectedEndpointKey = "services:api:http:0";
 	private const string InjectedEndpoint = "http://resolved.test:5123";
@@ -36,8 +36,8 @@ public class Given_ServiceDefaults_ServiceDiscovery
 	}
 
 	[TestMethod]
-	[DataRow("services__settingstest__http__0", true, DisplayName = "Settings added before the service defaults")]
-	[DataRow("services__settingstest__http__0", false, DisplayName = "Settings added after the service defaults")]
+	[DataRow("services__settingstest__http__0", true, DisplayName = "Settings added before UseAspire")]
+	[DataRow("services__settingstest__http__0", false, DisplayName = "Settings added after UseAspire")]
 	[DataRow("SERVICES__SETTINGSTEST__HTTP__0", true, DisplayName = "Upper-case name, as on Android")]
 	public async Task When_SettingsAndAspireGiveAnAddress_Then_TheInjectedOneWins(string variable, bool settingsFirst)
 	{
@@ -52,7 +52,7 @@ public class Given_ServiceDefaults_ServiceDiscovery
 				builder.ConfigureAppConfiguration(config => config.AddInMemoryCollection(settings));
 			}
 
-			builder.UseServiceDefaults();
+			builder.UseAspire();
 			if (!settingsFirst)
 			{
 				builder.ConfigureAppConfiguration(config => config.AddInMemoryCollection(settings));
@@ -86,7 +86,7 @@ public class Given_ServiceDefaults_ServiceDiscovery
 			using var host = TestHost.CreateBuilder(
 					("services:mixedtest:https:0", "https://settings.test:1"),
 					("services:mixedtest2:https:0", "https://settings.test:3"))
-				.UseServiceDefaults()
+				.UseAspire()
 				.ConfigureServices(services => services
 					.AddHttpClient(TestHost.ClientName, client => client.BaseAddress = new Uri("https+http://mixedtest"))
 					.ConfigurePrimaryHttpMessageHandler(() => stub))
@@ -114,7 +114,7 @@ public class Given_ServiceDefaults_ServiceDiscovery
 		try
 		{
 			using var host = TestHost.CreateBuilder(("services:emptytest:https:0", "https://settings.test:1"))
-				.UseServiceDefaults()
+				.UseAspire()
 				.Build();
 
 			var configuration = host.Services.GetRequiredService<IConfiguration>();
@@ -132,7 +132,7 @@ public class Given_ServiceDefaults_ServiceDiscovery
 	{
 		var stub = new StubHttpHandler(HttpStatusCode.OK);
 		using var host = TestHost.CreateBuilder(("services:fallbacktest:http:0", "http://settings.test:1"))
-			.UseServiceDefaults()
+			.UseAspire()
 			.ConfigureServices(services => services
 				.AddHttpClient(TestHost.ClientName, client => client.BaseAddress = new Uri("https+http://fallbacktest"))
 				.ConfigurePrimaryHttpMessageHandler(() => stub))
@@ -145,7 +145,7 @@ public class Given_ServiceDefaults_ServiceDiscovery
 
 	private static IHost BuildHost(StubHttpHandler stub, string baseAddress) =>
 		TestHost.CreateBuilder((InjectedEndpointKey, InjectedEndpoint))
-			.UseServiceDefaults()
+			.UseAspire()
 			.ConfigureServices(services => services
 				.AddHttpClient(TestHost.ClientName, client => client.BaseAddress = new Uri(baseAddress))
 				.ConfigurePrimaryHttpMessageHandler(() => stub))
