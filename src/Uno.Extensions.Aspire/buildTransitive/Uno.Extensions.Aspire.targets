@@ -44,7 +44,7 @@
 
 		<Message Condition="'$(_UnoAspireEnvironmentIsCurrent)' == 'true'"
 				 Importance="high"
-				 Text="Uno.Extensions.Aspire: written into the app from the running Aspire AppHost: @(_UnoAspireEnvironment->'%(Identity)', ', ')." />
+				 Text="Uno.Extensions.Aspire: the app's build gets these values from the running Aspire AppHost: @(_UnoAspireEnvironment->'%(Identity)', ', ')." />
 	</Target>
 
 	<!-- WebAssembly: the bootstrapper writes these into its configuration. -->
@@ -58,16 +58,6 @@
 	<Target Name="_UnoAspireAndroidEnvironment" BeforeTargets="_GenerateEnvironmentFiles" DependsOnTargets="_UnoAspireReadEnvironment">
 		<ItemGroup>
 			<RuntimeEnvironmentVariable Include="@(_UnoAspireEnvironment)" />
-		</ItemGroup>
-	</Target>
-
-	<!--
-		iOS: the variables the bundler compiles into the app, as its setenv option in MtouchExtraArgs adds them. In the app, not in
-		the launch, so an app started by an IDE or by hand gets them too.
-	-->
-	<Target Name="_UnoAspireAppleEnvironment" AfterTargets="_ParseBundlerArguments" DependsOnTargets="_UnoAspireReadEnvironment">
-		<ItemGroup>
-			<_BundlerEnvironmentVariables Include="@(_UnoAspireEnvironment)" Overwrite="true" />
 		</ItemGroup>
 	</Target>
 
@@ -90,6 +80,39 @@
 		<Warning Condition="'@(_UnoAspireAndroidEnvironmentMissing)' != ''"
 				 Code="UNOASPIRE102"
 				 Text="Uno.Extensions.Aspire: this .NET for Android SDK did not write the Aspire AppHost's environment into the app (@(_UnoAspireAndroidEnvironmentMissing->'%(Identity)', ', ')). Update the Android workload: dotnet workload update." />
+	</Target>
+
+	<!--
+		iOS: the variables the bundler compiles into the app, as its setenv option in MtouchExtraArgs adds them. In the app, not in
+		the launch, so an app started by an IDE or by hand gets them too.
+	-->
+	<Target Name="_UnoAspireAppleEnvironment" AfterTargets="_ParseBundlerArguments" DependsOnTargets="_UnoAspireReadEnvironment">
+		<ItemGroup>
+			<!-- The bundler fails on a name given twice, for example by a setenv option of the project: the AppHost's value wins. -->
+			<_BundlerEnvironmentVariables Remove="@(_UnoAspireEnvironment)" />
+			<_BundlerEnvironmentVariables Include="@(_UnoAspireEnvironment)" Overwrite="true" />
+		</ItemGroup>
+	</Target>
+
+	<!--
+		The hook above depends on a target and an item of .NET for iOS that are not public. When an SDK does not honour them, the
+		values never reach the bundler's options: say so instead of leaving the app without its addresses.
+	-->
+	<Target Name="_UnoAspireCheckAppleEnvironment"
+			AfterTargets="Build"
+			DependsOnTargets="_UnoAspireReadEnvironment"
+			Condition="'$(TargetPlatformIdentifier)' == 'ios' and '$(IsMacEnabled)' != 'false'">
+		<PropertyGroup>
+			<_UnoAspireAppleOptionsText Condition="'$(_CustomLinkerOptionsFile)' != '' and Exists('$(_CustomLinkerOptionsFile)')">$([System.IO.File]::ReadAllText('$(_CustomLinkerOptionsFile)'))</_UnoAspireAppleOptionsText>
+		</PropertyGroup>
+
+		<ItemGroup>
+			<_UnoAspireAppleEnvironmentMissing Include="@(_UnoAspireEnvironment)" Condition="!$(_UnoAspireAppleOptionsText.Contains('|%(Identity)='))" />
+		</ItemGroup>
+
+		<Warning Condition="'@(_UnoAspireAppleEnvironmentMissing)' != ''"
+				 Code="UNOASPIRE104"
+				 Text="Uno.Extensions.Aspire: this .NET for iOS SDK did not pass the Aspire AppHost's environment to the app's bundler (@(_UnoAspireAppleEnvironmentMissing->'%(Identity)', ', ')). Update the iOS workload: dotnet workload update." />
 	</Target>
 
 	<!--

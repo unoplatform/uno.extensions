@@ -90,8 +90,11 @@ internal static partial class BakedEnvironment
 	/// What an iOS simulator can use. It shares the host's loopback, so an address there stays as it is, but is left
 	/// out over <c>https</c>, whose development certificate the simulator does not trust.
 	/// </summary>
+	/// <remarks>
+	/// The bundler writes a value into C source without escaping its backslashes, so a value with one cannot be written.
+	/// </remarks>
 	internal static BakePlan ForIOSSimulator(BakePlan plan) =>
-		WithoutUntrustedLoopback(plan, static (_, value) => value, static name => name, "iOS");
+		WithoutUntrustedLoopback(plan, static (_, value) => value, static name => name, "iOS") with { UnwritableValueCharacters = "\\" };
 
 	private static BakePlan WithoutUntrustedLoopback(BakePlan plan, Func<Uri, string, string> toHost, Func<string, string> toName, string platform)
 	{
