@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Aspire.Hosting.ApplicationModel;
 using Microsoft.Extensions.Logging;
+using Uno.Extensions.Aspire.DevServer;
 
 namespace Aspire.Hosting;
 
@@ -162,6 +163,56 @@ internal static partial class BakedEnvironment
 	/// </summary>
 	internal static bool IsServiceAddress(BakePlan plan, string name) =>
 		name.StartsWith(ServicePrefix, StringComparison.OrdinalIgnoreCase) || plan.EndpointNames.Contains(name);
+
+	/// <summary>
+	/// The service addresses on the host's loopback, as placeholders the dev server relays: one for each endpoint, with the
+	/// scheme of the address it stands for. Taken from the plan before it is made for the head, which may leave some out.
+	/// </summary>
+	/// <remarks>
+	/// Every <c>services__</c> variable is treated as a service address, whether it passed the allow-list or was opted in.
+	/// Names are in upper case, as an Android app needs them; configuration keys are case-insensitive.
+	/// </remarks>
+	internal static RelayPlan ForTheDevServer(string headName, BakePlan plan)
+	{
+		var variables = new SortedDictionary<string, string>(StringComparer.Ordinal);
+		var targets = new SortedDictionary<string, string>(StringComparer.Ordinal);
+		foreach (var (name, value) in plan.Variables)
+		{
+			if (!name.StartsWith(ServicePrefix, StringComparison.OrdinalIgnoreCase)
+				|| !Uri.TryCreate(value, UriKind.Absolute, out var uri)
+				|| !uri.IsLoopback
+				|| (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+				// The relay keeps the path of the request only.
+				|| uri.AbsolutePath != "/")
+			{
+				continue;
+			}
+
+			var endpoint = name[ServicePrefix.Length..];
+			var placeholder = $"{uri.Scheme}://{PlaceholderHost(endpoint)}";
+			if (!targets.TryAdd(placeholder, uri.GetLeftPart(UriPartial.Authority)))
+			{
+				throw new DistributedApplicationException(
+					$"The service address '{name}' of '{headName}' cannot be relayed by the dev server: another one gets the same placeholder, '{placeholder}'. Rename one of the two services or endpoints.");
+			}
+
+			variables[$"{ServiceRelay.VariablePrefix}{endpoint}".ToUpperInvariant()] = placeholder;
+		}
+
+		return new RelayPlan(variables, targets);
+	}
+
+	// "api__https__0" gets "api-https-0.uno-relay.invalid": a host name takes letters, digits and hyphens, in labels of 63.
+	private static string PlaceholderHost(string endpoint)
+	{
+		var label = NotInAHostName().Replace(endpoint.Replace("__", "-", StringComparison.Ordinal).ToLowerInvariant(), "-").Trim('-');
+		if (label.Length > MaxHostLabelLength)
+		{
+			label = label[..MaxHostLabelLength].TrimEnd('-');
+		}
+
+		return label + ServiceRelayFile.PlaceholderSuffix;
+	}
 
 	/// <summary>
 	/// Where the head's values are written. Uno.Extensions.Aspire reads the same path and format: keep the two in step,
@@ -353,4 +404,9 @@ internal static partial class BakedEnvironment
 	// Aspire resource and endpoint names, part of services__<resource>__<endpoint>__0, often have hyphens.
 	[GeneratedRegex("^[A-Za-z_][A-Za-z0-9_-]*$")]
 	private static partial Regex VariableName();
+
+	private const int MaxHostLabelLength = 63;
+
+	[GeneratedRegex("[^a-z0-9-]")]
+	private static partial Regex NotInAHostName();
 }

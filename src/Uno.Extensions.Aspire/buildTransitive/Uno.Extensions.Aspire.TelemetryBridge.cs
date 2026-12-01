@@ -49,19 +49,51 @@ namespace Uno.Extensions.Aspire.Generated
 			}
 
 			// The dev server loads add-ins for each connection: ask again on the next one.
+#pragma warning disable UNOASPIRE001 // Experimental: the bridge and the package ship together.
 			global::Uno.UI.RemoteControl.RemoteControlClient.OnRemoteControlClientAvailable(client =>
+			{
 				client.StatusChanged += (_, status) =>
 				{
 					if (status.State != global::Uno.UI.RemoteControl.RemoteControlStatus.ConnectionState.Connected)
 					{
+						// The dev server loads add-ins for each connection: ask again after a reconnection.
 						global::System.Threading.Volatile.Write(ref _discovery, null);
+						global::Uno.Extensions.DevServerHttpRelay.OnDisconnected();
 					}
-				});
+				};
+
+				// Raised for every frame, on the connection's receive loop.
+				client.FrameReceived += (_, received) =>
+				{
+					if (received.Frame is { Scope: HttpScope, Name: HttpResponseName } frame)
+					{
+						global::Uno.Extensions.DevServerHttpRelay.OnResponse(frame.Content);
+					}
+				};
+			});
 
 			global::System.AppContext.SetData(SendKey, new global::System.Func<string, string, byte[], global::System.Threading.Tasks.Task<bool>>(SendAsync));
+			global::Uno.Extensions.DevServerHttpRelay.Register(SendRequestAsync, SendCancelAsync);
+#pragma warning restore UNOASPIRE001
 		}
 
-		private static async global::System.Threading.Tasks.Task<bool> SendAsync(string relayId, string signal, byte[] payload)
+		private static global::System.Threading.Tasks.Task<bool> SendAsync(string relayId, string signal, byte[] payload) =>
+			TrySendAsync(new TelemetryExport(relayId, signal, payload), isTelemetry: true);
+
+		private static global::System.Threading.Tasks.Task<bool> SendRequestAsync(
+			string relayId,
+			string requestId,
+			string method,
+			string url,
+			global::System.Collections.Generic.IReadOnlyDictionary<string, string[]> headers,
+			byte[]? body) =>
+			TrySendAsync(new HttpRelayRequest(relayId, requestId, method, url, headers, body));
+
+		private static global::System.Threading.Tasks.Task SendCancelAsync(string requestId) =>
+			TrySendAsync(new HttpRelayCancel(requestId));
+
+
+		private static async global::System.Threading.Tasks.Task<bool> TrySendAsync(global::Uno.UI.RemoteControl.IMessage message, bool isTelemetry = false)
 		{
 			if (global::Uno.UI.RemoteControl.RemoteControlClient.Instance is not { } client
 				|| client.Status.State != global::Uno.UI.RemoteControl.RemoteControlStatus.ConnectionState.Connected)
@@ -73,8 +105,8 @@ namespace Uno.Extensions.Aspire.Generated
 			try
 			{
 				// The status stays Connected while the client reconnects, and SendMessage returns without sending: only
-				// SendMessageFailed says the export did not go.
-				if (!await discovery || !await TrySendAsync(client, new TelemetryExport(relayId, signal, payload)))
+				// SendMessageFailed says the message did not go.
+				if (!await discovery || !await TrySendAsync(client, message))
 				{
 					Forget(discovery);
 					return false;
@@ -82,7 +114,8 @@ namespace Uno.Extensions.Aspire.Generated
 
 				// A reconnect during the send asks for the add-in again: the export may have reached the new connection
 				// before the add-in, which drops it. Sending it again risks a duplicate rather than a loss.
-				return global::System.Threading.Volatile.Read(ref _discovery) == discovery;
+				// HTTP requests must not be replayed after a successful send: the service may have run them already.
+				return !isTelemetry || global::System.Threading.Volatile.Read(ref _discovery) == discovery;
 			}
 			catch (global::System.Exception exception) when (exception is global::System.Net.WebSockets.WebSocketException
 				or global::System.ObjectDisposedException
@@ -92,7 +125,7 @@ namespace Uno.Extensions.Aspire.Generated
 				Forget(discovery);
 				return false;
 			}
-			catch (global::System.Exception)
+			catch (global::System.Exception) when (isTelemetry)
 			{
 				Forget(discovery);
 
@@ -182,6 +215,60 @@ namespace Uno.Extensions.Aspire.Generated
 			public string Signal { get; }
 
 			public byte[] Payload { get; }
+		}
+
+		private const string HttpScope = "UnoAspireHttp";
+		private const string HttpResponseName = "HttpRelayResponse";
+
+		// Keep in step with HttpRelayRequest in Uno.Extensions.Aspire.DevServer.
+		private sealed class HttpRelayRequest : global::Uno.UI.RemoteControl.IMessage
+		{
+			public HttpRelayRequest(
+				string relayId,
+				string requestId,
+				string method,
+				string url,
+				global::System.Collections.Generic.IReadOnlyDictionary<string, string[]> headers,
+				byte[]? body)
+			{
+				RelayId = relayId;
+				RequestId = requestId;
+				Method = method;
+				Url = url;
+				Headers = headers;
+				Body = body;
+			}
+
+			public string Scope => HttpScope;
+
+			public string Name => "HttpRelayRequest";
+
+			public string RelayId { get; }
+
+			public string RequestId { get; }
+
+			public string Method { get; }
+
+			public string Url { get; }
+
+			public global::System.Collections.Generic.IReadOnlyDictionary<string, string[]> Headers { get; }
+
+			public byte[]? Body { get; }
+		}
+
+		// Keep in step with HttpRelayCancel in Uno.Extensions.Aspire.DevServer.
+		private sealed class HttpRelayCancel : global::Uno.UI.RemoteControl.IMessage
+		{
+			public HttpRelayCancel(string requestId)
+			{
+				RequestId = requestId;
+			}
+
+			public string Scope => HttpScope;
+
+			public string Name => "HttpRelayCancel";
+
+			public string RequestId { get; }
 		}
 	}
 }

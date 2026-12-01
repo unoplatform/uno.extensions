@@ -18,6 +18,10 @@
 		<Compile Include="..\Uno.Extensions.Aspire.DevServer\TelemetryDestination.cs" Link="Telemetry\TelemetryDestination.cs" />
 		<Compile Include="..\Uno.Extensions.Aspire.DevServer\TelemetryDestinationFile.cs" Link="Telemetry\TelemetryDestinationFile.cs" />
 		<Compile Include="..\Uno.Extensions.Aspire.DevServer\TelemetryDestinationJsonContext.cs" Link="Telemetry\TelemetryDestinationJsonContext.cs" />
+		<!-- And the file of the services it relays a head's calls to. -->
+		<Compile Include="..\Uno.Extensions.Aspire.DevServer\ServiceRelayTargets.cs" Link="Services\ServiceRelayTargets.cs" />
+		<Compile Include="..\Uno.Extensions.Aspire.DevServer\ServiceRelayFile.cs" Link="Services\ServiceRelayFile.cs" />
+		<Compile Include="..\Uno.Extensions.Aspire.DevServer\ServiceRelayTargetsJsonContext.cs" Link="Services\ServiceRelayTargetsJsonContext.cs" />
 	</ItemGroup>
 
 	<ItemGroup>
