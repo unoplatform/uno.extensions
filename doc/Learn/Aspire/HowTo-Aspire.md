@@ -37,9 +37,9 @@ The steps cover the **desktop** target. For the browser and the Android emulator
     </ItemGroup>
     ```
 
-### 2. Enable the service defaults
+### 2. Enable Aspire in the app
 
-* Call `UseServiceDefaults()` on the host builder in `App.xaml.cs`:
+* Call `UseAspire()` on the host builder in `App.xaml.cs`:
 
     ```csharp
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
@@ -47,14 +47,14 @@ The steps cover the **desktop** target. For the browser and the Android emulator
         var appBuilder = this.CreateBuilder(args)
             .Configure(host => host
                 .UseConfiguration(configure: config => config.EmbeddedSource<App>())
-                .UseServiceDefaults()
+                .UseAspire()
                 .UseHttp((context, services) => services
                     .AddKiotaClient<MyApiClient>(context, name: "MyApi")));
         ...
     }
     ```
 
-    The order of `UseServiceDefaults()` and `UseHttp()` does not matter.
+    The order of `UseAspire()` and `UseHttp()` does not matter. `UseAspire()` is the app's counterpart of the `AddServiceDefaults()` call in an Aspire service.
 
 ### 3. Point the endpoint at the logical name
 
@@ -274,7 +274,7 @@ Under the AppHost, the addresses Aspire passes for a service replace that servic
 
 ## Resilience
 
-`UseServiceDefaults()` adds the [standard resilience handler](https://learn.microsoft.com/dotnet/core/resilience/http-resilience) to every `HttpClient` the app creates through `IHttpClientFactory`, including clients that call other services.
+`UseAspire()` adds the [standard resilience handler](https://learn.microsoft.com/dotnet/core/resilience/http-resilience) to every `HttpClient` the app creates through `IHttpClientFactory`, including clients that call other services.
 
 | Default | Value |
 |---|---|
@@ -290,7 +290,7 @@ A call that times out throws `Polly.Timeout.TimeoutRejectedException`, and a cal
 To change a value for every client, or to turn the resilience handler or the telemetry off, pass options:
 
 ```csharp
-.UseServiceDefaults(options =>
+.UseAspire(options =>
 {
     options.ConfigureResilience = resilience => resilience.AttemptTimeout.Timeout = TimeSpan.FromSeconds(20);
     // options.UseResilience = false;
@@ -300,7 +300,7 @@ To change a value for every client, or to turn the resilience handler or the tel
 
 With the resilience handler off, Kiota clients keep their own retries.
 
-Each call to `UseServiceDefaults` changes the same options, in order, so a call with options after a library's own call to `UseServiceDefaults()` still applies.
+Each call to `UseAspire` changes the same options, in order, so a call with options after a library's own call to `UseAspire()` still applies.
 
 ### Opt a client out
 
@@ -318,7 +318,7 @@ The timeouts run until the response headers arrive, so a large upload or a slow 
 
 ### Kiota clients
 
-Kiota has its own retry handler. With `UseServiceDefaults()`, `AddKiotaClient` turns it off so the resilience handler is the only one that retries.
+Kiota has its own retry handler. With `UseAspire()`, `AddKiotaClient` turns it off so the resilience handler is the only one that retries.
 
 * To keep Kiota's retries, register your own `RetryHandlerOption` in the container. Yours is used. Kiota also retries `POST`, so both layers then retry.
 * A Kiota client that removes the resilience handler has no retries, unless you register a `RetryHandlerOption`.
@@ -331,7 +331,7 @@ A released app exports nothing, even when an OTLP endpoint appears in its config
 
 * Traces and metrics cover `HttpClient` calls; logs come from `ILogger`.
 * Telemetry is not exported on WebAssembly or from the Android emulator.
-* `UseServiceDefaults()` owns the OTLP exporter. Do not register a second one.
+* `UseAspire()` owns the OTLP exporter. Do not register a second one.
 * Batches are sent every few seconds. The last one is sent only if the app stops its host, so closing the window usually loses it.
 
 ## See also

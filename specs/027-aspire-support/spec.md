@@ -57,16 +57,20 @@ and the package builds with no trim or AOT warning and no suppression.
 this.CreateBuilder(args)
     .Configure(host => host
         .UseConfiguration(configure: config => config.EmbeddedSource<App>())
-        .UseServiceDefaults()
+        .UseAspire()
         .UseHttp((context, services) => services.AddKiotaClient<TasksApiClient>(context, name: "TasksApi")));
 ```
 
-`UseServiceDefaults()` is an `IHostBuilder` extension in namespace `Uno.Extensions`, named `Use*`
-like the rest of Uno.Extensions hosting. An overload takes `ServiceDefaultsOptions`: Aspire's own
+`UseAspire()` is an `IHostBuilder` extension in namespace `Uno.Extensions`, the app's counterpart of
+the `AddServiceDefaults()` call in an Aspire service. It is named after its package, as every
+Uno.Extensions host entry point is (`UseHttp`, `UseNavigation`, ...): it does more than Aspire's
+service defaults, and an app that does not call it gets none of it. `Use*` and not `Add*`, because
+it extends `IHostBuilder`; `Add*` is Aspire's convention on `IHostApplicationBuilder`. An optional
+`configure` takes `AspireOptions`: Aspire's own
 service defaults are a project the app edits, which a package cannot be, so the options turn the
 resilience handler or the telemetry off, and change the resilience handler after unsafe methods
 are excluded from retries. Every call changes the same options, in call order, and the parts are
-added when the host is built: a library can call `UseServiceDefaults()` and the app change a choice
+added when the host is built: a library can call `UseAspire()` and the app change a choice
 afterwards. `ConfigureResilience` is a delegate like any other property: assigning it replaces an
 earlier caller's, and `+=` adds to it.
 
@@ -83,10 +87,10 @@ earlier caller's, and `+=` adds to it.
 request from `services:api:http:0`, which Aspire injects as `services__api__http__0`.
 
 **Injected addresses win.** The Uno host adds environment variables first and the app's embedded
-`appsettings*.json` after, and the later source wins. So `UseServiceDefaults` adds one more source
+`appsettings*.json` after, and the later source wins. So `UseAspire` adds one more source
 holding the `services__*` environment variables only, after every other source. It registers that
 source from a host configuration step, which runs before the app configuration steps are walked,
-so the source lands last whatever the order of `UseServiceDefaults` and `UseConfiguration`.
+so the source lands last whatever the order of `UseAspire` and `UseConfiguration`.
 
 - For a service Aspire passes addresses for, those are its only addresses: the source hides that
   service's section in every source before it, settings files and command-line arguments
@@ -121,9 +125,9 @@ failing `POST` is sent four times, because Kiota retries unsafe methods and the 
 governs the outer layer. `RetryHandler` falls back to a `RetryHandlerOption` from the container,
 so:
 
-- `UseServiceDefaults` sets a key in the host builder's `Properties` when it is called with the
+- `UseAspire` sets a key in the host builder's `Properties` when it is called with the
   resilience handler on. With it off, Kiota keeps its own retries.
-- The key means "`UseServiceDefaults` added the resilience handler", not "a resilience handler is
+- The key means "`UseAspire` added the resilience handler", not "a resilience handler is
   present": an app that adds its own standard resilience handler still stacks Kiota's retries.
 - The key is read across separately versioned packages. It is a constant, so its value is compiled
   into `Uno.Extensions.Http.Kiota` and no internal method is called across the two. An older Kiota
@@ -133,9 +137,9 @@ so:
 
 Consequences:
 
-- An app that never calls `UseServiceDefaults` gets no change: no option is registered.
-- The key is written when `UseServiceDefaults` is called and read when the container is built, so
-  the order of `UseServiceDefaults` and `UseHttp` does not matter.
+- An app that never calls `UseAspire` gets no change: no option is registered.
+- The key is written when `UseAspire` is called and read when the container is built, so
+  the order of `UseAspire` and `UseHttp` does not matter.
 - An app that registers its own `RetryHandlerOption` keeps it.
 - A `RetryHandlerOption` passed on a single request still wins inside Kiota and brings the second
   layer back for that request.
@@ -515,7 +519,7 @@ Lots 1 and 2 are enough to run an app's desktop head with its backend in one ste
 
 ## Tests
 
-- `Uno.Extensions.Aspire.Tests` runs `UseServiceDefaults` on a host with stub handlers and a
+- `Uno.Extensions.Aspire.Tests` runs `UseAspire` on a host with stub handlers and a
   loopback server: which address a request goes to, how many attempts it makes with and without
   Kiota, what is exported, and what `DiagnosticHandler` logs.
 - `Uno.Extensions.Aspire.UI.Tests`, a runtime test, checks that the injected address wins on Uno's
