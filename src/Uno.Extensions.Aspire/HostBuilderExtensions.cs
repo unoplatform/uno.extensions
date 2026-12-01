@@ -100,7 +100,8 @@ public static class HostBuilderExtensions
 			});
 
 			// A head that cannot reach the AppHost's machine calls its services through the dev server.
-			if (HttpRelay() is var (relay, httpRelayId))
+			// The switch is tested inline so the linker folds it and drops the relay from any other app.
+			if (DevServerHttpRelay.IsSupported && HttpRelay() is var (relay, httpRelayId))
 			{
 				services.AddSingleton<IHttpMessageHandlerBuilderFilter>(new DevServerHttpHandlerFilter(relay, httpRelayId));
 			}
@@ -131,7 +132,8 @@ public static class HostBuilderExtensions
 	// configuration is built, and the handler has to be there exactly when the placeholders are. Without a placeholder there
 	// is nothing to relay, and the app's clients are left as they are.
 	private static (DevServerHttpRelayClient Relay, string RelayId)? HttpRelay() =>
-		DevServerHttpRelay.Current is { } relay
+		DevServerHttpRelay.IsSupported
+		&& DevServerHttpRelay.Current is { } relay
 		&& Environment.GetEnvironmentVariable(HttpRelayKey) is { Length: > 0 } relayId
 		&& ServiceAddresses.HasRelayedAddresses()
 			? (relay, relayId)
