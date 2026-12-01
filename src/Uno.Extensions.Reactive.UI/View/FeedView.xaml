@@ -494,6 +494,17 @@
 							Visibility="Collapsed" />
 
 						<!--
+							Relays the FeedView's ILoadable state to InitialSkeleton. SkeletonView binds the DataContext of a
+							FrameworkElement Source to its own, so pointing it at the FeedView directly would bind the FeedView's
+							DataContext to one inherited from the FeedView: a cycle that leaves it null, so Source="{Binding ...}"
+							never resolves and the skeleton never leaves.
+						-->
+						<utu:LoadableSource
+							x:Name="LoadingSource"
+							Source="{Binding RelativeSource={RelativeSource TemplatedParent}}"
+							Visibility="Collapsed" />
+
+						<!--
 							Shown while the FeedView itself is loading (its ILoadable state: the initial load, and again when
 							Source changes), drawn over the other presenters. State carries no Data yet, so the ValueTemplate's
 							bindings resolve empty and lists get placeholder rows; utu:Skeleton.PlaceholderCount set on the
@@ -501,7 +512,7 @@
 						-->
 						<utu:SkeletonPresenter
 							x:Name="InitialSkeleton"
-							Source="{Binding RelativeSource={RelativeSource TemplatedParent}}"
+							Source="{Binding ElementName=LoadingSource}"
 							Visibility="{Binding IsLoading, RelativeSource={RelativeSource Self}}"
 							Content="{TemplateBinding State}"
 							ContentTemplate="{TemplateBinding ValueTemplate}"

@@ -104,6 +104,17 @@ public class Given_FeedView_Skeleton : FeedTests
 		await UIHelper.WaitFor(() => initial.Visibility is Visibility.Collapsed, CT);
 	}
 
+	[TestMethod]
+	public async Task When_SourceBoundFromDataContext_Then_DataContextStillInherited()
+	{
+		var loader = new Loader();
+		var sut = await Setup(loader);
+		var host = (FrameworkElement)sut.Parent;
+
+		sut.DataContext.Should().BeSameAs(host.DataContext, "the skeleton must not rebind the FeedView's DataContext, which its Source binding reads");
+		sut.Source.Should().BeSameAs(loader.Feed);
+	}
+
 	private async Task CompleteLoad(Loader loader, SkeletonView some, string[] people)
 	{
 		loader.Complete(people);
@@ -116,7 +127,8 @@ public class Given_FeedView_Skeleton : FeedTests
 			"""
 			<mvux:FeedView
 				xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-				xmlns:mvux="using:Uno.Extensions.Reactive.UI">
+				xmlns:mvux="using:Uno.Extensions.Reactive.UI"
+				Source="{Binding Feed}">
 				<mvux:FeedView.ValueTemplate>
 					<DataTemplate>
 						<ListView ItemsSource="{Binding Data}">
@@ -142,9 +154,8 @@ public class Given_FeedView_Skeleton : FeedTests
 		{
 			Skeleton.SetPlaceholderCount(sut, count);
 		}
-		sut.Source = loader.Feed;
-
-		await UIHelper.Load(new Grid { Resources = resources, Children = { sut } }, CT);
+		// Source comes from the inherited DataContext, as on an MVUX page.
+		await UIHelper.Load(new Grid { Resources = resources, DataContext = new FeedHost(loader.Feed), Children = { sut } }, CT);
 
 		return sut;
 	}
@@ -155,6 +166,15 @@ public class Given_FeedView_Skeleton : FeedTests
 
 	private static ListView? GetListView(FrameworkElement presenter)
 		=> UIHelper.GetChildren<ListView>(presenter).FirstOrDefault();
+
+	/// <summary>
+	/// Stands in for a page's view model.
+	/// </summary>
+	public sealed class FeedHost(IFeed<string[]> feed)
+	{
+		/// <summary>The feed a FeedView binds its Source to.</summary>
+		public IFeed<string[]> Feed { get; } = feed;
+	}
 
 	/// <summary>
 	/// A feed whose loads (initial and refreshes) wait until the test <see cref="Complete"/>s them.
