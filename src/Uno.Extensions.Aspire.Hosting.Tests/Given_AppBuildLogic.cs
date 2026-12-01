@@ -14,7 +14,7 @@ namespace Uno.Extensions.Aspire.Hosting.Tests;
 public class Given_AppBuildLogic
 {
 	private const string WebAssemblyTarget = "GenerateUnoWasmAssets";
-	private const string AndroidTarget = "Build";
+	private const string PlatformTarget = "Build";
 
 	private static readonly TimeSpan BuildTimeout = TimeSpan.FromMinutes(2);
 
@@ -119,7 +119,7 @@ public class Given_AppBuildLogic
 		var android = _solution.AddAndroidEmulator(builder).WithReference(api.GetEndpoint("http"));
 		await TestSolution.WriteClientEnvironmentAsync(builder, android.Resource);
 
-		var (environment, _) = await BuildAppAsync($"TargetFramework={TestSolution.AndroidTargetFramework}", AndroidTarget);
+		var (environment, _) = await BuildAppAsync($"TargetFramework={TestSolution.AndroidTargetFramework}", PlatformTarget);
 
 		environment.Should().Equal("API_HTTP=http://10.0.2.2:5171", "SERVICES__API__HTTP__0=http://10.0.2.2:5171");
 	}
@@ -134,7 +134,7 @@ public class Given_AppBuildLogic
 			.WithEnvironment("Name", value);
 		await TestSolution.WriteClientEnvironmentAsync(builder, android.Resource);
 
-		var (environment, _) = await BuildAppAsync($"TargetFramework={TestSolution.AndroidTargetFramework}", AndroidTarget);
+		var (environment, _) = await BuildAppAsync($"TargetFramework={TestSolution.AndroidTargetFramework}", PlatformTarget);
 
 		environment.Should().Equal($"NAME={value}");
 	}
@@ -147,7 +147,7 @@ public class Given_AppBuildLogic
 		var android = _solution.AddAndroidEmulator(builder).WithReference(api.GetEndpoint("http"));
 		await TestSolution.WriteClientEnvironmentAsync(builder, android.Resource);
 
-		var (_, log) = await BuildAppAsync($"TargetFramework={TestSolution.AndroidTargetFramework};SdkIgnoresRuntimeEnvironmentVariable=true", AndroidTarget);
+		var (_, log) = await BuildAppAsync($"TargetFramework={TestSolution.AndroidTargetFramework};SdkIgnoresRuntimeEnvironmentVariable=true", PlatformTarget);
 
 		log.Should().Contain("warning").And.Contain("did not write the Aspire AppHost's environment into the app (API_HTTP, SERVICES__API__HTTP__0)");
 	}
@@ -160,10 +160,36 @@ public class Given_AppBuildLogic
 		var android = _solution.AddAndroidEmulator(builder).WithReference(api.GetEndpoint("http"));
 		await TestSolution.WriteClientEnvironmentAsync(builder, android.Resource);
 
-		var (environment, log) = await BuildAppAsync($"TargetFramework={TestSolution.AndroidTargetFramework};Optimize=true", AndroidTarget);
+		var (environment, log) = await BuildAppAsync($"TargetFramework={TestSolution.AndroidTargetFramework};Optimize=true", PlatformTarget);
 
 		environment.Should().BeEmpty();
 		log.Should().NotContain("warning");
+	}
+
+	[TestMethod]
+	public async Task When_iOSAppIsBuiltWhileTheHeadRuns_Then_TheBundlerCompilesTheValuesIntoIt()
+	{
+		var builder = _solution.CreateBuilder();
+		var api = TestSolution.AddApi(builder);
+		var ios = _solution.AddiOSSimulator(builder).WithReference(api.GetEndpoint("http"));
+		await TestSolution.WriteClientEnvironmentAsync(builder, ios.Resource);
+
+		var (environment, _) = await BuildAppAsync($"TargetFramework={TestSolution.IOSTargetFramework}", PlatformTarget);
+
+		environment.Should().Equal("MONO_COMPRESSED_INTERFACE_BITMAP=1|", "API_HTTP=http://localhost:5171|true", "services__api__http__0=http://localhost:5171|true");
+	}
+
+	[TestMethod]
+	public async Task When_iOSAppIsBuiltOptimized_Then_TheBundlerGetsNothingMore()
+	{
+		var builder = _solution.CreateBuilder();
+		var api = TestSolution.AddApi(builder);
+		var ios = _solution.AddiOSSimulator(builder).WithReference(api.GetEndpoint("http"));
+		await TestSolution.WriteClientEnvironmentAsync(builder, ios.Resource);
+
+		var (environment, _) = await BuildAppAsync($"TargetFramework={TestSolution.IOSTargetFramework};Optimize=true", PlatformTarget);
+
+		environment.Should().Equal("MONO_COMPRESSED_INTERFACE_BITMAP=1|");
 	}
 
 	[TestMethod]
@@ -174,7 +200,7 @@ public class Given_AppBuildLogic
 	public async Task When_AppUsesTheDevServer_Then_OnlyItsDebugBuildCompilesTheTelemetryBridge(string properties, bool compiled, string? isSupported)
 	{
 		// As a package restore does: the add-in ships next to the build logic.
-		await BuildAppAsync($"TargetFramework={TestSolution.AndroidTargetFramework};_UnoAspireTelemetryProcessorPath=processor.dll{properties}", AndroidTarget);
+		await BuildAppAsync($"TargetFramework={TestSolution.AndroidTargetFramework};_UnoAspireTelemetryProcessorPath=processor.dll{properties}", PlatformTarget);
 
 		File.ReadAllLines(Path.Join(_solution.AppFolder, "compiled.txt")).Contains("Uno.Extensions.Aspire.TelemetryBridge").Should().Be(compiled);
 		var switches = File.ReadAllLines(Path.Join(_solution.AppFolder, "switches.txt"));

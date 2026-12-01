@@ -14,6 +14,8 @@ internal sealed class TestSolution : IDisposable
 
 	public static readonly string AndroidTargetFramework = $"net{Environment.Version.Major}.0-android";
 
+	public static readonly string IOSTargetFramework = $"net{Environment.Version.Major}.0-ios";
+
 	// Builds instantly, and fails when a file named fail.txt sits next to it.
 	public const string BuildTargets = """
 		<Target Name="Build">
@@ -25,13 +27,14 @@ internal sealed class TestSolution : IDisposable
 	// Records what the WebAssembly bootstrapper or the Android environment file would get, instead of building the app.
 	public static readonly string AppContent = $"""
 		<PropertyGroup>
-			<TargetFrameworks>{WebAssemblyTargetFramework};{AndroidTargetFramework}</TargetFrameworks>
+			<TargetFrameworks>{WebAssemblyTargetFramework};{AndroidTargetFramework};{IOSTargetFramework}</TargetFrameworks>
 			<TargetFramework Condition="'$(TargetFramework)' == ''">{WebAssemblyTargetFramework}</TargetFramework>
 			<Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
 			<TargetPlatformIdentifier Condition="$(TargetFramework.EndsWith('-android'))">android</TargetPlatformIdentifier>
 			<IntermediateOutputPath>obj\$(Configuration)\$(TargetFramework)\</IntermediateOutputPath>
 			<_PlatformBuild Condition="'$(TargetPlatformIdentifier)' == 'android'">_GenerateEnvironmentFiles</_PlatformBuild>
-			<_PlatformBuild Condition="'$(TargetPlatformIdentifier)' != 'android'">GenerateUnoWasmAssets</_PlatformBuild>
+			<_PlatformBuild Condition="$(TargetFramework.EndsWith('-ios'))">_ComputeLinkerArguments</_PlatformBuild>
+			<_PlatformBuild Condition="'$(_PlatformBuild)' == ''">GenerateUnoWasmAssets</_PlatformBuild>
 		</PropertyGroup>
 		<Import Project="{Path.Join(AppContext.BaseDirectory, "Uno.Extensions.Aspire.targets")}" />
 		<Target Name="GenerateUnoWasmAssets">
@@ -44,6 +47,15 @@ internal sealed class TestSolution : IDisposable
 			</ItemGroup>
 			<WriteLinesToFile File="$(IntermediateOutputPath)__environment__.txt" Lines="mono.enable_assembly_preload=0;@(_Line)" Overwrite="true" />
 			<WriteLinesToFile File="environment.txt" Lines="@(_Line)" Overwrite="true" />
+		</Target>
+		<!-- As .NET for iOS does: the bundler compiles these into the app. -->
+		<Target Name="_ParseBundlerArguments">
+			<ItemGroup>
+				<_BundlerEnvironmentVariables Include="MONO_COMPRESSED_INTERFACE_BITMAP" Value="1" />
+			</ItemGroup>
+		</Target>
+		<Target Name="_ComputeLinkerArguments" DependsOnTargets="_ParseBundlerArguments">
+			<WriteLinesToFile File="environment.txt" Lines="@(_BundlerEnvironmentVariables->'%(Identity)=%(Value)|%(Overwrite)')" Overwrite="true" />
 		</Target>
 		<!-- An app that uses the dev server references its client. -->
 		<Target Name="ResolveAssemblyReferences">
@@ -98,6 +110,9 @@ internal sealed class TestSolution : IDisposable
 	public IResourceBuilder<UnoAndroidEmulatorResource> AddAndroidEmulator(IDistributedApplicationBuilder builder) =>
 		builder.AddUnoProject("app", ProjectPath).AddAndroidEmulator();
 
+	public IResourceBuilder<UnoiOSSimulatorResource> AddiOSSimulator(IDistributedApplicationBuilder builder) =>
+		builder.AddUnoProject("app", ProjectPath).AddiOSSimulator();
+
 	public static IResourceBuilder<ExecutableResource> AddApi(IDistributedApplicationBuilder builder) =>
 		builder.AddExecutable("api", "api", ".")
 			.WithHttpEndpoint(name: "http")
@@ -109,7 +124,12 @@ internal sealed class TestSolution : IDisposable
 	public static Task WriteClientEnvironmentAsync(IDistributedApplicationBuilder builder, UnoHeadResource head, ILogger? logger = null) =>
 		ClientEnvironment.WriteAsync(
 			head,
-			head is UnoAndroidEmulatorResource ? BakedEnvironment.ForAndroidEmulator : BakedEnvironment.ForWebAssembly,
+			head switch
+			{
+				UnoAndroidEmulatorResource => BakedEnvironment.ForAndroidEmulator,
+				UnoiOSSimulatorResource => BakedEnvironment.ForIOSSimulator,
+				_ => BakedEnvironment.ForWebAssembly,
+			},
 			[],
 			builder.ExecutionContext,
 			logger ?? new ListLogger(),
