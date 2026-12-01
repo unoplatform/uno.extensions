@@ -1,6 +1,6 @@
 <Project>
 	<!--
-		An Aspire AppHost using Uno.Extensions.Aspire.Hosting writes the environment of a WebAssembly or Android head here while it runs.
+		An Aspire AppHost using Uno.Extensions.Aspire.Hosting writes the environment of a WebAssembly, Android or iOS head here while it runs.
 		Debug builds read it, so the head's build and an IDE build carry the same values. Other builds and publishes never do.
 		The file name carries the format version; Uno.Extensions.Aspire.Hosting writes the same one.
 		The AppHost renews the file every minute while it runs: an older file was left by one that no longer does.
@@ -58,6 +58,16 @@
 	<Target Name="_UnoAspireAndroidEnvironment" BeforeTargets="_GenerateEnvironmentFiles" DependsOnTargets="_UnoAspireReadEnvironment">
 		<ItemGroup>
 			<RuntimeEnvironmentVariable Include="@(_UnoAspireEnvironment)" />
+		</ItemGroup>
+	</Target>
+
+	<!--
+		iOS: the variables the bundler compiles into the app, as its setenv option in MtouchExtraArgs adds them. In the app, not in
+		the launch, so an app started by an IDE or by hand gets them too.
+	-->
+	<Target Name="_UnoAspireAppleEnvironment" AfterTargets="_ParseBundlerArguments" DependsOnTargets="_UnoAspireReadEnvironment">
+		<ItemGroup>
+			<_BundlerEnvironmentVariables Include="@(_UnoAspireEnvironment)" Overwrite="true" />
 		</ItemGroup>
 	</Target>
 
