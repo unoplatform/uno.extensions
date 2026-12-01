@@ -70,6 +70,31 @@ public class Given_HeadBuild
 		State(app, head).Should().Be("Building");
 	}
 
+	// Aspire builds the head's dependencies itself, and they can share a project with the app.
+	[TestMethod]
+	public async Task When_HeadWaitsForAResource_Then_ItBuildsOnlyOnceThatResourceRuns()
+	{
+		_solution = new TestSolution(TestSolution.BuildTargets);
+		var builder = _solution.CreateBuilder();
+		builder.Configuration["DcpPublisher:CliPath"] = "dcp";
+		builder.Configuration["DcpPublisher:DashboardPath"] = "dashboard";
+		var api = builder.AddContainer("api", "image");
+		var head = builder.AddUnoProject("app", _solution.ProjectPath).AddDesktop().WaitForStart(api).Resource;
+		await using var app = builder.Build();
+		var notifications = app.Services.GetRequiredService<ResourceNotificationService>();
+
+		var start = StartAsync(app, head);
+		using (var timeout = new CancellationTokenSource(WaitTimeout))
+		{
+			await notifications.WaitForResourceAsync(head.Name, KnownResourceStates.Waiting, timeout.Token);
+		}
+
+		start.IsCompleted.Should().BeFalse();
+		await notifications.PublishUpdateAsync(api.Resource, snapshot => snapshot with { State = KnownResourceStates.Running });
+		await start.WaitAsync(WaitTimeout);
+		State(app, head).Should().Be("Building");
+	}
+
 	[TestMethod]
 	public async Task When_BuildFails_Then_TheStartFailsAndTheLockIsFree()
 	{

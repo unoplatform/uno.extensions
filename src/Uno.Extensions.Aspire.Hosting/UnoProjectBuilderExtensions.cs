@@ -184,12 +184,20 @@ public static class UnoProjectBuilderExtensions
 
 		if (builder.ExecutionContext.IsRunMode)
 		{
-			resource.OnBeforeResourceStarted((head, @event, cancellationToken) => HeadBuild.RunAsync(
-				head,
-				@event.Services.GetRequiredService<ResourceNotificationService>(),
-				@event.Services.GetRequiredService<DistributedApplicationExecutionContext>(),
-				@event.Services.GetRequiredService<ResourceLoggerService>().GetLogger(head),
-				cancellationToken));
+			resource.OnBeforeResourceStarted(async (head, @event, cancellationToken) =>
+			{
+				var notifications = @event.Services.GetRequiredService<ResourceNotificationService>();
+
+				// Aspire waits only after this event, and its own build of a dependency can share a project with the app.
+				await notifications.WaitForDependenciesAsync(head, cancellationToken).ConfigureAwait(false);
+
+				await HeadBuild.RunAsync(
+					head,
+					notifications,
+					@event.Services.GetRequiredService<DistributedApplicationExecutionContext>(),
+					@event.Services.GetRequiredService<ResourceLoggerService>().GetLogger(head),
+					cancellationToken).ConfigureAwait(false);
+			});
 		}
 
 		return resource;

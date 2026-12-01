@@ -263,6 +263,12 @@ app.AddAndroidEmulator().WithReference(api).WaitFor(api);
   value reaches a binary log. A build fails the head after ten minutes. Builds an IDE makes are not
   serialized with these. This follows the build queue of Aspire's own MAUI integration, which holds
   its lock until an Android app ends.
+- **Build order.** A head builds only once the resources it waits for (`WaitFor`) are ready. Aspire
+  builds its own projects before starting them, and a backend often shares a project with the app,
+  such as a data contracts library: two builds of it at once fail with `CS2012`. Measured on a
+  generated `-server -aspire` app with no `obj` folder: without the wait, the head's build and
+  Aspire's build of the server wrote the same assembly, and one of them failed. A head that shares
+  a project with a resource it does not wait for can still collide.
 - **Start.** The desktop head starts with the AppHost. The WebAssembly and Android heads start from
   the dashboard, so a run does not build every head, and an Android head needs an emulator.
   Aspire's own `WithExplicitStart()` turns automatic start off for the desktop head.
