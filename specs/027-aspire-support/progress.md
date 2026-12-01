@@ -75,3 +75,9 @@ Open, outside this lot
 ## Review
 
 *To write when the lot is done.*
+
+## Restack onto the iOS base
+
+The relay builds on the base's shared DevServer discovery and keeps the iOS simulator lifecycle and
+environment rules. The HTTP relay id is baked independently of the dashboard's telemetry destination.
+The bridge compile check compiles the mobile relay along with the telemetry bridge.

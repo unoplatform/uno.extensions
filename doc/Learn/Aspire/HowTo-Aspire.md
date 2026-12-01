@@ -11,6 +11,8 @@ The `Uno.Extensions.Aspire` package gives the app the client half of Aspire's se
 * **Resilience**: timeouts, retries and a circuit breaker on every `HttpClient`.
 * **Telemetry**: the app's HTTP calls and logs appear in the Aspire dashboard.
 
+For how the pieces fit together and what differs per platform, see the [Aspire overview](xref:Uno.Extensions.Aspire.Overview).
+
 ## Step-by-Step Guide
 
 > [!IMPORTANT]

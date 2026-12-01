@@ -549,7 +549,7 @@ dev server: HttpRelayProcessor ─► allow-list of the head's relay file ─►
   the listener's own `Host`; a redirect came back with its `Location` as the placeholder; an unlisted
   placeholder was refused; three requests sent back to back were each answered.
 - *Proven by compiling it:* the bridge builds against `Uno.WinUI.DevServer` 7.0.29 and 7.1.0-dev.634
-  with warnings as errors, with and without its relay part. The repository's build does not compile it.
+  with warnings as errors, with and without its relay part. The repository's bridge compile check also compiles both sources.
 - *Read in the client's code, not run:* `RemoteControlClient.FrameReceived` is raised for a frame
   whose scope has no client processor (7.1.0-dev.634 and 6.5.229).
 - *Proven on an Android emulator* (API 36, macOS host, Uno 7.0.29, Aspire 13.6.5), on a generated
