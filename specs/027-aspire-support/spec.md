@@ -41,8 +41,8 @@ Two packages:
   Uno.Sdk's `Aspire` feature adds it, at the version of the other `Uno.Extensions` packages; with an
   SDK that predates the feature, the app references the package.
 - The whole `Uno.Extensions.Aspire.Hosting` surface is marked `[Experimental]`. It stays so after
-  the Android lot, until stopping a head is verified on macOS and Linux and telemetry questions 1
-  and 2 are settled: the Android head also depends on a target of .NET for Android that is not
+  the Android lot, until stopping a head is verified on macOS and Linux and telemetry through the
+  dev server is verified on Android: the Android head also depends on a target of .NET for Android that is not
   public (see *Android emulator*).
 - Its dependency on `Aspire.Hosting` is 13.6.5 or later, with no upper bound. Earlier versions carry
   a security advisory, and a range would refuse each new major on release, as 17 followed 13. The
@@ -161,14 +161,17 @@ An app started without Aspire registers no exporter, no instrumentation and no h
   and Uno's default host reads it. An app that sets its own environment keeps it.
 
 When the gate is open: logs (formatted message and scopes), metrics (HttpClient and runtime) and
-traces (HttpClient), exported with `UseOtlpExporter()`. The service name comes from the
-`OTEL_SERVICE_NAME` Aspire injects, so each head appears under its resource name.
+traces (HttpClient). The service name comes from the `OTEL_SERVICE_NAME` Aspire injects, so each
+head appears under its resource name. A head the AppHost started with a dev server sends them
+through it (see *Telemetry through the dev server*); otherwise they go to the endpoint with
+`UseOtlpExporter()`.
 
-- **Never on WebAssembly.** The gate also requires `!OperatingSystem.IsBrowser()`, written so the
-  linker removes the OpenTelemetry code from a `browserwasm` build. Confirmed: a trimmed publish
-  contains no OpenTelemetry assembly.
-- **An unreachable collector never fails or delays a request.** Export is batched off the request
-  path.
+- **WebAssembly only through the dev server.** A browser exports only in a Debug build that has the
+  bridge, behind the feature switch `Uno.Extensions.Aspire.DevServerTelemetry.IsSupported`, which
+  every other build sets to `false`, so the linker still removes the OpenTelemetry code from a
+  Release `browserwasm` build.
+- **An unreachable collector never fails or delays a request.** Export runs off the request path,
+  and through the dev server it never waits for the dev server.
 - **Flushing.** The last batch is sent when the host stops. With the collector unreachable,
   stopping the host took about nine seconds in a test, so an app never stops or disposes its host
   synchronously on the UI thread. A killed process loses its last batch. The how-to does not yet
@@ -336,6 +339,67 @@ ended, the dev server stopped within seconds and removed its registration. With 
 already running for the solution, the heads used it and it survived the AppHost. With the setting
 off, no dev server was added.
 
+### Telemetry through the dev server
+
+Every head sends its telemetry to the dashboard over its dev server connection, so a browser and an
+emulator reach it too: the dashboard's OTLP endpoint speaks gRPC, which a browser cannot, and listens
+on the host's loopback, which an emulator cannot reach.
+
+- **App.** A Debug build of an app that uses the dev server compiles
+  `Uno.Extensions.Aspire.TelemetryBridge.cs` from the client package's `buildTransitive` folder. Its
+  module initializer registers a send function with `DevServerTelemetry`, and asks the dev server to
+  load the add-in, again after each reconnection: the dev server loads add-ins per connection. When
+  the app has a relay id, `UseAspire` points the OTLP exporters, over HTTP and protobuf, at a
+  handler that queues each export and returns at once: on WebAssembly and Android the exporter blocks
+  on the send, on WebAssembly from the logging call itself. A browser exports each log as it is
+  written, since it has no background thread, and no metrics.
+- **Queue.** One sender passes the exports to the send function one at a time, in order, so the
+  add-in is requested before the first export of each connection. Exports wait while the dev server
+  is not connected, up to 4 MB, and the oldest are dropped past that. Consecutive exports of one
+  signal go as one frame, up to 256 KB: OTLP export requests concatenate into one. Exports still
+  queued when the process exits are lost.
+- **Dev server.** The add-in, `tools/devserver/Uno.Extensions.Aspire.DevServer.dll` in the client
+  package, receives each export and posts it to the dashboard, framed for gRPC or as HTTP protobuf,
+  as the head's `OTEL_EXPORTER_OTLP_PROTOCOL` says, with the dashboard's API key. It drops a frame
+  whose relay id is not a bare GUID, whose signal is not `logs`, `traces` or `metrics`, or that has
+  no payload. It does not wait for the dashboard before handling the connection's next frame; with 16
+  exports already on their way it drops the next one, so a stalled dashboard does not pile them up.
+  It logs the first failure of each kind for a head as a warning, the rest at Debug.
+- **AppHost.** Each head gets a relay id, new for every run. Before the head builds, the AppHost
+  writes the OTLP endpoint, protocol and headers Aspire resolves for a resource that is never added
+  to the model to `%LOCALAPPDATA%\Uno Platform\Aspire\telemetry\<relay id>.v1.json` (the user's local
+  application data folder elsewhere), readable by the user only off Windows. It renews the file every
+  minute and removes it when it stops; a starting AppHost removes the files no AppHost renewed for
+  five minutes, which a killed one left. The dashboard key never reaches a WebAssembly or Android
+  head; a desktop head gets it in its environment, as Aspire gives every process it starts. The
+  add-in reads only a file named by a well-formed relay id.
+- **Desktop** gets the relay id in its environment only when its dev server has a port; otherwise it
+  exports to the endpoint directly, as before.
+- **WebAssembly and Android** get the relay id written into the app with `OTEL_SERVICE_NAME`, the
+  head's name, and `OTEL_RESOURCE_ATTRIBUTES` with the instance id the dashboard knows the head by,
+  so its telemetry shows under the head's resource. Aspire leaves both for its process launcher to
+  fill in, which a baked value never reaches.
+- A dev server an IDE started serves the add-in too: the app asks for it.
+- The relay id lets whoever can connect to the dev server send telemetry to the dashboard. The dev
+  server already loads any add-in a connection names.
+
+Verified on the generated sample with a dev server started outside the AppHost and reused by it: the
+browser's logs and the desktop head's metrics reached the dashboard under their resources. The
+desktop head ran with Vulkan rendering off: on the test machine, Uno's Win32 host crashed creating a
+Vulkan swapchain with or without this change. The Android emulator head's logs and metrics reached
+the dashboard too. Not verified: macOS, Linux, and a dev server Visual Studio or Rider started.
+
+**Alternatives considered.**
+
+- **The dashboard's OTLP endpoint over HTTP, with CORS for the browser.** The browser would hold
+  the dashboard's API key, and an emulator still cannot reach the host's loopback over the
+  development certificate it does not trust.
+- **`adb reverse` for Android.** Android only, set up again for every emulator start, and the key
+  would be written into the app.
+- **A dev tunnel**, as Aspire's MAUI integration does. Every developer signs in to the tunnel
+  service, the traffic leaves the machine, and an anonymous tunnel exposes the dashboard endpoint
+  publicly. It remains the option for a physical device, which this does not cover.
+
 ### Desktop
 
 Receives its environment like any process. Gets `WithOtlpExporter()` so the dashboard endpoint and
@@ -482,7 +546,8 @@ configuration keys are case-insensitive, so the app reads them unchanged.
 - The served endpoint is local, not external.
 - The dev server's own variables (`ASPNETCORE_URLS`, `DOTNET_MODIFIABLE_ASSEMBLIES`) stay in its
   process and are not baked.
-- No `WithOtlpExporter()`: the dashboard key would be public in the page. See *Open questions*.
+- No `WithOtlpExporter()`: the dashboard key would be public in the page. Its telemetry goes through
+  the dev server, see *Telemetry through the dev server*.
 - The browser calls the API directly, so the API needs a CORS policy. The how-to restricts it to
   the WebAssembly head's origin, passed to the API by the AppHost, not to any origin.
 
@@ -512,7 +577,8 @@ another framework, with the address set by hand; a stable package cannot depend 
   (`UNOASPIRE102`) naming them when they did not, for an older workload or a renamed target.
 - An API that redirects `http` to `https` (`UseHttpsRedirection`) sends the emulator to the
   untrusted certificate. The how-to says so.
-- No `WithOtlpExporter()`: see *Open questions*.
+- No `WithOtlpExporter()`: its telemetry goes through the dev server, see *Telemetry through the dev
+  server*.
 - The head needs exactly one running emulator: with `-p:AdbTarget=-e`, adb targets the only
   emulator and ignores attached devices. Booting one is out of scope.
 
@@ -527,11 +593,8 @@ another framework, with the address set by hand; a stable package cannot depend 
 
 ## Open questions
 
-1. **WebAssembly telemetry.** OTLP over gRPC does not run in a browser. It needs `http/protobuf`,
-   CORS on the dashboard's OTLP endpoint, and a way to keep the dashboard key out of the page.
-2. **Android telemetry.** The dashboard's OTLP endpoint is on the host's loopback. The sample
-   reached it through a dev tunnel that needs a signed-in user. Until settled, the Android head
-   gets no `WithOtlpExporter()`.
+1. **WebAssembly metrics.** A browser exports logs and traces, not metrics: a periodic metric
+   reader has not been tried without a background thread.
 
 ## Lots
 
@@ -556,7 +619,7 @@ Later lots are one pull request each.
 4. **AppHost package, Android emulator.** `AddAndroidEmulator`, the `http`-only rewrite.
 5. **Feature and template.** An `Aspire` entry in `UnoFeatures` and a template option. Both live
    in other repositories and follow the packages.
-6. **Telemetry on WebAssembly and Android**, if questions 1 and 2 resolve to doing it.
+6. **Telemetry through the dev server**, for every head.
 
 Lots 1 and 2 are enough to run an app's desktop head with its backend in one step.
 

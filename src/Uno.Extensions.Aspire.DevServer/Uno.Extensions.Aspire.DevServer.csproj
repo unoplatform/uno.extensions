@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk" ToolsVersion="15.0">
+
+	<PropertyGroup>
+		<Description>Dev server add-in that forwards an Uno Platform app's telemetry to the Aspire dashboard</Description>
+		<!-- Loaded by the dev server host, which runs on the app's .NET version: the lowest one it supports. -->
+		<TargetFramework>net9.0</TargetFramework>
+		<Nullable>enable</Nullable>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<!-- Shipped inside Uno.Extensions.Aspire, under tools/devserver. -->
+		<IsPackable>false</IsPackable>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<!-- The dev server host provides both at run time. The lowest version, so any host's copy satisfies the reference. -->
+		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" VersionOverride="8.0.0" ExcludeAssets="runtime" PrivateAssets="all" />
+		<PackageReference Include="Uno.WinUI.DevServer.Messaging" ExcludeAssets="runtime" PrivateAssets="all" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<InternalsVisibleTo Include="Uno.Extensions.Aspire.Tests" />
+	</ItemGroup>
+
+</Project>
