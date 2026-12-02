@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Http.Resilience;
 using Microsoft.Extensions.Logging;
 using OpenTelemetry;
@@ -19,7 +20,7 @@ public static class HostBuilderExtensions
 {
 	private const string OtlpEndpointKey = "OTEL_EXPORTER_OTLP_ENDPOINT";
 
-	// Set by Uno.Extensions.Aspire.Hosting on a head when the dev server relays its telemetry; keep the two in step.
+	// Set by Uno.Extensions.Aspire.Hosting on a head when the dev server relays its telemetry and its calls; keep the two in step.
 	private const string TelemetryRelayKey = "UNO_ASPIRE_TELEMETRY_RELAY";
 
 	// Never contacted: the relay handler takes every request.
@@ -76,7 +77,7 @@ public static class HostBuilderExtensions
 		// A host configuration step runs before every app configuration step, so the source added here comes after
 		// the app's settings files whatever the call order.
 		builder.ConfigureHostConfiguration(_ => builder.ConfigureAppConfiguration((_, config) =>
-			config.Add(new ServiceAddresses())));
+			config.Add(new ServiceAddresses(useRelayedAddresses: HttpRelay() is not null))));
 
 		return builder.ConfigureServices((context, services) =>
 		{
@@ -94,6 +95,13 @@ public static class HostBuilderExtensions
 
 				http.AddServiceDiscovery();
 			});
+
+			// A head that cannot reach the AppHost's machine calls its services through the dev server.
+			// The switch is tested inline so the linker folds it and drops the relay from any other app.
+			if (DevServerHttpRelay.IsSupported && HttpRelay() is var (relay, httpRelayId))
+			{
+				services.AddSingleton<IHttpMessageHandlerBuilderFilter>(new DevServerHttpHandlerFilter(relay, httpRelayId));
+			}
 
 			// Inline so the linker folds it and drops the OpenTelemetry path on WebAssembly, unless the dev server relays it.
 			if (OperatingSystem.IsBrowser() && !DevServerTelemetry.IsSupported)
@@ -116,6 +124,17 @@ public static class HostBuilderExtensions
 			}
 		});
 	}
+
+	// Read from the environment, where the AppHost puts it, and not from the configuration: the addresses are chosen while the
+	// configuration is built, and the handler has to be there exactly when the placeholders are. Without a placeholder there
+	// is nothing to relay, and the app's clients are left as they are.
+	private static (DevServerHttpRelayClient Relay, string RelayId)? HttpRelay() =>
+		DevServerHttpRelay.IsSupported
+		&& DevServerHttpRelay.Current is { } relay
+		&& Environment.GetEnvironmentVariable(TelemetryRelayKey) is { Length: > 0 } relayId
+		&& ServiceAddresses.HasRelayedAddresses()
+			? (relay, relayId)
+			: null;
 
 	private static bool ShouldExportTelemetry(AspireOptions options, HostBuilderContext context) =>
 		options.UseTelemetry
@@ -148,7 +167,10 @@ public static class HostBuilderExtensions
 					options.IncludeFormattedMessage = true;
 					options.IncludeScopes = true;
 				})
-			.WithTracing(tracing => tracing.AddHttpClientInstrumentation().AddOtlpExporter(exporter => UseRelay(exporter, "v1/traces")));
+			.WithTracing(tracing => tracing
+				.AddHttpClientInstrumentation()
+				.AddSource(DevServerHttpHandler.ActivitySourceName)
+				.AddOtlpExporter(exporter => UseRelay(exporter, "v1/traces")));
 
 		// Metrics are read from a background thread, which a WebAssembly app does not have.
 		if (!OperatingSystem.IsBrowser())
@@ -170,7 +192,7 @@ public static class HostBuilderExtensions
 
 		services.AddOpenTelemetry()
 			.WithMetrics(metrics => metrics.AddHttpClientInstrumentation().AddRuntimeInstrumentation())
-			.WithTracing(tracing => tracing.AddHttpClientInstrumentation())
+			.WithTracing(tracing => tracing.AddHttpClientInstrumentation().AddSource(DevServerHttpHandler.ActivitySourceName))
 			.UseOtlpExporter();
 	}
 }

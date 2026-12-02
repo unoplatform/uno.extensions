@@ -3,6 +3,7 @@ using Aspire.Hosting.ApplicationModel;
 using FluentAssertions;
 using Microsoft.Extensions.Logging;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Uno.Extensions.Aspire.DevServer;
 
 namespace Uno.Extensions.Aspire.Hosting.Tests;
 
@@ -81,6 +82,112 @@ public class Given_AndroidEmulatorHead
 		_solution.BakedVariables(TestSolution.AndroidTargetFramework).Should().BeEmpty();
 		logger.Entries.Should().ContainSingle(entry => entry.Level == LogLevel.Warning)
 			.Which.Message.Should().Contain("no address for api");
+	}
+
+	// The app picks: the placeholders when its build has the relay, the direct address otherwise.
+	[TestMethod]
+	public async Task When_TheDevServerRelaysServices_Then_PlaceholdersAreBakedBesideTheDirectAddress()
+	{
+		var builder = _solution.CreateBuilder();
+		var api = AddApiWithHttps(builder);
+		var logger = new ListLogger();
+		var android = _solution.AddAndroidEmulator(builder)
+			.WithReference(api.GetEndpoint("http"))
+			.WithReference(api.GetEndpoint("https"));
+		try
+		{
+			await TestSolution.WriteClientEnvironmentAsync(builder, android.Resource, logger, relayServices: true);
+
+			_solution.BakedVariables(TestSolution.AndroidTargetFramework).Should().Equal(new Dictionary<string, string>
+			{
+				["SERVICES__API__HTTP__0"] = "http://10.0.2.2:5171",
+				["UNO_ASPIRE_RELAYED_SERVICES__API__HTTPS__0"] = "https://api-https-0.uno-relay.invalid",
+				["UNO_ASPIRE_RELAYED_SERVICES__API__HTTP__0"] = "http://api-http-0.uno-relay.invalid",
+			});
+			ServiceRelayFile.Read(android.Resource.TelemetryRelayId)!.Services.Should().Equal(new Dictionary<string, string>
+			{
+				["http://api-http-0.uno-relay.invalid"] = "http://localhost:5171",
+				["https://api-https-0.uno-relay.invalid"] = "https://localhost:7171",
+			});
+			logger.Entries.Should().NotContain(entry => entry.Level >= LogLevel.Warning);
+		}
+		finally
+		{
+			File.Delete(ServiceRelay.TargetsPath(android.Resource));
+		}
+	}
+
+	[TestMethod]
+	public async Task When_ApiOffersOnlyHttpsAndTheDevServerRelays_Then_TheHeadDoesNotWarn()
+	{
+		var builder = _solution.CreateBuilder();
+		var api = builder.AddExecutable("api", "api", ".")
+			.WithHttpsEndpoint(name: "https")
+			.WithEndpoint("https", endpoint => endpoint.AllocatedEndpoint = new AllocatedEndpoint(endpoint, "localhost", 7171));
+		var logger = new ListLogger();
+		var android = _solution.AddAndroidEmulator(builder).WithReference(api.GetEndpoint("https"));
+		try
+		{
+			await TestSolution.WriteClientEnvironmentAsync(builder, android.Resource, logger, relayServices: true);
+
+			_solution.BakedVariables(TestSolution.AndroidTargetFramework).Should().Equal(new Dictionary<string, string>
+			{
+				["UNO_ASPIRE_RELAYED_SERVICES__API__HTTPS__0"] = "https://api-https-0.uno-relay.invalid",
+			});
+			logger.Entries.Should().NotContain(entry => entry.Level >= LogLevel.Warning);
+			logger.Entries.Should().Contain(entry => entry.Message.Contains("through the dev server"));
+		}
+		finally
+		{
+			File.Delete(ServiceRelay.TargetsPath(android.Resource));
+		}
+	}
+
+	// The emulator reaches an address that is not on the host's loopback by itself.
+	[TestMethod]
+	public async Task When_AServiceIsNotOnTheLoopback_Then_ItIsNotRelayed()
+	{
+		var builder = _solution.CreateBuilder();
+		var android = _solution.AddAndroidEmulator(builder)
+			.WithEnvironment("services__tunnel__https__0", "https://example.devtunnels.ms")
+			.WithClientEnvironment("services__tunnel__https__0");
+		try
+		{
+			await TestSolution.WriteClientEnvironmentAsync(builder, android.Resource, relayServices: true);
+
+			_solution.BakedVariables(TestSolution.AndroidTargetFramework).Should()
+				.Equal(new Dictionary<string, string> { ["SERVICES__TUNNEL__HTTPS__0"] = "https://example.devtunnels.ms" });
+			ServiceRelayFile.Read(android.Resource.TelemetryRelayId)!.Services.Should().BeEmpty();
+		}
+		finally
+		{
+			File.Delete(ServiceRelay.TargetsPath(android.Resource));
+		}
+	}
+
+	[TestMethod]
+	[DataRow("true", "true", true, DisplayName = "Asked for, with a dev server")]
+	[DataRow("true", "false", false, DisplayName = "Asked for, but the dev server is off: nothing could relay")]
+	[DataRow(null, "true", false, DisplayName = "Not asked for: off by default")]
+	public void When_TheHeadIsAdded_Then_ItIsRelayedOnlyWhenAskedForAndPossible(string? relaySetting, string devServerSetting, bool expected)
+	{
+		var builder = _solution.CreateBuilder();
+		builder.Configuration[UnoDevServer.EnabledSetting] = devServerSetting;
+		var android = _solution.AddAndroidEmulator(builder);
+
+		ServiceRelay.AppliesTo(relaySetting, android.Resource, cannotReachTheHost: true).Should().Be(expected);
+		ServiceRelay.AppliesTo(relaySetting, android.Resource, cannotReachTheHost: false).Should().BeFalse("a head on the host calls its loopback itself");
+	}
+
+	[TestMethod]
+	public void When_TheRelaySettingIsNotTrueOrFalse_Then_TheAppHostStops()
+	{
+		var builder = _solution.CreateBuilder();
+		builder.Configuration[ServiceRelay.EnabledSetting] = "maybe";
+
+		var adding = () => _solution.AddAndroidEmulator(builder);
+
+		adding.Should().Throw<DistributedApplicationException>().WithMessage($"*{ServiceRelay.EnabledSetting}*true or false*");
 	}
 
 	[TestMethod]

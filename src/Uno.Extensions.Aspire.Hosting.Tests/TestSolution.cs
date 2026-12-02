@@ -134,7 +134,7 @@ internal sealed class TestSolution : IDisposable
 	/// <summary>
 	/// Writes the head's client environment as its start does, without building or starting it.
 	/// </summary>
-	public static Task WriteClientEnvironmentAsync(IDistributedApplicationBuilder builder, UnoHeadResource head, ILogger? logger = null) =>
+	public static Task WriteClientEnvironmentAsync(IDistributedApplicationBuilder builder, UnoHeadResource head, ILogger? logger = null, bool relayServices = false) =>
 		ClientEnvironment.WriteAsync(
 			head,
 			head switch
@@ -144,6 +144,7 @@ internal sealed class TestSolution : IDisposable
 				_ => BakedEnvironment.ForWebAssembly,
 			},
 			[],
+			relayServices,
 			builder.ExecutionContext,
 			logger ?? new ListLogger(),
 			CancellationToken.None);

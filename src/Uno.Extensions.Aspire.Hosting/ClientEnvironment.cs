@@ -46,16 +46,18 @@ internal static class ClientEnvironment
 		UnoHeadResource head,
 		Func<BakePlan, BakePlan> forHead,
 		IReadOnlyCollection<KeyValuePair<string, string>> addedVariables,
+		bool relayServices,
 		DistributedApplicationExecutionContext executionContext,
 		ILogger logger,
 		CancellationToken cancellationToken) =>
-		Write(head, await ResolveAsync(head, forHead, addedVariables, executionContext, logger, cancellationToken).ConfigureAwait(false), logger);
+		Write(head, await ResolveAsync(head, forHead, addedVariables, relayServices, executionContext, logger, cancellationToken).ConfigureAwait(false), logger);
 
 	// Throws when a value cannot be written, so the head fails before it waits for the build lock.
-	internal static async Task<(BakePlan Plan, string Values)> ResolveAsync(
+	internal static async Task<(BakePlan Plan, string Values, RelayPlan? Relay)> ResolveAsync(
 		UnoHeadResource head,
 		Func<BakePlan, BakePlan> forHead,
 		IReadOnlyCollection<KeyValuePair<string, string>> addedVariables,
+		bool relayServices,
 		DistributedApplicationExecutionContext executionContext,
 		ILogger logger,
 		CancellationToken cancellationToken)
@@ -76,11 +78,16 @@ internal static class ClientEnvironment
 			var (name, (unprocessed, processed)) = variable;
 			return (Name: name, Unprocessed: (object?)unprocessed, Processed: processed);
 		});
-		var plan = forHead(BakedEnvironment.Plan(environment, head.ClientEnvironmentNames));
-		if (addedVariables.Count > 0)
+		var resolved = BakedEnvironment.Plan(environment, head.ClientEnvironmentNames);
+		var plan = forHead(resolved);
+
+		// Beside the addresses the head reaches by itself: the app uses the placeholders only when it has the relay.
+		var relay = relayServices ? BakedEnvironment.ForTheDevServer(head.Name, resolved) : null;
+		IEnumerable<KeyValuePair<string, string>> added = relay is null ? addedVariables : addedVariables.Concat(relay.Variables);
+		if (added.Any())
 		{
 			var variables = new SortedDictionary<string, string>(plan.Variables.ToDictionary(), StringComparer.Ordinal);
-			foreach (var (name, value) in addedVariables)
+			foreach (var (name, value) in added)
 			{
 				variables[name] = value;
 			}
@@ -88,15 +95,21 @@ internal static class ClientEnvironment
 			plan = plan with { Variables = variables };
 		}
 
-		return (plan, BakedEnvironment.CreateValues(head.Name, plan));
+		return (plan, BakedEnvironment.CreateValues(head.Name, plan), relay);
 	}
 
 	// Called under the app's build lock: two heads of one app with the same target framework share the file.
-	internal static void Write(UnoHeadResource head, (BakePlan Plan, string Values) resolved, ILogger logger)
+	internal static void Write(UnoHeadResource head, (BakePlan Plan, string Values, RelayPlan? Relay) resolved, ILogger logger)
 	{
+		// Before the values: the app that reads them may call a placeholder as soon as it starts.
+		if (resolved.Relay is not null)
+		{
+			ServiceRelay.Write(head, resolved.Relay.Targets);
+		}
+
 		BakedEnvironment.Write(head.Name, BakedEnvironment.ValuesPath(head), resolved.Values);
 		head.WrittenClientEnvironment = resolved.Values;
-		LogPlan(logger, head.Name, resolved.Plan);
+		LogPlan(logger, head.Name, resolved.Plan, resolved.Relay);
 	}
 
 	// Without the client package the app's build never reads the values, and nothing else would say so.
@@ -126,9 +139,18 @@ internal static class ClientEnvironment
 	}
 
 	// Lists are passed as they are: the logger joins them only when the level is enabled.
-	private static void LogPlan(ILogger logger, string headName, BakePlan plan)
+	private static void LogPlan(ILogger logger, string headName, BakePlan plan, RelayPlan? relay)
 	{
 		logger.LogInformation("Written into the app '{Head}': {Names}.", headName, plan.Variables.Keys);
+
+		var isRelayed = relay is { Targets.Count: > 0 };
+		if (isRelayed)
+		{
+			logger.LogInformation(
+				"The app '{Head}' calls these through the dev server when its build has the relay of Uno.Extensions.Aspire: {Placeholders}.",
+				headName,
+				relay!.Targets.Keys);
+		}
 
 		if (plan.LeftOutServices.Count > 0)
 		{
@@ -143,7 +165,14 @@ internal static class ClientEnvironment
 			logger.LogInformation("Not written into the app '{Head}', because it does not trust the development certificate: {Names}.", headName, plan.LeftOutUntrusted);
 		}
 
-		if (plan.UnreachableServices.Count > 0)
+		if (plan.UnreachableServices.Count > 0 && isRelayed)
+		{
+			logger.LogInformation(
+				"Without the dev server the app '{Head}' has no address for {Services}: only https was offered, which it does not trust.",
+				headName,
+				plan.UnreachableServices);
+		}
+		else if (plan.UnreachableServices.Count > 0)
 		{
 			logger.LogWarning(
 				"The app '{Head}' gets no address for {Services}: only https was offered, which it does not trust. Give them an http endpoint.",
