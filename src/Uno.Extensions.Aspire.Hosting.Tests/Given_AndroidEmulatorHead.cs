@@ -36,6 +36,19 @@ public class Given_AndroidEmulatorHead
 	}
 
 	[TestMethod]
+	public async Task When_TheDevServerHasAPort_Then_TheDeployKeepsIt()
+	{
+		var builder = _solution.CreateBuilder();
+		builder.Configuration[UnoDevServer.EnabledSetting] = "true";
+		var android = _solution.AddAndroidEmulator(builder);
+		android.Resource.Project.DevServer!.SetPort(5000);
+
+		var result = await ExecutionConfiguration.ResolveAsync(builder, android.Resource);
+
+		result.Arguments.Select(argument => argument.Value).Should().Contain($"-p:{UnoDevServer.PortProperty}=5000");
+	}
+
+	[TestMethod]
 	public async Task When_ApiIsReferenced_Then_OnlyItsHttpAddressIsBakedForTheEmulator()
 	{
 		var builder = _solution.CreateBuilder();
