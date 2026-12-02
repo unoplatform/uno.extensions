@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using Aspire.Hosting.ApplicationModel;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Aspire.Hosting;
 
@@ -13,6 +14,9 @@ public static class UnoProjectBuilderExtensions
 {
 	// Deploys to the running emulator, not to a connected device.
 	private const string EmulatorTargetArgument = "-p:AdbTarget=-e";
+
+	// The simulator dotnet run deploys to, as its --device option sets it, which older SDKs do not have.
+	private const string DevicePropertyPrefix = "-p:Device=";
 
 	/// <summary>
 	/// Adds the project of an Uno Platform app. It starts nothing until a head is added, for example with <see cref="AddDesktop"/>.
@@ -146,6 +150,63 @@ public static class UnoProjectBuilderExtensions
 	}
 
 	/// <summary>
+	/// Adds the iOS head of the app, run on a simulator. It is started from the dashboard, not with the AppHost.
+	/// </summary>
+	/// <remarks>
+	/// The AppHost has to run on macOS, with Xcode. An iOS app does not inherit the environment of <c>dotnet run</c>, so the
+	/// addresses of referenced services are written into the app when it is built, as for <see cref="AddWebAssembly"/>. The
+	/// simulator shares the host's loopback, so a service address there is kept, but only over <c>http</c>, since the simulator
+	/// does not trust the development certificate. The head runs on the one booted simulator; use <see cref="WithDevice"/> to
+	/// choose another one. Booting it is not part of the head.
+	/// </remarks>
+	/// <param name="builder">The app builder.</param>
+	/// <param name="name">The name of the head, <c>&lt;app&gt;-ios</c> when omitted.</param>
+	/// <returns>A builder for the head.</returns>
+	[Experimental(UnoAppDiagnostics.ExperimentalId)]
+	public static IResourceBuilder<UnoiOSSimulatorResource> AddiOSSimulator(
+		this IResourceBuilder<UnoProjectResource> builder,
+		[ResourceName] string? name = null)
+	{
+		ArgumentNullException.ThrowIfNull(builder);
+
+		var head = new UnoiOSSimulatorResource(name ?? $"{builder.Resource.Name}-ios", builder.Resource);
+
+		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForIOSSimulator, SelectSimulatorAsync)
+			.WithArgs(context =>
+			{
+				AddRunArguments(head, context.Args);
+				// Without it, dotnet run lists every simulator installed and, with no terminal to ask in, stops.
+				if (head.SelectedDevice is { } device)
+				{
+					context.Args.Add($"{DevicePropertyPrefix}{device}");
+				}
+			})
+			// Started by hand: it needs a booted simulator.
+			.WithExplicitStart();
+	}
+
+	/// <summary>
+	/// Runs the head on the simulator with this UDID, as <c>xcrun simctl list devices</c> shows it, instead of the one booted.
+	/// </summary>
+	/// <param name="builder">The head builder.</param>
+	/// <param name="udid">The UDID of the simulator.</param>
+	/// <returns>The same head builder.</returns>
+	/// <exception cref="ArgumentException"><paramref name="udid"/> is not a simulator's UDID.</exception>
+	[Experimental(UnoAppDiagnostics.ExperimentalId)]
+	public static IResourceBuilder<UnoiOSSimulatorResource> WithDevice(this IResourceBuilder<UnoiOSSimulatorResource> builder, string udid)
+	{
+		ArgumentNullException.ThrowIfNull(builder);
+		ArgumentException.ThrowIfNullOrEmpty(udid);
+		if (!Guid.TryParseExact(udid, "D", out _))
+		{
+			throw new ArgumentException($"'{udid}' is not the UDID of a simulator, as xcrun simctl list devices shows it.", nameof(udid));
+		}
+
+		builder.Resource.Device = udid;
+		return builder;
+	}
+
+	/// <summary>
 	/// Writes one more environment variable of the head into the app. Anyone who loads the page can read it.
 	/// </summary>
 	/// <param name="builder">The head builder.</param>
@@ -157,9 +218,8 @@ public static class UnoProjectBuilderExtensions
 		string name)
 	{
 		ArgumentNullException.ThrowIfNull(builder);
-		ArgumentException.ThrowIfNullOrEmpty(name);
 
-		builder.Resource.ClientEnvironmentNames.Add(name);
+		AddClientEnvironmentName(builder.Resource, name);
 		return builder;
 	}
 
@@ -176,9 +236,26 @@ public static class UnoProjectBuilderExtensions
 		string name)
 	{
 		ArgumentNullException.ThrowIfNull(builder);
-		ArgumentException.ThrowIfNullOrEmpty(name);
 
-		builder.Resource.ClientEnvironmentNames.Add(name);
+		AddClientEnvironmentName(builder.Resource, name);
+		return builder;
+	}
+
+	/// <summary>
+	/// Writes one more environment variable of the head into the app. A <c>services__</c> variable is treated as a service address.
+	/// Anyone who unpacks the app can read it.
+	/// </summary>
+	/// <param name="builder">The head builder.</param>
+	/// <param name="name">The name of a variable set on the head, for example with <c>WithEnvironment</c>.</param>
+	/// <returns>The same head builder.</returns>
+	[Experimental(UnoAppDiagnostics.ExperimentalId)]
+	public static IResourceBuilder<UnoiOSSimulatorResource> WithClientEnvironment(
+		this IResourceBuilder<UnoiOSSimulatorResource> builder,
+		string name)
+	{
+		ArgumentNullException.ThrowIfNull(builder);
+
+		AddClientEnvironmentName(builder.Resource, name);
 		return builder;
 	}
 
@@ -223,7 +300,12 @@ public static class UnoProjectBuilderExtensions
 	/// <param name="clientEnvironment">
 	/// For a head without a process environment, what of its environment is written into the app before it is built.
 	/// </param>
-	private static IResourceBuilder<T> AddHead<T>(this IDistributedApplicationBuilder builder, T head, Func<BakePlan, BakePlan>? clientEnvironment = null)
+	/// <param name="prepare">What the head does first when it starts, before its run arguments are read.</param>
+	private static IResourceBuilder<T> AddHead<T>(
+		this IDistributedApplicationBuilder builder,
+		T head,
+		Func<BakePlan, BakePlan>? clientEnvironment = null,
+		Func<T, ILogger, CancellationToken, Task>? prepare = null)
 		where T : UnoHeadResource
 	{
 		var resource = builder.AddResource(head)
@@ -269,6 +351,11 @@ public static class UnoProjectBuilderExtensions
 			var logger = @event.Services.GetRequiredService<ResourceLoggerService>().GetLogger(head);
 			var executionContext = @event.Services.GetRequiredService<DistributedApplicationExecutionContext>();
 			var notifications = @event.Services.GetRequiredService<ResourceNotificationService>();
+			if (prepare is not null)
+			{
+				await prepare(head, logger, cancellationToken).ConfigureAwait(false);
+			}
+
 			if (telemetryProbe is not null)
 			{
 				await TelemetryRelay.WriteAsync(head, telemetryProbe, executionContext, logger, cancellationToken).ConfigureAwait(false);
@@ -294,6 +381,25 @@ public static class UnoProjectBuilderExtensions
 		});
 
 		return resource;
+	}
+
+	private static async Task SelectSimulatorAsync(UnoiOSSimulatorResource head, ILogger logger, CancellationToken cancellationToken)
+	{
+		IOSSimulators.EnsureHost(head.Name, OperatingSystem.IsMacOS());
+		head.SelectedDevice = head.Device ?? await IOSSimulators.FindBootedAsync(head.Name, cancellationToken).ConfigureAwait(false);
+		logger.LogInformation("Running on the iOS simulator {Udid}.", head.SelectedDevice);
+	}
+
+	private static void AddClientEnvironmentName(UnoHeadResource head, string name)
+	{
+		ArgumentException.ThrowIfNullOrEmpty(name);
+		// Security: the dashboard's key. The dev server sends the app's telemetry with it, so the app never holds it.
+		if (BakedEnvironment.IsOtlpHeaders(name))
+		{
+			throw new ArgumentException($"'{name}' holds the key of the Aspire dashboard, which must not be written into the app.", nameof(name));
+		}
+
+		head.ClientEnvironmentNames.Add(name);
 	}
 
 	private static void AddRunArguments(UnoHeadResource head, IList<object> args)

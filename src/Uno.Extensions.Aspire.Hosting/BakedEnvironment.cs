@@ -29,6 +29,8 @@ internal static partial class BakedEnvironment
 	internal const string EmulatorHostAddress = "10.0.2.2";
 
 	private const string ServicePrefix = "services__";
+	private const string OtlpExporterPrefix = "OTEL_EXPORTER_OTLP_";
+	private const string HeadersSuffix = "HEADERS";
 	private const string ValuesTarget = "GetEnvironment";
 	private const string TemporarySuffix = ".tmp";
 
@@ -88,7 +90,36 @@ internal static partial class BakedEnvironment
 	/// <remarks>
 	/// Every <c>services__</c> variable is treated as a service address, whether it passed the allow-list or was opted in.
 	/// </remarks>
-	internal static BakePlan ForAndroidEmulator(BakePlan plan)
+	internal static BakePlan ForAndroidEmulator(BakePlan plan) =>
+		WithoutUntrustedLoopback(plan, ToEmulatorHost, static name => name.ToUpperInvariant(), "Android");
+
+	/// <summary>
+	/// What an iOS simulator can use. It shares the host's loopback, so a service address there stays as it is, but is left
+	/// out over <c>https</c>, whose development certificate the simulator does not trust.
+	/// </summary>
+	/// <remarks>
+	/// The bundler writes a value into C source without escaping its backslashes, so a value with one cannot be written.
+	/// </remarks>
+	internal static BakePlan ForIOSSimulator(BakePlan plan)
+	{
+		foreach (var (name, value) in plan.Variables)
+		{
+			if (value.Contains('\\'))
+			{
+				throw new DistributedApplicationException($"The environment variable '{name}' cannot be written into the iOS app: its value has a backslash.");
+			}
+		}
+
+		return WithoutUntrustedLoopback(plan, static (_, value) => value, static name => name, "iOS");
+	}
+
+	/// <summary>
+	/// Whether the variable holds headers of the OpenTelemetry exporter, which carry the dashboard's key.
+	/// </summary>
+	internal static bool IsOtlpHeaders(string name) =>
+		name.StartsWith(OtlpExporterPrefix, StringComparison.OrdinalIgnoreCase) && name.EndsWith(HeadersSuffix, StringComparison.OrdinalIgnoreCase);
+
+	private static BakePlan WithoutUntrustedLoopback(BakePlan plan, Func<Uri, string, string> toHost, Func<string, string> toName, string platform)
 	{
 		var variables = new SortedDictionary<string, string>(StringComparer.Ordinal);
 		var leftOutUntrusted = new List<string>();
@@ -105,12 +136,12 @@ internal static partial class BakedEnvironment
 					continue;
 				}
 
-				baked = ToEmulatorHost(uri, value);
+				baked = toHost(uri, value);
 			}
 
-			if (!variables.TryAdd(name.ToUpperInvariant(), baked))
+			if (!variables.TryAdd(toName(name), baked))
 			{
-				throw new DistributedApplicationException($"The environment variable '{name}' cannot be written into the Android app: another one differs from it only by case.");
+				throw new DistributedApplicationException($"The environment variable '{name}' cannot be written into the {platform} app: another one differs from it only by case.");
 			}
 		}
 
@@ -238,8 +269,8 @@ internal static partial class BakedEnvironment
 			.Distinct()
 			.Where(service =>
 			{
-				var prefix = $"{ServicePrefix}{service}__".ToUpperInvariant();
-				return !bakedNames.Any(baked => baked.StartsWith(prefix, StringComparison.Ordinal));
+				var prefix = $"{ServicePrefix}{service}__";
+				return !bakedNames.Any(baked => baked.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
 			})
 			.ToList();
 
