@@ -168,7 +168,7 @@ A browser has no process environment, so the address of the API is written into 
 
 What to know:
 
-* Only the addresses of referenced services reach the app. Any other variable set on the head is left out, and the head's log names it. To pass one, add `.WithClientEnvironment("Name")`. Anyone who opens the page can read a value passed this way, so never pass a secret.
+* Only the addresses of referenced services reach the app. Any other variable set on the head is left out, and the head's log names it. To pass one, add `.WithClientEnvironment("Name")`. Anyone who opens the page can read a value passed this way, so never pass a secret. A value with a quote (`"`) or a backslash (`\`) cannot be passed.
 * If the API exposes `https`, the app uses it, and the browser has to trust the API's development certificate.
 * Telemetry is not exported from the browser.
 * The address is in every Debug build of the WebAssembly target made while the AppHost runs, including the ones your IDE makes. Release builds and publishes never carry it.
@@ -179,7 +179,7 @@ What to know:
 * **CORS error in the browser console:** the API does not allow the head's origin. Check that the AppHost passes `Cors__Origin` and that the API reads it.
 * **Certificate error:** the browser does not trust the API's development certificate. Run `dotnet dev-certs https --trust`.
 * **The app calls `api` by name, or calls nothing:** the address is not in the app. Read the head's log: a warning says when the app does not reference `Uno.Extensions.Aspire`, or names a service address that was left out.
-* **Build warning `UNOASPIRE103`, saying the file was removed:** an AppHost that was killed instead of stopped, as an IDE's stop does, left its addresses in `obj/uno-aspire`. A running AppHost renews them every minute; once they are five minutes old, the next build removes them and the app gets no address from Aspire. Start the head from a running AppHost again.
+* **Build warning `UNOASPIRE103`, saying the file was removed:** an AppHost that was killed instead of stopped, as an IDE's stop does, left its addresses in `obj/uno-aspire`. A running AppHost renews them every minute; once they are five minutes old, the next build removes them and the app gets no address from Aspire. Start the head from a running AppHost again. If the AppHost was only paused in a debugger, or the machine slept, it writes them again within a minute, for the next build.
 * **Build warning `UNOASPIRE101`:** the AppHost wrote the values in a format this version of `Uno.Extensions.Aspire` does not read. Update both packages to the same version.
 * **Publishing:** do not publish with `--no-build` after a build started by the AppHost. That copies the development address into the output.
 
