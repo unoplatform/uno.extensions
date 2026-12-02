@@ -69,7 +69,8 @@ public class Given_AppBuildLogic
 	[TestMethod]
 	public async Task When_AppIsBuiltWhileTheHeadRuns_Then_TheBuildCarriesTheValues()
 	{
-		const string value = "a;b$(c)%d'e&<\">@f*?\\g";
+		// A quote and a backslash are rejected on WebAssembly, see Given_WebAssemblyHead.
+		const string value = "a;b$(c)%d'e&<>@f*?g";
 		var builder = _solution.CreateBuilder();
 		var api = TestSolution.AddApi(builder);
 		var wasm = _solution.AddWebAssembly(builder)

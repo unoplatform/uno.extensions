@@ -36,7 +36,7 @@
 
 		<Warning Condition="'$(_UnoAspireEnvironmentIsStale)' == 'true'"
 				 Code="UNOASPIRE103"
-				 Text="Uno.Extensions.Aspire: removed $(_UnoAspireEnvironmentFile), which its Aspire AppHost had not renewed for over $(_UnoAspireEnvironmentLeaseMinutes) minutes, so it appears to have stopped. The app gets no service address from Aspire; start the head from the AppHost again." />
+				 Text="Uno.Extensions.Aspire: removed $(_UnoAspireEnvironmentFile), which its Aspire AppHost had not renewed for over $(_UnoAspireEnvironmentLeaseMinutes) minutes, so it appears to have stopped. A running AppHost writes it again within a minute, for the next build; otherwise start the head from the AppHost again." />
 
 		<MSBuild Condition="'$(_UnoAspireEnvironmentIsCurrent)' == 'true'" Projects="$(_UnoAspireEnvironmentFile)" Targets="GetEnvironment">
 			<Output TaskParameter="TargetOutputs" ItemName="_UnoAspireEnvironment" />
