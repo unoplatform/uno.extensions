@@ -43,8 +43,9 @@ replacement instead.
   `CheckLoadedAsync` in flight waits with its token, so overlapping navigations give up together.
 - `RehookCurrentViewAfterHotReload` swaps in a fresh source and cancels the old one. It does so
   last, after the replacement has been named and re-parented, so a wait that gives up finds the
-  replacement ready. The cancel is queued on the dispatcher, like the view-model refresh, so the
-  navigation it resumes does not run inside the hot-reload element-update walk.
+  replacement ready. The cancel is queued on the dispatcher, so the navigation it resumes does
+  not run inside the hot-reload element-update walk. If the dispatcher refuses the work, the
+  cancel runs inline.
 - `CheckLoadedAsync` loops: when a wait ends and `_content` is no longer the instance it waited
   on, it waits again on the current one, and logs both page types at Debug. A wait given up with
   the content unchanged (the host unloaded) is logged at Debug too.
@@ -67,9 +68,10 @@ The visibility region is not changed: once the child navigation returns, the exi
 
 ## Not covered
 
-- A later `Frame.Navigate` on the same frame, or a swap to content that is not a
-  `FrameworkElement`, changes `_content` without cancelling. An earlier wait on a page that
-  never loads then still lasts until the host unloads, as before this change.
+- A later `Frame.Navigate` on the same frame changes `_content` without cancelling, and a swap
+  to content that is not a `FrameworkElement` leaves `_content` on the old instance and does
+  not cancel. An earlier wait on a page that never loads then still lasts until the host
+  unloads, as before this change.
 - A hot-reload cycle that arrives with an empty type list is skipped by
   `NavigationFrameContentUpdateHandler` before any re-hook, so it does not reach this fix.
 - `ContentControlNavigator` has the same wait on a captured `_content`, and no hot-reload
@@ -82,7 +84,7 @@ The visibility region is not changed: once the child navigation returns, the exi
 `Given_TabContentSwappedBeforeLoad` (`Uno.Extensions.Navigation.UI.Tests`):
 
 - `When_DefaultTabPageIsSwappedBeforeItLoads_Then_TabIsRevealed` — replaces the default tab's
-  page before it loads and while the initial navigation is still in flight (both asserted), the
+  page before it loads and while the initial navigation is still in flight (both asserted, with the re-hook call), the
   way the frame element update does, then re-hooks. Without the fix
   the tab's `FrameView` stays at `Opacity = 0`, `Visibility = Visible`, loaded and laid out.
 - `When_DefaultTabPageIsNotSwapped_Then_TabIsRevealed` — the same shell with no swap, as the

@@ -740,8 +740,8 @@ public class FrameNavigator : ControlNavigator<Frame>, IStackNavigator
 			_ = RefreshViewModelAfterHotReloadAsync(current, route, mapping, ViewModelUpdatedBy(updatedTypes, mapping), token);
 		}
 
-		// Last: a wait that gives up must find the replacement re-hooked. Queued, like the view-model
-		// refresh, so the navigation it resumes does not run inside the hot-reload element-update walk.
+		// Last: a wait that gives up must find the replacement re-hooked. Queued, so the navigation
+		// it resumes does not run inside the hot-reload element-update walk.
 		var replaced = _contentReplaced;
 		_contentReplaced = new();
 		if (!Dispatcher.TryEnqueue(replaced.Cancel))
