@@ -267,6 +267,19 @@ Each child `Region.Name` is a selectable target. See docs:
   HR delta is applied. The refresh itself is deferred onto the dispatcher and guarded by
   a token + content-identity check so a navigation that lands first wins.
 
+- **ID**: `Given_TabContentSwappedBeforeLoad` (2 tests)
+- **Goal**: Regression guard for uno.extensions#3332 — a tab's page replaced by hot reload
+  while the navigation that showed it is still waiting for it to load must not leave the
+  tab's `FrameView` at `Opacity = 0`. The swap is simulated as in `Given_FrameContentRehook`:
+  `Frame.Content` is assigned and the re-hook is called directly.
+- **Assertions**: the tab host ends at `Opacity = 1`, `Visibility = Visible` with the
+  replacement page in its frame, and the initial navigation task completes. A second test
+  runs the same shell with no swap as the control case.
+- **Notes**: runs in the primary test app. Preconditions assert the page was not loaded,
+  the navigation was still in flight and the re-hook ran, so a head that loads the page
+  before the swap fails instead of passing for the wrong reason. Design notes:
+  `specs/029-frame-load-wait-content-swap/spec.md`.
+
 - **ID**: `When_ActiveRouteViewModelUpdated_Then_ActiveRegionVmReinstantiated`
 - **Goal**: Regression guard for uno.extensions#3142 — a C# delta that updates the view model of
   a region's **active** route must re-instantiate that view model in place. Constructor /

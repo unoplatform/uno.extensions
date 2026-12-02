@@ -654,25 +654,31 @@ public class FrameNavigator : ControlNavigator<Frame>, IStackNavigator
 		Route = lastRoute;
 	}
 
-	// Cancelled, then replaced, when the frame content is swapped outside navigation (hot reload):
-	// the swapped-out instance never loads and the frame hosting it never unloads. One source is
-	// shared by every load wait on the current content, so all of them give up together.
+	// Replaced by a fresh source, then cancelled, when the frame content is swapped outside navigation
+	// (hot reload): the swapped-out instance never loads and the frame hosting it never unloads. One
+	// source is shared by every load wait on the current content, so all of them give up together.
+	// A replaced source is not disposed: it holds no timer or wait handle, and waits may still be unwinding.
 	private CancellationTokenSource _contentReplaced = new();
 
 	protected override async Task CheckLoadedAsync()
 	{
 		while (_content is { } awaited)
 		{
-			await awaited.EnsureLoadedWhileHostAttached(Region.View, _contentReplaced.Token);
+			var loaded = await awaited.EnsureLoadedWhileHostAttached(Region.View, _contentReplaced.Token);
 
 			if (ReferenceEquals(awaited, _content))
 			{
+				if (!loaded && Logger.IsEnabled(LogLevel.Debug))
+				{
+					Logger.LogDebugMessage($"Stopped waiting for '{awaited.GetType().Name}' to load for route '{Route?.Base}'");
+				}
+
 				return;
 			}
 
 			if (Logger.IsEnabled(LogLevel.Debug))
 			{
-				Logger.LogDebugMessage($"Frame content for route '{Route?.Base}' changed while waiting for it to load; waiting for the current content");
+				Logger.LogDebugMessage($"Frame content for route '{Route?.Base}' changed from '{awaited.GetType().Name}' to '{_content?.GetType().Name}' while waiting for it to load; waiting for the current content");
 			}
 		}
 	}
@@ -734,10 +740,14 @@ public class FrameNavigator : ControlNavigator<Frame>, IStackNavigator
 			_ = RefreshViewModelAfterHotReloadAsync(current, route, mapping, ViewModelUpdatedBy(updatedTypes, mapping), token);
 		}
 
-		// Last: a wait that gives up may resume its navigation inline, and must find the replacement re-hooked.
+		// Last: a wait that gives up must find the replacement re-hooked. Queued, like the view-model
+		// refresh, so the navigation it resumes does not run inside the hot-reload element-update walk.
 		var replaced = _contentReplaced;
 		_contentReplaced = new();
-		replaced.Cancel();
+		if (!Dispatcher.TryEnqueue(replaced.Cancel))
+		{
+			replaced.Cancel();
+		}
 	}
 
 	/// <summary>

@@ -42,10 +42,12 @@ replacement instead.
 - The navigator holds one cancellation source for "the current content was replaced". Every
   `CheckLoadedAsync` in flight waits with its token, so overlapping navigations give up together.
 - `RehookCurrentViewAfterHotReload` swaps in a fresh source and cancels the old one. It does so
-  last, after the replacement has been named and re-parented: a wait that gives up can resume
-  its navigation inline, and must find the replacement ready.
+  last, after the replacement has been named and re-parented, so a wait that gives up finds the
+  replacement ready. The cancel is queued on the dispatcher, like the view-model refresh, so the
+  navigation it resumes does not run inside the hot-reload element-update walk.
 - `CheckLoadedAsync` loops: when a wait ends and `_content` is no longer the instance it waited
-  on, it waits again on the current one, and logs that at Debug.
+  on, it waits again on the current one, and logs both page types at Debug. A wait given up with
+  the content unchanged (the host unloaded) is logged at Debug too.
 - `EnsureLoadedWhileHostAttached` takes an optional token for this, linked with its own
   host-unloaded token.
 
@@ -56,13 +58,20 @@ The visibility region is not changed: once the child navigation returns, the exi
 
 - The source is cancelled only by the re-hook, which runs only when `Frame.Content` is a
   different instance from `_content`. A normal navigation never cancels a wait.
-- A wait that ends while `_content` has changed — by the re-hook, or by a later navigation on the
-  same frame — is followed by a wait on the current content, so child regions are attached to
-  the page that is actually in the frame before the request is forwarded.
+- A wait that ends while `_content` has changed is followed by a wait on the current content, so
+  child regions are attached to the page that is actually in the frame before the request is
+  forwarded.
+- `CheckLoadedAsync` and the re-hook both run on the UI thread; `_content` and the source are
+  not synchronised.
 - A host that unloads still ends the wait without a retry (spec 006 behaviour is unchanged).
 
 ## Not covered
 
+- A later `Frame.Navigate` on the same frame, or a swap to content that is not a
+  `FrameworkElement`, changes `_content` without cancelling. An earlier wait on a page that
+  never loads then still lasts until the host unloads, as before this change.
+- A hot-reload cycle that arrives with an empty type list is skipped by
+  `NavigationFrameContentUpdateHandler` before any re-hook, so it does not reach this fix.
 - `ContentControlNavigator` has the same wait on a captured `_content`, and no hot-reload
   re-hook. It is not changed here: no failure has been observed on it.
 - `PanelVisiblityNavigator.CheckLoadedAsync` still waits on its `FrameView` with no timeout
@@ -78,3 +87,14 @@ The visibility region is not changed: once the child navigation returns, the exi
   the tab's `FrameView` stays at `Opacity = 0`, `Visibility = Visible`, loaded and laid out.
 - `When_DefaultTabPageIsNotSwapped_Then_TabIsRevealed` — the same shell with no swap, as the
   control case.
+
+Not tested: two overlapping waits on the same content, a host that unloads during a wait that
+carries the new token, and the real hot-reload walk reaching the navigator mid-navigation (the
+test calls the re-hook directly).
+
+## Verification
+
+Skia desktop runtime tests head, Debug: the swap test is red with the two source files from
+`main` and green with the fix. The neighbouring navigation classes (`Given_FrameContentRehook`,
+`Given_TabNavigation`, `Given_NestedNavReloadRecovery`, `Given_UnmaterializedFrameContent`) pass.
+Red without the fix was checked on that head only.

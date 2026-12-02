@@ -47,6 +47,7 @@ public class Given_TabContentSwappedBeforeLoad
 			await WaitUntilAsync(() => swap.Replacement is not null, "the default tab's page was never navigated to");
 			swap.OriginalWasLoaded.Should().BeFalse("the scenario needs the page replaced before it loads");
 			swap.NavigationWasInFlight.Should().BeTrue("the scenario needs the page replaced while its navigation is still waiting");
+			swap.NavigatorWasRehooked.Should().BeTrue("the swapped frame must be driven by a FrameNavigator for the re-hook to run");
 
 			await WaitUntilAsync(
 				() => FindDefaultTabHost(navigationRoot) is { Opacity: 1, Visibility: Visibility.Visible },
@@ -144,7 +145,11 @@ public class Given_TabContentSwappedBeforeLoad
 		frame.Content = replacement;
 		swap.Replacement = replacement;
 
-		(frame.Navigator() as FrameNavigator)?.RehookCurrentViewAfterHotReload(new[] { typeof(SwapBeforeLoadTabPage) });
+		if (frame.Navigator() is FrameNavigator navigator)
+		{
+			navigator.RehookCurrentViewAfterHotReload(new[] { typeof(SwapBeforeLoadTabPage) });
+			swap.NavigatorWasRehooked = true;
+		}
 	}
 
 	private static FrameView? FindDefaultTabHost(ContentControl navigationRoot)
@@ -194,6 +199,8 @@ public class Given_TabContentSwappedBeforeLoad
 		public bool OriginalWasLoaded { get; set; }
 
 		public bool NavigationWasInFlight { get; set; }
+
+		public bool NavigatorWasRehooked { get; set; }
 
 		public SwapBeforeLoadTabPage? Replacement { get; set; }
 	}
