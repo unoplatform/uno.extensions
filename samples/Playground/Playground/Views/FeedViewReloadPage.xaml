@@ -1,0 +1,83 @@
+<Page x:Class="Playground.Views.FeedViewReloadPage"
+	  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+	  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+	  xmlns:mvux="using:Uno.Extensions.Reactive.UI"
+	  xmlns:uen="using:Uno.Extensions.Navigation.UI"
+	  xmlns:utu="using:Uno.Toolkit.UI"
+	  NavigationCacheMode="Required"
+	  Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+
+	<Page.Resources>
+		<ResourceDictionary>
+			<!-- Keyed FeedView styles live in Generic.xaml, which only supplies default styles; merge them to reference by key -->
+			<ResourceDictionary.MergedDictionaries>
+				<ResourceDictionary Source="ms-appx:///Uno.Extensions.Reactive.UI/View/FeedView.xaml" />
+			</ResourceDictionary.MergedDictionaries>
+		</ResourceDictionary>
+	</Page.Resources>
+
+	<Grid>
+		<Grid.RowDefinitions>
+			<RowDefinition Height="Auto" />
+			<RowDefinition />
+		</Grid.RowDefinitions>
+
+		<utu:NavigationBar Content="FeedView reload"
+						   Style="{StaticResource MaterialNavigationBarStyle}" />
+
+		<ScrollViewer Grid.Row="1">
+			<StackPanel Padding="16"
+						MaxWidth="800"
+						Spacing="12">
+				<TextBlock TextWrapping="Wrap"
+						   Text="This page is cached: going to the Third page unloads its FeedViews, and Back loads the same instances again. Coming back must show the latest values without flashing a loading state or a skeleton, and the FeedViews must keep updating afterwards." />
+
+				<TextBlock x:Name="PageLoads" />
+
+				<StackPanel Orientation="Horizontal"
+							Spacing="8">
+					<Button Command="{Binding Increment}"
+							Content="Increment" />
+					<Button Command="{Binding IncrementLater}"
+							Content="Increment in 3 s" />
+					<Button uen:Navigation.Request="Third"
+							Content="Go to Third page" />
+				</StackPanel>
+
+				<TextBlock Style="{StaticResource TitleMedium}"
+						   Text="State, default style" />
+				<mvux:FeedView Source="{Binding Counter}">
+					<DataTemplate>
+						<TextBlock Text="{Binding Data.Count}" />
+					</DataTemplate>
+				</mvux:FeedView>
+
+				<TextBlock Style="{StaticResource TitleMedium}"
+						   Text="State, SkeletonFeedViewStyle" />
+				<mvux:FeedView Source="{Binding Counter}"
+							   Style="{StaticResource SkeletonFeedViewStyle}">
+					<DataTemplate>
+						<TextBlock Text="{Binding Data.Count}" />
+					</DataTemplate>
+				</mvux:FeedView>
+
+				<TextBlock Style="{StaticResource TitleMedium}"
+						   Text="Feed exposed by the view model (wrapped in a state), SkeletonFeedViewStyle: the load number should not change when coming back" />
+				<mvux:FeedView Source="{Binding Loaded}"
+							   Style="{StaticResource SkeletonFeedViewStyle}">
+					<DataTemplate>
+						<TextBlock Text="{Binding Data.Description}" />
+					</DataTemplate>
+				</mvux:FeedView>
+
+				<TextBlock Style="{StaticResource TitleMedium}"
+						   Text="Raw Feed.Async set from code-behind (no view model), default style: nothing holds its value, so it loads again when coming back" />
+				<mvux:FeedView x:Name="RawFeed">
+					<DataTemplate>
+						<TextBlock Text="{Binding Data}" />
+					</DataTemplate>
+				</mvux:FeedView>
+			</StackPanel>
+		</ScrollViewer>
+	</Grid>
+</Page>
