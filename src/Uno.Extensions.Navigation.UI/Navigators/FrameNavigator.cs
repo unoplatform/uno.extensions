@@ -654,7 +654,34 @@ public class FrameNavigator : ControlNavigator<Frame>, IStackNavigator
 		Route = lastRoute;
 	}
 
-	protected override Task CheckLoadedAsync() => _content is not null ? _content.EnsureLoadedWhileHostAttached(Region.View) : Task.CompletedTask;
+	// Cancelled when the content being waited on is replaced outside navigation (hot reload):
+	// the replaced instance never loads, and the frame hosting it never unloads.
+	private CancellationTokenSource? _contentLoadWait;
+
+	protected override async Task CheckLoadedAsync()
+	{
+		while (_content is { } awaited)
+		{
+			using var wait = new CancellationTokenSource();
+			_contentLoadWait = wait;
+			try
+			{
+				await awaited.EnsureLoadedWhileHostAttached(Region.View, wait.Token);
+			}
+			finally
+			{
+				if (ReferenceEquals(_contentLoadWait, wait))
+				{
+					_contentLoadWait = null;
+				}
+			}
+
+			if (ReferenceEquals(awaited, _content))
+			{
+				return;
+			}
+		}
+	}
 
 	// Monotonic token identifying the most recent hot-reload re-hook or navigation
 	// request. A queued view-model refresh only applies its result while its token is
@@ -698,6 +725,7 @@ public class FrameNavigator : ControlNavigator<Frame>, IStackNavigator
 		}
 
 		_content = current;
+		_contentLoadWait?.Cancel();
 
 		if (current is Page page)
 		{
