@@ -24,4 +24,9 @@ internal sealed record BakePlan(
 	/// Services the head gets no address for, because every address was left out as untrusted.
 	/// </summary>
 	public IReadOnlyList<string> UnreachableServices { get; init; } = [];
+
+	/// <summary>
+	/// Characters a value cannot have, because the head cannot carry them.
+	/// </summary>
+	public string UnwritableValueCharacters { get; init; } = string.Empty;
 }

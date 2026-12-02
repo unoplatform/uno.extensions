@@ -47,4 +47,9 @@ public abstract class UnoHeadResource : ExecutableResource
 	/// Names of variables written into the app whatever their value, for a head whose environment is written into the app.
 	/// </summary>
 	internal HashSet<string> ClientEnvironmentNames { get; } = new(StringComparer.Ordinal);
+
+	/// <summary>
+	/// What this run last wrote into the app, which the lease renewal writes again if a build removed it.
+	/// </summary>
+	internal string? WrittenClientEnvironment { get; set; }
 }

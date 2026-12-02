@@ -27,13 +27,31 @@ internal static class ClientEnvironment
 			var lease = new Timer(_ => BakedEnvironment.RenewLease(head, logger), null, BakedEnvironment.LeaseRenewal, BakedEnvironment.LeaseRenewal);
 			@event.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.Register(() =>
 			{
-				lease.Dispose();
+				head.WrittenClientEnvironment = null;
+				// A renewal still running could write the file again after it is removed.
+				using (var renewalsDone = new ManualResetEvent(false))
+				{
+					if (lease.Dispose(renewalsDone))
+					{
+						renewalsDone.WaitOne(TimeSpan.FromSeconds(5));
+					}
+				}
+
 				BakedEnvironment.Delete(head, logger);
 			});
 			return Task.CompletedTask;
 		});
 
 	internal static async Task WriteAsync(
+		UnoHeadResource head,
+		Func<BakePlan, BakePlan> forHead,
+		DistributedApplicationExecutionContext executionContext,
+		ILogger logger,
+		CancellationToken cancellationToken) =>
+		Write(head, await ResolveAsync(head, forHead, executionContext, logger, cancellationToken).ConfigureAwait(false), logger);
+
+	// Throws when a value cannot be written, so the head fails before it waits for the build lock.
+	internal static async Task<(BakePlan Plan, string Values)> ResolveAsync(
 		UnoHeadResource head,
 		Func<BakePlan, BakePlan> forHead,
 		DistributedApplicationExecutionContext executionContext,
@@ -57,8 +75,15 @@ internal static class ClientEnvironment
 			return (Name: name, Unprocessed: (object?)unprocessed, Processed: processed);
 		});
 		var plan = forHead(BakedEnvironment.Plan(environment, head.ClientEnvironmentNames));
-		BakedEnvironment.Write(head.Name, BakedEnvironment.ValuesPath(head), BakedEnvironment.CreateValues(head.Name, plan.Variables));
-		LogPlan(logger, head.Name, plan);
+		return (plan, BakedEnvironment.CreateValues(head.Name, plan));
+	}
+
+	// Called under the app's build lock: two heads of one app with the same target framework share the file.
+	internal static void Write(UnoHeadResource head, (BakePlan Plan, string Values) resolved, ILogger logger)
+	{
+		BakedEnvironment.Write(head.Name, BakedEnvironment.ValuesPath(head), resolved.Values);
+		head.WrittenClientEnvironment = resolved.Values;
+		LogPlan(logger, head.Name, resolved.Plan);
 	}
 
 	// Without the client package the app's build never reads the values, and nothing else would say so.

@@ -75,9 +75,10 @@ internal static partial class BakedEnvironment
 	}
 
 	/// <summary>
-	/// The browser takes the values as they are.
+	/// The browser takes the values as they are, except a quote or a backslash: Uno.Wasm.Bootstrap before 10.0.98 writes
+	/// them into a JavaScript string without escaping them.
 	/// </summary>
-	internal static BakePlan ForWebAssembly(BakePlan plan) => plan;
+	internal static BakePlan ForWebAssembly(BakePlan plan) => plan with { UnwritableValueCharacters = "\"\\" };
 
 	/// <summary>
 	/// What an Android emulator can use. A service address on the host's loopback gets the emulator's address for the host instead,
@@ -131,12 +132,12 @@ internal static partial class BakedEnvironment
 	/// <summary>
 	/// The project that returns the values, called by the app's build.
 	/// </summary>
-	internal static string CreateValues(string headName, IReadOnlyDictionary<string, string> variables)
+	internal static string CreateValues(string headName, BakePlan plan)
 	{
 		var items = new XElement("ItemGroup");
-		foreach (var (name, value) in variables)
+		foreach (var (name, value) in plan.Variables)
 		{
-			Validate(headName, name, value);
+			Validate(headName, name, value, plan.UnwritableValueCharacters);
 			items.Add(new XElement("_UnoAspireEnvironment", new XAttribute("Include", name), new XAttribute("Value", EscapeForMSBuild(value))));
 		}
 
@@ -176,6 +177,8 @@ internal static partial class BakedEnvironment
 	// _UnoAspireEnvironmentLeaseMinutes in Uno.Extensions.Aspire.targets, so one left by a killed AppHost stops counting.
 	internal static readonly TimeSpan LeaseRenewal = TimeSpan.FromMinutes(1);
 
+	// A build removes a file whose lease expired while this AppHost still ran, paused in a debugger or asleep:
+	// the renewal writes it again, so the next build has the values.
 	internal static void RenewLease(UnoHeadResource head, ILogger logger)
 	{
 		var path = ValuesPath(head);
@@ -185,8 +188,13 @@ internal static partial class BakedEnvironment
 			{
 				File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
 			}
+			else if (head.WrittenClientEnvironment is { } values)
+			{
+				Write(head.Name, path, values);
+				logger.LogInformation("The environment of '{Head}' was written again to '{Path}', which a build had removed as expired.", head.Name, path);
+			}
 		}
-		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or DistributedApplicationException)
 		{
 			// The next renewal tries again. Five failures in a row and the app's build ignores the file.
 			logger.LogWarning(exception, "The environment of '{Head}' in '{Path}' could not be renewed. A build ignores it once it is not renewed for a few minutes.", head.Name, path);
@@ -251,16 +259,21 @@ internal static partial class BakedEnvironment
 		_ => false,
 	};
 
-	private static void Validate(string headName, string name, string value)
+	private static void Validate(string headName, string name, string value, string unwritableValueCharacters)
 	{
 		if (!VariableName().IsMatch(name))
 		{
-			throw new DistributedApplicationException($"The environment variable '{name}' of '{headName}' cannot be written into the app: its name is not an identifier.");
+			throw new DistributedApplicationException($"The environment variable '{name}' of '{headName}' cannot be written into the app: its name has a character other than a letter, a digit, '_' or '-'.");
 		}
 
 		if (value.AsSpan().IndexOfAny('\r', '\n') >= 0)
 		{
 			throw new DistributedApplicationException($"The environment variable '{name}' of '{headName}' cannot be written into the app: its value has a line break.");
+		}
+
+		if (value.AsSpan().IndexOfAny(unwritableValueCharacters) >= 0)
+		{
+			throw new DistributedApplicationException($"The environment variable '{name}' of '{headName}' cannot be written into the app: its value has {string.Join(" or ", unwritableValueCharacters.Select(character => $"'{character}'"))}, which this head cannot carry.");
 		}
 	}
 
@@ -282,6 +295,7 @@ internal static partial class BakedEnvironment
 		return escaped.ToString();
 	}
 
-	[GeneratedRegex("^[A-Za-z_][A-Za-z0-9_]*$")]
+	// Aspire resource and endpoint names, part of services__<resource>__<endpoint>__0, often have hyphens.
+	[GeneratedRegex("^[A-Za-z_][A-Za-z0-9_-]*$")]
 	private static partial Regex VariableName();
 }

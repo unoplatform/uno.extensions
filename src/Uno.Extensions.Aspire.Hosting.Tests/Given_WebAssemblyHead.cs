@@ -69,6 +69,20 @@ public class Given_WebAssemblyHead
 	}
 
 	[TestMethod]
+	public async Task When_ServiceNameHasAHyphen_Then_ItsAddressIsBaked()
+	{
+		var builder = _solution.CreateBuilder();
+		var api = builder.AddExecutable("todo-api", "api", ".")
+			.WithHttpEndpoint(name: "http")
+			.WithEndpoint("http", endpoint => endpoint.AllocatedEndpoint = new AllocatedEndpoint(endpoint, "localhost", 5171));
+
+		var wasm = _solution.AddWebAssembly(builder).WithReference(api.GetEndpoint("http"));
+		await TestSolution.WriteClientEnvironmentAsync(builder, wasm.Resource);
+
+		_solution.BakedVariables().Should().Equal(new Dictionary<string, string> { ["services__todo-api__http__0"] = "http://localhost:5171" });
+	}
+
+	[TestMethod]
 	public async Task When_ProjectReferenced_Then_ItsAddressIsBakedWithoutWarning()
 	{
 		var builder = _solution.CreateBuilder();
@@ -126,8 +140,10 @@ public class Given_WebAssemblyHead
 
 	[TestMethod]
 	[DataRow("Name", "line\nbreak")]
-	[DataRow("not-an-identifier", "value")]
+	[DataRow("has space", "value")]
 	[DataRow("1Name", "value")]
+	[DataRow("Greeting", "say \"hi\"", DisplayName = "A quote, which an older bootstrapper does not escape")]
+	[DataRow("Folder", "C:\\temp\\new", DisplayName = "A backslash, which an older bootstrapper does not escape")]
 	public async Task When_VariableCannotBeWrittenSafely_Then_TheStartFails(string name, string value)
 	{
 		var builder = _solution.CreateBuilder();
@@ -230,6 +246,44 @@ public class Given_WebAssemblyHead
 			.PublishAsync(new BeforeResourceStartedEvent(wasm.Resource, app.Services));
 
 		File.ReadAllLines(Path.Join(_solution.AppFolder, "environment.txt")).Should().Equal("services__api__http__0=http://localhost:5171");
+	}
+
+	[TestMethod]
+	public async Task When_AnotherHeadOfTheAppBuilds_Then_TheValuesAreWrittenOnlyOnceItEnds()
+	{
+		var builder = _solution.CreateBuilder();
+		// Aspire's own start subscribers check these paths; nothing is started.
+		builder.Configuration["DcpPublisher:CliPath"] = "dcp";
+		builder.Configuration["DcpPublisher:DashboardPath"] = "dashboard";
+		var wasm = _solution.AddWebAssembly(builder).WithEnvironment("Value", "mine").WithClientEnvironment("Value");
+		await using var app = builder.Build();
+		await wasm.Resource.Project.BuildLock.WaitAsync();
+
+		var start = app.Services.GetRequiredService<IDistributedApplicationEventing>()
+			.PublishAsync(new BeforeResourceStartedEvent(wasm.Resource, app.Services));
+		using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+		{
+			await app.Services.GetRequiredService<ResourceNotificationService>().WaitForResourceAsync(wasm.Resource.Name, "Queued", timeout.Token);
+		}
+
+		File.Exists(_solution.ValuesPath).Should().BeFalse("the other head's build reads the file");
+		wasm.Resource.Project.BuildLock.Release();
+		await start.WaitAsync(TimeSpan.FromSeconds(30));
+		_solution.BakedVariables().Should().Contain("Value", "mine");
+	}
+
+	[TestMethod]
+	public async Task When_ABuildRemovedTheValuesDuringTheRun_Then_TheRenewalWritesThemAgain()
+	{
+		var builder = _solution.CreateBuilder();
+		var wasm = _solution.AddWebAssembly(builder).WithEnvironment("Value", "one").WithClientEnvironment("Value");
+		await TestSolution.WriteClientEnvironmentAsync(builder, wasm.Resource);
+		var written = File.ReadAllText(_solution.ValuesPath);
+		File.Delete(_solution.ValuesPath);
+
+		BakedEnvironment.RenewLease(wasm.Resource, new ListLogger());
+
+		File.ReadAllText(_solution.ValuesPath).Should().Be(written);
 	}
 
 	[TestMethod]

@@ -240,14 +240,16 @@ public static class UnoProjectBuilderExtensions
 		{
 			var logger = @event.Services.GetRequiredService<ResourceLoggerService>().GetLogger(head);
 			var executionContext = @event.Services.GetRequiredService<DistributedApplicationExecutionContext>();
-			// Before the build: the head runs with --no-build.
+			// Written right before the build, under its lock: the head runs with --no-build.
+			Action? writeClientEnvironment = null;
 			if (clientEnvironment is not null)
 			{
-				await ClientEnvironment.WriteAsync(head, clientEnvironment, executionContext, logger, cancellationToken).ConfigureAwait(false);
+				var resolved = await ClientEnvironment.ResolveAsync(head, clientEnvironment, executionContext, logger, cancellationToken).ConfigureAwait(false);
+				writeClientEnvironment = () => ClientEnvironment.Write(head, resolved, logger);
 			}
 
 			var notifications = @event.Services.GetRequiredService<ResourceNotificationService>();
-			await HeadBuild.RunAsync(head, notifications, executionContext, logger, cancellationToken).ConfigureAwait(false);
+			await HeadBuild.RunAsync(head, notifications, executionContext, logger, writeClientEnvironment, cancellationToken).ConfigureAwait(false);
 
 			if (clientEnvironment is not null)
 			{
