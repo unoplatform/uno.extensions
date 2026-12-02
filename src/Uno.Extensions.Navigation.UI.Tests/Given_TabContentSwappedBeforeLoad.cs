@@ -19,10 +19,9 @@ namespace Uno.Extensions.Navigation.UI.Tests;
 /// A hot-reload element update can replace a tab's page while the navigation that showed
 /// it is still waiting for that page to load. The replaced instance never loads, so a wait
 /// held on it never ends: the tab's navigation stays in flight and the visibility region
-/// never reveals the tab, which is left laid out at <c>Opacity = 0</c>
-/// (#3332). The swap is simulated the way
-/// <see cref="Given_FrameContentRehook"/> does it: <c>Frame.Content</c> is assigned and
-/// the navigator is re-hooked, with no <c>Frame.Navigated</c>.
+/// never reveals the tab, which is left laid out at <c>Opacity = 0</c> (#3332). The swap is
+/// simulated the way <see cref="Given_FrameContentRehook"/> does it: <c>Frame.Content</c> is
+/// assigned and the navigator is re-hooked, with no <c>Frame.Navigated</c>.
 /// </summary>
 [TestClass]
 [RunsOnUIThread]
@@ -38,20 +37,22 @@ public class Given_TabContentSwappedBeforeLoad
 	public async Task When_DefaultTabPageIsSwappedBeforeItLoads_Then_TabIsRevealed()
 	{
 		var swap = new SwapRecord();
-		SwapBeforeLoadTabPage.NavigatedBeforeLoad = page => ReplaceLikeHotReload(page, swap);
-
-		var window = new Window();
-		var initialization = StartShellAsync(window);
+		var navigationRoot = HostNavigationRoot();
+		Task<IHost>? initialization = null;
 		try
 		{
+			SwapBeforeLoadTabPage.NavigatedBeforeLoad = page => ReplaceLikeHotReload(page, swap, initialization);
+			initialization = StartShellAsync(navigationRoot);
+
 			await WaitUntilAsync(() => swap.Replacement is not null, "the default tab's page was never navigated to");
 			swap.OriginalWasLoaded.Should().BeFalse("the scenario needs the page replaced before it loads");
+			swap.NavigationWasInFlight.Should().BeTrue("the scenario needs the page replaced while its navigation is still waiting");
 
 			await WaitUntilAsync(
-				() => FindDefaultTabHost(window) is { Opacity: 1, Visibility: Visibility.Visible },
-				$"the default tab stayed hidden after its page was replaced: {Describe(window)}");
+				() => FindDefaultTabHost(navigationRoot) is { Opacity: 1, Visibility: Visibility.Visible },
+				$"the default tab stayed hidden after its page was replaced: {Describe(navigationRoot)}");
 
-			FindDefaultTabHost(window)!.Content.Should().BeOfType<Frame>()
+			FindDefaultTabHost(navigationRoot)!.Content.Should().BeOfType<Frame>()
 				.Which.Content.Should().BeSameAs(swap.Replacement, "the replacement page is the one shown");
 			var completed = await Task.WhenAny(initialization, Task.Delay(Timeout));
 			completed.Should().BeSameAs(initialization, "the initial navigation must complete once the tab is revealed");
@@ -59,33 +60,52 @@ public class Given_TabContentSwappedBeforeLoad
 		finally
 		{
 			SwapBeforeLoadTabPage.NavigatedBeforeLoad = null;
-			await CloseAsync(window, initialization);
+			await StopAsync(initialization);
 		}
 	}
 
 	[TestMethod]
 	public async Task When_DefaultTabPageIsNotSwapped_Then_TabIsRevealed()
 	{
-		var window = new Window();
-		var initialization = StartShellAsync(window);
+		var navigationRoot = HostNavigationRoot();
+		Task<IHost>? initialization = null;
 		try
 		{
+			initialization = StartShellAsync(navigationRoot);
+
 			await WaitUntilAsync(
-				() => FindDefaultTabHost(window) is { Opacity: 1, Visibility: Visibility.Visible },
-				$"the default tab was not revealed: {Describe(window)}");
+				() => FindDefaultTabHost(navigationRoot) is { Opacity: 1, Visibility: Visibility.Visible },
+				$"the default tab was not revealed: {Describe(navigationRoot)}");
 		}
 		finally
 		{
-			await CloseAsync(window, initialization);
+			await StopAsync(initialization);
 		}
 	}
 
-	private static Task<IHost> StartShellAsync(Window window)
-		=> window.InitializeNavigationAsync(
+	// A fresh `new Window()` is not portable (see AGENTS.md): the shell is hosted in the runtime-tests window.
+	private static ContentControl HostNavigationRoot()
+	{
+		var navigationRoot = new ContentControl
+		{
+			HorizontalAlignment = HorizontalAlignment.Stretch,
+			VerticalAlignment = VerticalAlignment.Stretch,
+			HorizontalContentAlignment = HorizontalAlignment.Stretch,
+			VerticalContentAlignment = VerticalAlignment.Stretch,
+		};
+
+		UnitTestsUIContentHelper.SaveOriginalContent();
+		UnitTestsUIContentHelper.CurrentTestWindow!.Content = navigationRoot;
+		return navigationRoot;
+	}
+
+	private static Task<IHost> StartShellAsync(ContentControl navigationRoot)
+		=> UnitTestsUIContentHelper.CurrentTestWindow!.InitializeNavigationAsync(
 			buildHost: () => Task.FromResult(UnoHost
 				.CreateDefaultBuilder(typeof(Given_TabContentSwappedBeforeLoad).Assembly)
 				.UseNavigation(viewRouteBuilder: RegisterRoutes)
 				.Build()),
+			navigationRoot: navigationRoot,
 			initialRoute: ShellRoute);
 
 	private static void RegisterRoutes(IViewRegistry views, IRouteRegistry routes)
@@ -111,7 +131,7 @@ public class Given_TabContentSwappedBeforeLoad
 	/// What Uno's frame element update does for a hot-reloaded page: a fresh instance is
 	/// assigned to <c>Frame.Content</c>, then the navigation hot-reload handler re-hooks.
 	/// </summary>
-	private static void ReplaceLikeHotReload(SwapBeforeLoadTabPage original, SwapRecord swap)
+	private static void ReplaceLikeHotReload(SwapBeforeLoadTabPage original, SwapRecord swap, Task<IHost>? initialization)
 	{
 		if (swap.Replacement is not null || original.Frame is not { } frame || !ReferenceEquals(frame.Content, original))
 		{
@@ -119,6 +139,7 @@ public class Given_TabContentSwappedBeforeLoad
 		}
 
 		swap.OriginalWasLoaded = original.IsLoaded;
+		swap.NavigationWasInFlight = initialization is { IsCompleted: false };
 		var replacement = new SwapBeforeLoadTabPage();
 		frame.Content = replacement;
 		swap.Replacement = replacement;
@@ -126,18 +147,18 @@ public class Given_TabContentSwappedBeforeLoad
 		(frame.Navigator() as FrameNavigator)?.RehookCurrentViewAfterHotReload(new[] { typeof(SwapBeforeLoadTabPage) });
 	}
 
-	private static FrameView? FindDefaultTabHost(Window window)
-		=> FindShell(window)?.ContentGrid.Children
+	private static FrameView? FindDefaultTabHost(ContentControl navigationRoot)
+		=> FindShell(navigationRoot)?.ContentGrid.Children
 			.OfType<FrameView>()
 			.FirstOrDefault(host => Region.GetName(host) == DefaultTab || host.Name == DefaultTab);
 
-	private static TabbedMainPage? FindShell(Window window)
-		=> window.Content is ContentControl { Content: FrameView { Content: Frame { Content: TabbedMainPage shell } } }
+	private static TabbedMainPage? FindShell(ContentControl navigationRoot)
+		=> navigationRoot.Content is FrameView { Content: Frame { Content: TabbedMainPage shell } }
 			? shell
-			: (window.Content as ContentControl)?.Content as TabbedMainPage;
+			: navigationRoot.Content as TabbedMainPage;
 
-	private static string Describe(Window window)
-		=> FindDefaultTabHost(window) is { } host
+	private static string Describe(ContentControl navigationRoot)
+		=> FindDefaultTabHost(navigationRoot) is { } host
 			? $"host Opacity={host.Opacity}, Visibility={host.Visibility}, IsLoaded={host.IsLoaded}, size={host.ActualWidth}x{host.ActualHeight}"
 			: "no host for the default tab";
 
@@ -152,19 +173,27 @@ public class Given_TabContentSwappedBeforeLoad
 		condition().Should().BeTrue(failure);
 	}
 
-	private static async Task CloseAsync(Window window, Task<IHost> initialization)
+	private static async Task StopAsync(Task<IHost>? initialization)
 	{
-		window.Content = null;
-		window.Close();
-		if (await Task.WhenAny(initialization, Task.Delay(Timeout)) == initialization && initialization.IsCompletedSuccessfully)
+		try
 		{
-			await initialization.Result.StopAsync();
+			if (initialization is not null && await Task.WhenAny(initialization, Task.Delay(Timeout)) == initialization)
+			{
+				var host = await initialization;
+				await host.StopAsync();
+			}
+		}
+		finally
+		{
+			UnitTestsUIContentHelper.RestoreOriginalContent();
 		}
 	}
 
 	private sealed class SwapRecord
 	{
 		public bool OriginalWasLoaded { get; set; }
+
+		public bool NavigationWasInFlight { get; set; }
 
 		public SwapBeforeLoadTabPage? Replacement { get; set; }
 	}

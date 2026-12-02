@@ -128,9 +128,9 @@ public static class FrameworkElementExtensions
 	/// </summary>
 	/// <param name="element">The element to wait for.</param>
 	/// <param name="hostView">The view hosting <paramref name="element"/>.</param>
-	/// <param name="abandon">Cancelled by a caller that knows <paramref name="element"/> will never load, e.g. because it was replaced.</param>
+	/// <param name="cancellation">Cancelled by a caller that knows <paramref name="element"/> will never load, e.g. because it was replaced.</param>
 	/// <returns><see langword="true"/> when <paramref name="element"/> loaded; <see langword="false"/> when the wait was given up.</returns>
-	internal static async Task<bool> EnsureLoadedWhileHostAttached(this FrameworkElement? element, FrameworkElement? hostView, CancellationToken abandon = default)
+	internal static async Task<bool> EnsureLoadedWhileHostAttached(this FrameworkElement? element, FrameworkElement? hostView, CancellationToken cancellation = default)
 	{
 		if (element is null)
 		{
@@ -139,11 +139,11 @@ public static class FrameworkElementExtensions
 
 		if (hostView is null)
 		{
-			return await element.EnsureLoaded(cancellation: abandon);
+			return await element.EnsureLoaded(cancellation: cancellation);
 		}
 
-		using var hostUnloaded = CancellationTokenSource.CreateLinkedTokenSource(abandon);
-		RoutedEventHandler onUnloaded = (_, _) => hostUnloaded.Cancel();
+		using var waitCancelled = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+		RoutedEventHandler onUnloaded = (_, _) => waitCancelled.Cancel();
 		hostView.Unloaded += onUnloaded;
 		try
 		{
@@ -153,7 +153,7 @@ public static class FrameworkElementExtensions
 				return element.IsLoaded;
 			}
 
-			return await element.EnsureLoaded(cancellation: hostUnloaded.Token);
+			return await element.EnsureLoaded(cancellation: waitCancelled.Token);
 		}
 		finally
 		{

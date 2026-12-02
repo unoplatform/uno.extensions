@@ -654,31 +654,25 @@ public class FrameNavigator : ControlNavigator<Frame>, IStackNavigator
 		Route = lastRoute;
 	}
 
-	// Cancelled when the content being waited on is replaced outside navigation (hot reload):
-	// the replaced instance never loads, and the frame hosting it never unloads.
-	private CancellationTokenSource? _contentLoadWait;
+	// Cancelled, then replaced, when the frame content is swapped outside navigation (hot reload):
+	// the swapped-out instance never loads and the frame hosting it never unloads. One source is
+	// shared by every load wait on the current content, so all of them give up together.
+	private CancellationTokenSource _contentReplaced = new();
 
 	protected override async Task CheckLoadedAsync()
 	{
 		while (_content is { } awaited)
 		{
-			using var wait = new CancellationTokenSource();
-			_contentLoadWait = wait;
-			try
-			{
-				await awaited.EnsureLoadedWhileHostAttached(Region.View, wait.Token);
-			}
-			finally
-			{
-				if (ReferenceEquals(_contentLoadWait, wait))
-				{
-					_contentLoadWait = null;
-				}
-			}
+			await awaited.EnsureLoadedWhileHostAttached(Region.View, _contentReplaced.Token);
 
 			if (ReferenceEquals(awaited, _content))
 			{
 				return;
+			}
+
+			if (Logger.IsEnabled(LogLevel.Debug))
+			{
+				Logger.LogDebugMessage($"Frame content for route '{Route?.Base}' changed while waiting for it to load; waiting for the current content");
 			}
 		}
 	}
@@ -725,7 +719,6 @@ public class FrameNavigator : ControlNavigator<Frame>, IStackNavigator
 		}
 
 		_content = current;
-		_contentLoadWait?.Cancel();
 
 		if (current is Page page)
 		{
@@ -740,6 +733,11 @@ public class FrameNavigator : ControlNavigator<Frame>, IStackNavigator
 			var token = ++_hotReloadRefreshToken;
 			_ = RefreshViewModelAfterHotReloadAsync(current, route, mapping, ViewModelUpdatedBy(updatedTypes, mapping), token);
 		}
+
+		// Last: a wait that gives up may resume its navigation inline, and must find the replacement re-hooked.
+		var replaced = _contentReplaced;
+		_contentReplaced = new();
+		replaced.Cancel();
 	}
 
 	/// <summary>

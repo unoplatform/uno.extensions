@@ -36,13 +36,16 @@ because `Loaded` is raised on a frame tick. That is when a hot-reload delta land
 
 ## Fix
 
-`FrameNavigator` gives up a load wait whose content has been replaced, and waits for the
+`FrameNavigator` gives up every load wait on content that has been replaced, and waits for the
 replacement instead.
 
-- `CheckLoadedAsync` holds a cancellation source for the wait in flight and loops: when the
-  wait ends and `_content` is no longer the instance it waited on, it waits again on the
-  current one.
-- `RehookCurrentViewAfterHotReload` cancels that source right after it re-points `_content`.
+- The navigator holds one cancellation source for "the current content was replaced". Every
+  `CheckLoadedAsync` in flight waits with its token, so overlapping navigations give up together.
+- `RehookCurrentViewAfterHotReload` swaps in a fresh source and cancels the old one. It does so
+  last, after the replacement has been named and re-parented: a wait that gives up can resume
+  its navigation inline, and must find the replacement ready.
+- `CheckLoadedAsync` loops: when a wait ends and `_content` is no longer the instance it waited
+  on, it waits again on the current one, and logs that at Debug.
 - `EnsureLoadedWhileHostAttached` takes an optional token for this, linked with its own
   host-unloaded token.
 
@@ -51,10 +54,11 @@ The visibility region is not changed: once the child navigation returns, the exi
 
 ## Invariants
 
-- A load wait is cancelled only by the re-hook, which runs only when `Frame.Content` is a
-  different instance from `_content`. A normal navigation never cancels it.
-- After a cancelled wait, the navigator still waits for the page that is actually in the
-  frame, so child regions are attached before the request is forwarded, as before.
+- The source is cancelled only by the re-hook, which runs only when `Frame.Content` is a
+  different instance from `_content`. A normal navigation never cancels a wait.
+- A wait that ends while `_content` has changed — by the re-hook, or by a later navigation on the
+  same frame — is followed by a wait on the current content, so child regions are attached to
+  the page that is actually in the frame before the request is forwarded.
 - A host that unloads still ends the wait without a retry (spec 006 behaviour is unchanged).
 
 ## Not covered
@@ -69,7 +73,8 @@ The visibility region is not changed: once the child navigation returns, the exi
 `Given_TabContentSwappedBeforeLoad` (`Uno.Extensions.Navigation.UI.Tests`):
 
 - `When_DefaultTabPageIsSwappedBeforeItLoads_Then_TabIsRevealed` — replaces the default tab's
-  page before it loads, the way the frame element update does, then re-hooks. Without the fix
+  page before it loads and while the initial navigation is still in flight (both asserted), the
+  way the frame element update does, then re-hooks. Without the fix
   the tab's `FrameView` stays at `Opacity = 0`, `Visibility = Visible`, loaded and laid out.
 - `When_DefaultTabPageIsNotSwapped_Then_TabIsRevealed` — the same shell with no swap, as the
   control case.
