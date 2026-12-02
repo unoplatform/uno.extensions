@@ -347,9 +347,11 @@ logic only maps.
 
 The file is valid while the AppHost runs:
 
-- It is written at every start of the head, before its build, never in publish mode. When the
-  environment fails to resolve, the start fails and the last file stays: a partial environment
-  would overwrite good values. Whether a value changed in the dashboard during a run reaches the
+- It is written at every start of the head, never in publish mode, right before its build and under
+  the app's build lock: two heads of one app with the same target framework share the file, so each
+  build reads its own head's values. When the environment fails to resolve, or a value cannot be
+  written, the start fails before it waits for the lock, and the last file stays: a partial
+  environment would overwrite good values. Whether a value changed in the dashboard during a run reaches the
   next start is not measured.
 - Stopping the head alone leaves it: the services it points to still run.
 - The AppHost removes it when it stops and again when it starts, and renews it every minute in
@@ -358,6 +360,9 @@ The file is valid while the AppHost runs:
   `UNOASPIRE103`, rather than bake addresses nobody serves. Removing it means a build that treats
   warnings as errors fails once, not every time. The age is measured in UTC. The build output lists
   the names it read.
+- An AppHost that is still running, only paused in a debugger or on a machine that slept, writes
+  a removed file again at its next renewal, from what the head last wrote. Its stop waits for a
+  renewal in progress before it removes the file, so none comes back after.
 - The renewal and the lease are part of the file's format: changing either changes the version in
   its name. A test checks that several renewals fit in the lease.
 - A changed value reaches an incremental build. The WebAssembly bootstrapper writes its
@@ -426,8 +431,10 @@ fails stops the head with a message naming it and the path; a temporary file it 
 with the values.
 
 **The files are written, not concatenated.** XML is produced by an XML writer, values are escaped
-for MSBuild, and a value containing a line break or a name outside `[A-Za-z_][A-Za-z0-9_]*` is
-refused. Android names are written in upper case, because the Android runtime drops lowercase ones;
+for MSBuild, and a value containing a line break, or a name outside `[A-Za-z_][A-Za-z0-9_-]*`, is
+refused. The hyphen is allowed because Aspire resource and endpoint names, part of a service
+address's name, often have one. A WebAssembly value containing a quote or a backslash is refused
+too: Uno.Wasm.Bootstrap before 10.0.98 writes it into a JavaScript string without escaping it. Android names are written in upper case, because the Android runtime drops lowercase ones;
 configuration keys are case-insensitive, so the app reads them unchanged.
 
 ### WebAssembly
