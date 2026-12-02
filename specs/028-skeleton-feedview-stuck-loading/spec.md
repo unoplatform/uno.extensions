@@ -2,6 +2,7 @@
 
 Status: fixed. The style was never the trigger: any `FeedView` whose `Source` is bound from the `DataContext` was
 broken by `SkeletonFeedViewStyle`. Root cause and fix below; regression guarded by `Given_FeedView_Skeleton`.
+A second, separate cause showed up in a design-time host that unloads and reloads the `FeedView`; see the last section.
 
 ## What happens
 
@@ -130,3 +131,75 @@ ancestor. That is worth raising with the Toolkit, but it is not needed for this 
   returns items → `DataGroup=Some`, returns an empty list → `DataGroup=None`, throws → `ErrorGroup=Error`.
 - Release build of `Uno.Extensions.Reactive.WinUI` is clean for `net10.0` and `net10.0-windows10.0.19041`
   (msbuild).
+
+## Still stuck after an unload and reload: a second, separate cause
+
+Retested on `8.1.0-dev.42`, which contains the fix above. A standalone desktop app works. The same app shown in a
+design-time host is still stuck: the host moves the app's content into its canvas shortly after first load, which
+unloads and reloads every element. Logged on one `FeedView`:
+
+| Time | Event | `IsExecuting` | Template root |
+|---|---|---|---|
+| 125 ms | `Loaded` | true | A |
+| 400 ms | `DataContext` set, feed delivers | becomes false | A |
+| 702 ms | `Unloaded` | false | A |
+| 2430 ms | `Template` changed | false | none |
+| 2434 ms | `DataContext` null, then set again, twice | true | none |
+| 2752 ms | `Loaded` | true, and stays true | B |
+
+### Cause
+
+Two defects in `View/FeedView.cs` and `View/FeedView.Subscription.cs` combine:
+
+1. `Disable` (on `Unloaded`) and the not-ready branch of `Subscribe` dispose `_subscription` but keep the field.
+   On `Loaded`, `Subscribe(feed)` sees `_subscription.Feed == feed` and returns early, so nothing subscribes again.
+2. `Subscription.Dispose` does not stop the subscription. It cancels a token passed through `WithCancellation`, but
+   `FeedUIHelper.GetSource` is an iterator without `[EnumeratorCancellation]` and only watches the context's
+   token, and the subscription's child `SourceContext` was never disposed.
+
+Because of 2, the outcome depends on the source:
+
+- A state (what MVUX view models expose) keeps feeding the "disposed" subscription, so the view keeps updating and
+  looks fine, but every unload leaks one live subscription. Navigating away from and back to a cached page
+  (`NavigationCacheMode.Required`) works this way on `main`.
+- A `Feed.Async`-style source ends when the subscription's request source is disposed. If the bound `Source` went
+  null while unloaded (the inherited `DataContext` is cleared), the loading flag is set back to true and no message
+  ever clears it: the skeleton stays up.
+
+### Fix
+
+- Clear `_subscription` wherever it is disposed without a replacement, so `Loaded` subscribes again.
+- `Subscription.Dispose` disposes its child `SourceContext`, which cancels the source enumeration. The resulting
+  `OperationCanceledException` is expected and no longer logged as a failed subscription.
+- Only a different feed sets the loading flag. Subscribing again to the feed whose data is shown keeps the current
+  flag; otherwise every return to a cached page would flash the loading state (the whole skeleton with
+  `SkeletonFeedViewStyle`) until the first message arrived.
+
+On return, the new subscription replays the state's current value, so changes made while the view was unloaded
+still show without a subscription held in the meantime.
+
+A `FeedView` whose `Source` is a raw feed (e.g. `Feed.Async` set from code-behind, not exposed by a generated view
+model) loads it again on return: nothing outside the `FeedView` holds its value, and a feed is cold. Accepted: on
+`main` such a view instead kept its old data and could no longer update or refresh. Generated view models always
+expose a state (`BindableViewModelBase.Property` wraps feeds with `GetOrCreateState`), so MVUX pages are not affected.
+
+### Verification
+
+Runtime tests on the desktop head (`Given_FeedView`, `Given_FeedView_Skeleton`):
+
+| Test | Before | After |
+|---|---|---|
+| `When_Unloaded_Then_StopsEnumeratingSource` | fails | passes |
+| `When_UnloadedAndLoadedAgain_Then_SkeletonHiddenAndRefreshWorks` | fails | passes |
+| `When_UnloadedAndLoadedAgain_Then_RendersNewValues` | passes (via the leak) | passes |
+| `When_SourceClearedAndRestored_Then_RendersNewValues` | passes (via the leak) | passes |
+| `When_CachedPageNavigatedAwayAndBack_Then_RendersValuesSetMeanwhileAndAfter` | passes (via the leak) | passes |
+
+The last three go red with only the context disposal, so they guard the clearing of `_subscription`. The cached-page
+test also asserts the loading flag never turns on when coming back; it failed until the loading-flag change.
+
+Manual check: the Playground's "FeedView reload (cached page)" page (`FeedViewReloadPage`, `NavigationCacheMode=Required`,
+navigated with Uno.Extensions navigation). Changing the state while on another page and coming back shows the new value
+at once, with no loading flag change, in both the default and the skeleton style; the feed exposed by the view model is
+not loaded again; the raw `Feed.Async` is. Note for such samples: bind `FeedView.Source` to a record or list feed. For a
+primitive (`int`, `string`) the generated view model exposes the bare value, which is not a feed.
