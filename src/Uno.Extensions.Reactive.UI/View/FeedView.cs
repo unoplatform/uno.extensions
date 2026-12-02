@@ -202,6 +202,7 @@ public partial class FeedView : Control
 
 	private ControlState _state;
 	private Subscription? _subscription;
+	private ISignal<IMessage>? _subscribedFeed; // Survives the disposal of _subscription while unloaded, so a reload does not flash the loading state.
 
 	[Flags]
 	private enum ControlState
@@ -259,6 +260,7 @@ public partial class FeedView : Control
 		{
 			that._state &= ~ControlState.IsLoaded;
 			that._subscription?.Dispose();
+			that._subscription = null;
 		}
 	}
 
@@ -280,6 +282,7 @@ public partial class FeedView : Control
 		{
 			SetIsLoading(_state is not ControlState.IsReady); // If we set the Source to null while we are already ready, we clear the loading flag.
 			_subscription?.Dispose();
+			_subscription = null;
 
 			return;
 		}
@@ -290,6 +293,7 @@ public partial class FeedView : Control
 		}
 
 		_subscription?.Dispose();
-		_subscription = new Subscription(this, feed);
+		_subscription = new Subscription(this, feed, isNewFeed: feed != _subscribedFeed);
+		_subscribedFeed = feed;
 	}
 }

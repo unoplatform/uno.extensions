@@ -26,27 +26,32 @@ public partial class FeedView
 		private readonly TokenSetAwaiter<RefreshToken> _refresh = new();
 		private readonly FeedView _view;
 		private readonly VisualStateHelper _visualStateManager;
+		private SourceContext? _context;
 
 		public ISignal<IMessage> Feed { get; }
 
-		public Subscription(FeedView view, ISignal<IMessage> feed)
+		public Subscription(FeedView view, ISignal<IMessage> feed, bool isNewFeed)
 		{
 			_view = view;
 			Feed = feed;
 
 			_visualStateManager = new VisualStateHelper(_view);
-			_ = Enumerate();
+			_ = Enumerate(isNewFeed);
 		}
 
 		public bool RequestRefresh(Action completionAction)
 			=> _refresh.WaitFor(_requests.RequestRefresh(), completionAction);
 
-		private async Task Enumerate()
+		private async Task Enumerate(bool isNewFeed)
 		{
 			try
 			{
-				// When feed changes, we consider us as loading (but only until we get the first non transient value)
-				_view.SetIsLoading(true);
+				// When feed changes, we consider us as loading (but only until we get the first non transient value).
+				// Subscribing again to the same feed (e.g. after a reload) keeps showing its data while waiting for the next message.
+				if (isNewFeed)
+				{
+					_view.SetIsLoading(true);
+				}
 
 				// Note: Here we expect the Feed to be an IState, so we use the Feed.GetSource instead of ctx.GetOrCreateSource().
 				//		 The 'ctx' is provided only for safety to improve caching, but it's almost equivalent to SourceContext.None
@@ -55,7 +60,7 @@ public partial class FeedView
 				var ctx = SourceContext.Find(_view.DataContext)
 					?? SourceContext.Find(FindPage()?.DataContext)
 					?? SourceContext.GetOrCreate(_view);
-				ctx = SourceContextHelper.CreateChildContext(ctx, _view, _requests);
+				ctx = _context = SourceContextHelper.CreateChildContext(ctx, _view, _requests);
 
 				await foreach (var message in FeedUIHelper.GetSource(Feed, ctx).WithCancellation(_ct.Token).ConfigureAwait(true))
 				{
@@ -67,6 +72,10 @@ public partial class FeedView
 						_refresh.Received(message.Current.Get(MessageAxis.Refresh));
 					}
 				}
+			}
+			catch (OperationCanceledException) when (_ct.IsCancellationRequested)
+			{
+				// Disposed: the view was unloaded or its source changed.
 			}
 			catch (Exception error)
 			{
@@ -109,6 +118,8 @@ public partial class FeedView
 		public void Dispose()
 		{
 			_ct.Cancel();
+			// GetSource ignores _ct, only disposing the context stops the source.
+			_ = _context?.DisposeAsync();
 			_requests.Dispose();
 			_refresh.Dispose();
 		}

@@ -115,6 +115,27 @@ public class Given_FeedView_Skeleton : FeedTests
 		sut.Source.Should().BeSameAs(loader.Feed);
 	}
 
+	[TestMethod]
+	public async Task When_UnloadedAndLoadedAgain_Then_SkeletonHiddenAndRefreshWorks()
+	{
+		var loader = new Loader();
+		var sut = await Setup(loader);
+		var initial = GetPart<SkeletonPresenter>(sut, InitialSkeleton);
+		var some = GetPart<SkeletonView>(sut, SomePresenter);
+		await CompleteLoad(loader, some, People);
+
+		// Leaving the tree also clears the inherited DataContext, so the bound Source goes null and back while unloaded.
+		await Given_FeedView.Reload((Panel)sut.Parent, sut, CT);
+
+		await UIHelper.WaitFor(() => initial.Visibility is Visibility.Collapsed && some.Visibility is Visibility.Visible, CT);
+
+		loader.Reset();
+		sut.Refresh.Execute(null);
+		await UIHelper.WaitFor(() => some.IsLoading, CT);
+		await CompleteLoad(loader, some, ["Sam"]);
+		await UIHelper.WaitFor(() => !some.IsLoading, CT);
+	}
+
 	private async Task CompleteLoad(Loader loader, SkeletonView some, string[] people)
 	{
 		loader.Complete(people);
