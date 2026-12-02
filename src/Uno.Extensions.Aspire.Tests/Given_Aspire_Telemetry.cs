@@ -8,14 +8,14 @@ using OpenTelemetry.Trace;
 namespace Uno.Extensions.Aspire.Tests;
 
 [TestClass]
-public class Given_ServiceDefaults_Telemetry
+public class Given_Aspire_Telemetry
 {
 	private const string OtlpEndpointKey = "OTEL_EXPORTER_OTLP_ENDPOINT";
 
 	[TestMethod]
 	public void When_NoOtlpEndpoint_Then_NoTelemetryIsRegistered()
 	{
-		using var host = TestHost.CreateBuilder().UseServiceDefaults().Build();
+		using var host = TestHost.CreateBuilder().UseAspire().Build();
 
 		host.Services.GetService<TracerProvider>().Should().BeNull();
 		host.Services.GetServices<IHostedService>().Should().BeEmpty();
@@ -28,7 +28,7 @@ public class Given_ServiceDefaults_Telemetry
 		var exported = new List<Activity>();
 		using var host = TestHost.CreateBuilder((OtlpEndpointKey, server.Address.ToString()))
 			.UseEnvironment(Environments.Development)
-			.UseServiceDefaults()
+			.UseAspire()
 			.ConfigureServices(services => services
 				.ConfigureOpenTelemetryTracerProvider(tracing => tracing.AddInMemoryExporter(exported))
 				.AddHttpClient(TestHost.ClientName))
@@ -47,7 +47,7 @@ public class Given_ServiceDefaults_Telemetry
 	{
 		using var host = TestHost.CreateBuilder((OtlpEndpointKey, "http://localhost:4317"))
 			.UseEnvironment(Environments.Production)
-			.UseServiceDefaults()
+			.UseAspire()
 			.Build();
 
 		host.Services.GetService<TracerProvider>().Should().BeNull("a released app exports nothing unless it asks to");
@@ -58,7 +58,7 @@ public class Given_ServiceDefaults_Telemetry
 	{
 		using var host = TestHost.CreateBuilder((OtlpEndpointKey, "http://localhost:4317"))
 			.UseEnvironment(Environments.Production)
-			.UseServiceDefaults(options => options.ExportTelemetryInAllEnvironments = true)
+			.UseAspire(options => options.ExportTelemetryInAllEnvironments = true)
 			.Build();
 
 		host.Services.GetService<TracerProvider>().Should().NotBeNull();

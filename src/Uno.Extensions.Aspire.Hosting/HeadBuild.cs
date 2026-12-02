@@ -24,6 +24,7 @@ internal static class HeadBuild
 		ResourceNotificationService notifications,
 		DistributedApplicationExecutionContext executionContext,
 		ILogger logger,
+		Action? beforeBuild,
 		CancellationToken cancellationToken)
 	{
 		EnsureTheProjectTargetsIt(head);
@@ -39,6 +40,7 @@ internal static class HeadBuild
 
 		try
 		{
+			beforeBuild?.Invoke();
 			await PublishStateAsync(notifications, head, BuildingState).ConfigureAwait(false);
 			await BuildAsync(head, forwarded, logger, cancellationToken).ConfigureAwait(false);
 		}

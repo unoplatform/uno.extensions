@@ -8,7 +8,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 namespace Uno.Extensions.Aspire.Tests;
 
 [TestClass]
-public class Given_ServiceDefaults_ServiceDiscovery
+public class Given_Aspire_ServiceDiscovery
 {
 	private const string InjectedEndpointKey = "services:api:http:0";
 	private const string InjectedEndpoint = "http://resolved.test:5123";
@@ -36,8 +36,8 @@ public class Given_ServiceDefaults_ServiceDiscovery
 	}
 
 	[TestMethod]
-	[DataRow("services__settingstest__http__0", true, DisplayName = "Settings added before the service defaults")]
-	[DataRow("services__settingstest__http__0", false, DisplayName = "Settings added after the service defaults")]
+	[DataRow("services__settingstest__http__0", true, DisplayName = "Settings added before UseAspire")]
+	[DataRow("services__settingstest__http__0", false, DisplayName = "Settings added after UseAspire")]
 	[DataRow("SERVICES__SETTINGSTEST__HTTP__0", true, DisplayName = "Upper-case name, as on Android")]
 	public async Task When_SettingsAndAspireGiveAnAddress_Then_TheInjectedOneWins(string variable, bool settingsFirst)
 	{
@@ -52,7 +52,7 @@ public class Given_ServiceDefaults_ServiceDiscovery
 				builder.ConfigureAppConfiguration(config => config.AddInMemoryCollection(settings));
 			}
 
-			builder.UseServiceDefaults();
+			builder.UseAspire();
 			if (!settingsFirst)
 			{
 				builder.ConfigureAppConfiguration(config => config.AddInMemoryCollection(settings));
@@ -75,11 +75,64 @@ public class Given_ServiceDefaults_ServiceDiscovery
 	}
 
 	[TestMethod]
+	[DataRow("services__mixedtest__http__0", DisplayName = "As passed on desktop")]
+	[DataRow("SERVICES__MIXEDTEST__HTTP__0", DisplayName = "Upper-case name, as on Android")]
+	public async Task When_SettingsGiveAnotherSchemeThanAspire_Then_OnlyTheInjectedAddressIsUsed(string variable)
+	{
+		var stub = new StubHttpHandler(HttpStatusCode.OK);
+		Environment.SetEnvironmentVariable(variable, "http://injected.test:2");
+		try
+		{
+			using var host = TestHost.CreateBuilder(
+					("services:mixedtest:https:0", "https://settings.test:1"),
+					("services:mixedtest2:https:0", "https://settings.test:3"))
+				.UseAspire()
+				.ConfigureServices(services => services
+					.AddHttpClient(TestHost.ClientName, client => client.BaseAddress = new Uri("https+http://mixedtest"))
+					.ConfigurePrimaryHttpMessageHandler(() => stub))
+				.Build();
+
+			await host.CreateTestClient().GetAsync("items");
+
+			stub.RequestUris.Should().ContainSingle().Which.Should().Be(new Uri("http://injected.test:2/items"));
+			var configuration = host.Services.GetRequiredService<IConfiguration>();
+			configuration.GetSection("services:mixedtest:https").Exists().Should().BeFalse();
+			configuration["services:mixedtest:https:0"].Should().BeNull();
+			configuration["services:mixedtest2:https:0"].Should().Be("https://settings.test:3", "only the service Aspire names is replaced");
+		}
+		finally
+		{
+			Environment.SetEnvironmentVariable(variable, null);
+		}
+	}
+
+	[TestMethod]
+	public void When_AspirePassesNoServiceName_Then_TheSettingsAreKept()
+	{
+		const string variable = "services__";
+		Environment.SetEnvironmentVariable(variable, "http://injected.test:2");
+		try
+		{
+			using var host = TestHost.CreateBuilder(("services:emptytest:https:0", "https://settings.test:1"))
+				.UseAspire()
+				.Build();
+
+			var configuration = host.Services.GetRequiredService<IConfiguration>();
+			configuration["services:emptytest:https:0"].Should().Be("https://settings.test:1");
+			configuration.GetSection("services").GetChildren().Select(service => service.Key).Should().NotContain("");
+		}
+		finally
+		{
+			Environment.SetEnvironmentVariable(variable, null);
+		}
+	}
+
+	[TestMethod]
 	public async Task When_AspireGivesNoAddress_Then_TheSettingsAddressIsUsed()
 	{
 		var stub = new StubHttpHandler(HttpStatusCode.OK);
 		using var host = TestHost.CreateBuilder(("services:fallbacktest:http:0", "http://settings.test:1"))
-			.UseServiceDefaults()
+			.UseAspire()
 			.ConfigureServices(services => services
 				.AddHttpClient(TestHost.ClientName, client => client.BaseAddress = new Uri("https+http://fallbacktest"))
 				.ConfigurePrimaryHttpMessageHandler(() => stub))
@@ -92,7 +145,7 @@ public class Given_ServiceDefaults_ServiceDiscovery
 
 	private static IHost BuildHost(StubHttpHandler stub, string baseAddress) =>
 		TestHost.CreateBuilder((InjectedEndpointKey, InjectedEndpoint))
-			.UseServiceDefaults()
+			.UseAspire()
 			.ConfigureServices(services => services
 				.AddHttpClient(TestHost.ClientName, client => client.BaseAddress = new Uri(baseAddress))
 				.ConfigurePrimaryHttpMessageHandler(() => stub))

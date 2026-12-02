@@ -9,7 +9,7 @@ using Uno.Extensions.Http;
 namespace Uno.Extensions.Aspire.Tests;
 
 [TestClass]
-public class Given_ServiceDefaults_Resilience
+public class Given_Aspire_Resilience
 {
 	private const int AttemptsWithStandardRetries = 4;
 
@@ -42,7 +42,7 @@ public class Given_ServiceDefaults_Resilience
 		var stub = new StubHttpHandler(HttpStatusCode.ServiceUnavailable);
 #pragma warning disable EXTEXP0001 // RemoveAllResilienceHandlers is the documented per-client opt-out, still marked experimental
 		using var host = TestHost.CreateBuilder()
-			.UseServiceDefaults()
+			.UseAspire()
 			.ConfigureServices(services => services
 				.WithoutRetryDelay()
 				.AddHttpClient(TestHost.ClientName)
@@ -62,7 +62,7 @@ public class Given_ServiceDefaults_Resilience
 		var stub = new StubHttpHandler(HttpStatusCode.ServiceUnavailable);
 		var counter = new InvocationCounter();
 		using var host = TestHost.CreateBuilder()
-			.UseServiceDefaults()
+			.UseAspire()
 			.ConfigureServices((context, services) => services
 				.WithoutRetryDelay()
 				.AddSingleton(counter)
@@ -83,8 +83,8 @@ public class Given_ServiceDefaults_Resilience
 	{
 		var stub = new StubHttpHandler(HttpStatusCode.ServiceUnavailable);
 		using var host = TestHost.CreateBuilder()
-			.UseServiceDefaults()
-			.UseServiceDefaults()
+			.UseAspire()
+			.UseAspire()
 			.ConfigureServices(services => services
 				.WithoutRetryDelay()
 				.AddHttpClient(TestHost.ClientName)
@@ -98,7 +98,7 @@ public class Given_ServiceDefaults_Resilience
 
 	private static IHost BuildHost(StubHttpHandler stub) =>
 		TestHost.CreateBuilder()
-			.UseServiceDefaults()
+			.UseAspire()
 			.ConfigureServices(services => services
 				.WithoutRetryDelay()
 				.AddHttpClient(TestHost.ClientName)
