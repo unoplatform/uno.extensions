@@ -15,11 +15,14 @@ internal sealed record TelemetryExport(string RelayId, string Signal, byte[] Pay
 
 	internal const string FrameName = "TelemetryExport";
 
+	// As much as the app queues while the dev server is not connected.
+	internal const int MaxPayloadBytes = 4 * 1024 * 1024;
+
 	/// <summary>
 	/// Whether the export can be forwarded: it comes from the app, so its relay id becomes part of a path only as a bare GUID.
 	/// </summary>
 	internal bool IsWellFormed =>
 		Guid.TryParseExact(RelayId, "N", out _)
 		&& OtlpRequest.IsSignal(Signal)
-		&& Payload is not null;
+		&& Payload is { Length: <= MaxPayloadBytes };
 }

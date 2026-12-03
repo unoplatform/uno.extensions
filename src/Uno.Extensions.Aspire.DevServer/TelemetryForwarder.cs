@@ -18,9 +18,9 @@ internal sealed class TelemetryForwarder(ILogger logger, HttpMessageHandler hand
 	private readonly HttpClient _client = new(handler) { Timeout = Timeout };
 	private readonly ConcurrentDictionary<string, TelemetryDestination> _destinations = new(StringComparer.Ordinal);
 
-	// One warning per head and reason: an export fails again every few seconds while the dashboard is gone, and an early
-	// failure must not hide a later one of another kind.
-	private readonly ConcurrentDictionary<(string RelayId, string Message), bool> _warned = new();
+	// One warning per reason: an export fails again every few seconds while the dashboard is gone, and an early failure must
+	// not hide a later one of another kind. Not per relay id, which whoever connects to the dev server chooses.
+	private readonly ConcurrentDictionary<string, bool> _warned = new(StringComparer.Ordinal);
 
 	private int _inFlight;
 
@@ -32,7 +32,7 @@ internal sealed class TelemetryForwarder(ILogger logger, HttpMessageHandler hand
 		if (Interlocked.Increment(ref _inFlight) > MaxInFlight)
 		{
 			Interlocked.Decrement(ref _inFlight);
-			Warn(export.RelayId, "The Aspire dashboard is not keeping up with telemetry relay {RelayId}: its {Signal} is dropped.", export.RelayId, export.Signal);
+			Warn("The Aspire dashboard is not keeping up with telemetry relay {RelayId}: its {Signal} is dropped.", export.RelayId, export.Signal);
 			return;
 		}
 
@@ -40,14 +40,14 @@ internal sealed class TelemetryForwarder(ILogger logger, HttpMessageHandler hand
 		{
 			if (FindDestination(export.RelayId) is not { } destination)
 			{
-				Warn(export.RelayId, "No Aspire AppHost runs the head with telemetry relay {RelayId}: its telemetry is dropped. Start the head from the AppHost again.", export.RelayId);
+				Warn("No Aspire AppHost runs the head with telemetry relay {RelayId}: its telemetry is dropped. Start the head from the AppHost again.", export.RelayId);
 				return;
 			}
 
 			using var request = OtlpRequest.Create(destination, export.Signal, export.Payload);
 			if (request is null)
 			{
-				Warn(export.RelayId, "Dropped telemetry of the unknown OTLP signal {Signal}.", export.Signal);
+				Warn("Dropped telemetry of the unknown OTLP signal {Signal}.", export.Signal);
 				return;
 			}
 
@@ -56,12 +56,12 @@ internal sealed class TelemetryForwarder(ILogger logger, HttpMessageHandler hand
 			await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
 			if (!OtlpRequest.IsAccepted(response))
 			{
-				Warn(export.RelayId, "The Aspire dashboard refused the {Signal} of telemetry relay {RelayId}: HTTP {Status}.", export.Signal, export.RelayId, (int)response.StatusCode);
+				Warn("The Aspire dashboard refused the {Signal} of telemetry relay {RelayId}: HTTP {Status}.", export.Signal, export.RelayId, (int)response.StatusCode);
 			}
 		}
 		catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or IOException or JsonException)
 		{
-			Warn(export.RelayId, "The {Signal} of telemetry relay {RelayId} could not reach the Aspire dashboard: {Reason}", export.Signal, export.RelayId, exception.Message);
+			Warn("The {Signal} of telemetry relay {RelayId} could not reach the Aspire dashboard: {Reason}", export.Signal, export.RelayId, exception.Message);
 		}
 		catch (ObjectDisposedException)
 		{
@@ -90,9 +90,9 @@ internal sealed class TelemetryForwarder(ILogger logger, HttpMessageHandler hand
 		return TelemetryDestinationFile.Read(relayId) is { } read ? _destinations.GetOrAdd(relayId, read) : null;
 	}
 
-	private void Warn(string relayId, string message, params object?[] arguments)
+	private void Warn(string message, params object?[] arguments)
 	{
-		var level = _warned.TryAdd((relayId, message), true) ? LogLevel.Warning : LogLevel.Debug;
+		var level = _warned.TryAdd(message, true) ? LogLevel.Warning : LogLevel.Debug;
 		if (logger.IsEnabled(level))
 		{
 #pragma warning disable CA2254 // The template is one of the constants above.

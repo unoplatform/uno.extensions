@@ -112,7 +112,15 @@ internal static class TelemetryRelay
 			JsonSerializer.Serialize(file, destination, TelemetryDestinationJsonContext.Default.TelemetryDestination);
 		}
 
-		File.Move(temporaryPath, path, overwrite: true);
+		try
+		{
+			File.Move(temporaryPath, path, overwrite: true);
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+		{
+			File.Delete(temporaryPath);
+			throw;
+		}
 	}
 
 	internal static TelemetryProbeResource CreateProbe(IDistributedApplicationBuilder builder, UnoHeadResource head)
@@ -123,9 +131,10 @@ internal static class TelemetryRelay
 	}
 
 	/// <summary>
-	/// Writes where the head's telemetry goes: the OTLP environment Aspire gives <paramref name="probe"/>.
+	/// Writes where the head's telemetry goes: the OTLP environment Aspire gives <paramref name="probe"/>. <c>false</c> when
+	/// it cannot: telemetry is best effort, so the head starts without it.
 	/// </summary>
-	internal static async Task WriteAsync(
+	internal static async Task<bool> WriteAsync(
 		UnoHeadResource head,
 		TelemetryProbeResource probe,
 		DistributedApplicationExecutionContext executionContext,
@@ -139,27 +148,35 @@ internal static class TelemetryRelay
 
 		if (configuration.Exception is { } failure)
 		{
-			throw new DistributedApplicationException($"The telemetry endpoint of '{head.Name}' could not be resolved: {failure.Message}", failure);
+			logger.LogWarning(failure, "The telemetry endpoint of '{Head}' could not be resolved, so its telemetry reaches no dashboard.", head.Name);
+			return false;
 		}
 
 		var environment = configuration.EnvironmentVariablesWithUnprocessed.ToDictionary(variable => variable.Key, variable => variable.Value.Item2, StringComparer.Ordinal);
 		if (!environment.TryGetValue(EndpointVariable, out var endpoint) || string.IsNullOrWhiteSpace(endpoint))
 		{
 			logger.LogInformation("Aspire gave '{Head}' no OTLP endpoint, so its telemetry reaches no dashboard.", head.Name);
-			return;
+			return false;
 		}
 
 		var destination = new TelemetryDestination(
 			endpoint,
 			environment.GetValueOrDefault(ProtocolVariable) ?? DefaultProtocol,
 			environment.GetValueOrDefault(HeadersVariable));
+		return TryWrite(head, destination, logger);
+	}
+
+	internal static bool TryWrite(UnoHeadResource head, TelemetryDestination destination, ILogger logger)
+	{
 		try
 		{
 			Write(DestinationPath(head), destination);
+			return true;
 		}
 		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
 		{
-			throw new DistributedApplicationException($"The telemetry destination of '{head.Name}' could not be written to '{DestinationPath(head)}': {exception.Message}", exception);
+			logger.LogWarning(exception, "The telemetry destination of '{Head}' could not be written to '{Path}', so its telemetry reaches no dashboard.", head.Name, DestinationPath(head));
+			return false;
 		}
 	}
 

@@ -229,11 +229,18 @@ public class Given_HeadBuild
 	}
 
 	[TestMethod]
-	public async Task When_TheHeadStartsWithADevServer_Then_TheDevServerCanFindTheDashboard()
+	public async Task When_AWebAssemblyHeadStartsWithADevServer_Then_TheDevServerCanFindTheDashboard()
 	{
-		var (app, head) = CreateAppWithDevServer();
-		await using var _ = app;
-		head.Project.DevServer!.SetPort(5000);
+		_solution = new TestSolution(RecordsThePort);
+		var builder = _solution.CreateBuilder();
+		builder.Configuration[UnoDevServer.EnabledSetting] = "true";
+		builder.Configuration["DcpPublisher:CliPath"] = "dcp";
+		builder.Configuration["DcpPublisher:DashboardPath"] = "dashboard";
+		var head = _solution.AddWebAssembly(builder).Resource;
+		_headWithDevServer = head;
+		await using var app = builder.Build();
+		head.Project.DevServer!.MarkStarted();
+		head.Project.DevServer.SetPort(5000);
 
 		await StartAsync(app, head);
 
@@ -243,17 +250,18 @@ public class Given_HeadBuild
 	}
 
 	[TestMethod]
-	[DataRow(5000, true)]
-	[DataRow(null, false)]
-	public async Task When_TheDesktopHeadStarts_Then_ItGetsTheRelayIdOnlyWithADevServer(int? port, bool relays)
+	public async Task When_TheDesktopHeadStartsWithADevServer_Then_ItExportsToTheDashboardItself()
 	{
 		var (app, head) = CreateAppWithDevServer();
 		await using var _ = app;
-		head.Project.DevServer!.SetPort(port);
+		head.Project.DevServer!.MarkStarted();
+		head.Project.DevServer.SetPort(5000);
 
+		await StartAsync(app, head);
 		var result = await ExecutionConfiguration.ResolveAsync(_builder!, head);
 
-		result.EnvironmentVariables.Any(variable => variable.Key == TelemetryRelay.RelayIdVariable).Should().Be(relays);
+		File.Exists(TelemetryRelay.DestinationPath(head)).Should().BeFalse();
+		result.EnvironmentVariables.Should().NotContain(variable => variable.Key == TelemetryRelay.RelayIdVariable);
 	}
 
 	[TestMethod]

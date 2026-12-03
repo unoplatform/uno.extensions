@@ -26,7 +26,15 @@ internal sealed class DevServerTelemetryHandler(DevServerTelemetryQueue queue) :
 			return [];
 		}
 
+		// One copy: on WebAssembly this runs for every log.
 		using var content = request.Content.ReadAsStream(cancellationToken);
+		if (content.CanSeek)
+		{
+			var payload = new byte[content.Length - content.Position];
+			content.ReadExactly(payload);
+			return payload;
+		}
+
 		using var buffer = new MemoryStream();
 		content.CopyTo(buffer);
 		return buffer.ToArray();

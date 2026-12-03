@@ -39,6 +39,29 @@ public class Given_TelemetryRelay
 	}
 
 	[TestMethod]
+	public void When_TheDestinationCannotBeWritten_Then_ItSaysSoAndTheHeadStartsWithoutTelemetry()
+	{
+		var head = new UnoWebAssemblyResource("app-wasm", new UnoProjectResource("app", "app.csproj", ["net10.0-browserwasm"]));
+		var path = TelemetryRelay.DestinationPath(head);
+		// A folder in its place: the write fails as on a locked or read-only profile.
+		Directory.CreateDirectory(path);
+		try
+		{
+			var logger = new ListLogger();
+
+			var written = TelemetryRelay.TryWrite(head, new TelemetryDestination("http://localhost:4318", "http/protobuf", null), logger);
+
+			written.Should().BeFalse();
+			logger.Entries.Should().ContainSingle().Which.Level.Should().Be(Microsoft.Extensions.Logging.LogLevel.Warning);
+			Directory.EnumerateFiles(Path.GetDirectoryName(path)!, $"{Path.GetFileName(path)}*").Should().BeEmpty("the half-written file is removed");
+		}
+		finally
+		{
+			Directory.Delete(path);
+		}
+	}
+
+	[TestMethod]
 	public void When_AKilledAppHostLeftFiles_Then_TheNextRunRemovesOnlyThose()
 	{
 		Directory.CreateDirectory(_folder);
