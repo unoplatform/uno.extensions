@@ -169,11 +169,19 @@ Because of 2, the outcome depends on the source:
 ### Fix
 
 - Clear `_subscription` wherever it is disposed without a replacement, so `Loaded` subscribes again.
-- `Subscription.Dispose` disposes its child `SourceContext`, which cancels the source enumeration. The resulting
-  `OperationCanceledException` is expected and no longer logged as a failed subscription.
+- `Subscription.Dispose` disposes its child `SourceContext`, which cancels the source enumeration. A state's
+  enumeration still only ends with the state's next message. Exceptions raised while disposed are expected and no
+  longer logged as a failed subscription.
+- A disposed subscription renders nothing more. Cancelling a `Feed.AsyncEnumerable` or `Feed.Create` source makes it
+  yield an error message; rendered, it showed the error and replaced the next source's data.
 - Only a different feed sets the loading flag. Subscribing again to the feed whose data is shown keeps the current
   flag; otherwise every return to a cached page would flash the loading state (the whole skeleton with
-  `SkeletonFeedViewStyle`) until the first message arrived.
+  `SkeletonFeedViewStyle`) until the first message arrived. The feed counts as shown once a non-transient message
+  arrives, and is forgotten when `Source` is set to null.
+- The first message of a subscription also requests the Error and Progress states. It is diffed against an empty
+  message, so "no error" and "no progress" are never in its changes, while the template keeps the states of the
+  previous subscription: a view unloaded during a refresh (`Indeterminate`) whose state finished meanwhile kept the
+  skeleton over its live content for good. On `main` the leaked subscription cleared it while unloaded.
 
 On return, the new subscription replays the state's current value, so changes made while the view was unloaded
 still show without a subscription held in the meantime.
@@ -194,9 +202,13 @@ Runtime tests on the desktop head (`Given_FeedView`, `Given_FeedView_Skeleton`):
 | `When_UnloadedAndLoadedAgain_Then_RendersNewValues` | passes (via the leak) | passes |
 | `When_SourceClearedAndRestored_Then_RendersNewValues` | passes (via the leak) | passes |
 | `When_CachedPageNavigatedAwayAndBack_Then_RendersValuesSetMeanwhileAndAfter` | passes (via the leak) | passes |
+| `When_SourceChangedFromCancellableStream_Then_ItsCancellationIsNotRendered` | passes (old source never stopped) | passes |
+| `When_UnloadedWhileRefreshingAndStateLoadedMeanwhile_Then_LiveContentUncoveredOnReload` | passes (via the leak) | passes |
 
 The last three go red with only the context disposal, so they guard the clearing of `_subscription`. The cached-page
 test also asserts the loading flag never turns on when coming back; it failed until the loading-flag change.
+The last two were added after review: both fail with the rest of the fix but without the disposed-subscription guard
+and the first-message states.
 
 Manual check: the Playground's "FeedView reload (cached page)" page (`FeedViewReloadPage`, `NavigationCacheMode=Required`,
 navigated with Uno.Extensions navigation). Changing the state while on another page and coming back shows the new value
