@@ -134,12 +134,9 @@ public partial class FeedView
 					message.Changes.Contains(axis, out var changeSet);
 					Changes.Set(axis, changeSet);
 				}
-				foreach (var axis in _unsetIsOff)
+				foreach (var axis in _unsetIsOff.Where(axis => !Changes.Contains(axis)))
 				{
-					if (!Changes.Contains(axis))
-					{
-						Changes.Set(axis);
-					}
+					Changes.Set(axis);
 				}
 			}
 
