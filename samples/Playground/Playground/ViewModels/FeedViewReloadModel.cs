@@ -1,4 +1,4 @@
-using Uno.Extensions.Reactive;
+﻿using Uno.Extensions.Reactive;
 
 namespace Playground.ViewModels;
 
@@ -18,7 +18,10 @@ public partial record FeedViewReloadModel
 	// Long enough to navigate away before the value changes.
 	private static readonly TimeSpan IncrementDelay = TimeSpan.FromSeconds(3);
 
+	private readonly Signal _reload = new();
+	private readonly Signal _retry = new();
 	private int _loads;
+	private int _flakyLoads;
 
 	/// <summary>
 	/// A state changed by the commands below, including while the page is not shown.
@@ -33,7 +36,35 @@ public partial record FeedViewReloadModel
 		await Task.Delay(LoadDelay, ct);
 
 		return new LoadInfo($"Load #{Interlocked.Increment(ref _loads)} at {DateTime.Now:T}");
-	});
+	}, _reload);
+
+	/// <summary>
+	/// A feed whose first load fails: <see cref="RetryLater"/> loads it again after a delay, to recover while another page is shown.
+	/// </summary>
+	public IFeed<LoadInfo> Flaky => Feed.Async(async ct =>
+	{
+		await Task.Delay(LoadDelay, ct);
+
+		var load = Interlocked.Increment(ref _flakyLoads);
+		return load is 1
+			? throw new InvalidOperationException("The first load fails.")
+			: new LoadInfo($"Load #{load} at {DateTime.Now:T}");
+	}, _retry);
+
+	/// <summary>
+	/// Loads <see cref="Loaded"/> again: going to another page before it completes unloads its FeedView while it is refreshing.
+	/// </summary>
+	public void Reload()
+		=> _reload.Raise();
+
+	/// <summary>
+	/// Loads <see cref="Flaky"/> again after a delay, to recover from its error while another page is shown.
+	/// </summary>
+	public async ValueTask RetryLater(CancellationToken ct)
+	{
+		await Task.Delay(IncrementDelay, ct);
+		_retry.Raise();
+	}
 
 	public async ValueTask Increment(CancellationToken ct)
 		=> await Counter.UpdateAsync(AddOne, ct);
