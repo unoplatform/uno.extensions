@@ -16,7 +16,9 @@ public static class UnoProjectBuilderExtensions
 	private const string EmulatorTargetArgument = "-p:AdbTarget=-e";
 
 	// The simulator dotnet run deploys to, as its --device option sets it, which older SDKs do not have.
+	// Device is read by the iOS SDK 26.2 and later, _DeviceName by every one.
 	private const string DevicePropertyPrefix = "-p:Device=";
+	private const string DeviceNamePropertyPrefix = "-p:_DeviceName=:v2:udid=";
 
 	/// <summary>
 	/// Adds the project of an Uno Platform app. It starts nothing until a head is added, for example with <see cref="AddDesktop"/>.
@@ -175,9 +177,10 @@ public static class UnoProjectBuilderExtensions
 			{
 				AddRunArguments(head, context.Args);
 				// Without it, dotnet run lists every simulator installed and, with no terminal to ask in, stops.
-				if (head.SelectedDevice is { } device)
+				if (head.SelectedDevice is { } udid)
 				{
-					context.Args.Add($"{DevicePropertyPrefix}{device}");
+					context.Args.Add($"{DevicePropertyPrefix}{udid}");
+					context.Args.Add($"{DeviceNamePropertyPrefix}{udid}");
 				}
 			})
 			// Started by hand: it needs a booted simulator.
@@ -185,23 +188,19 @@ public static class UnoProjectBuilderExtensions
 	}
 
 	/// <summary>
-	/// Runs the head on the simulator with this UDID, as <c>xcrun simctl list devices</c> shows it, instead of the one booted.
+	/// Runs the head on the simulator with this name or UDID, as <c>xcrun simctl list devices</c> shows them, instead of the
+	/// one booted. A name, such as <c>iPhone 17</c>, works on every Mac; a UDID only on the Mac that created the simulator.
 	/// </summary>
 	/// <param name="builder">The head builder.</param>
-	/// <param name="udid">The UDID of the simulator.</param>
+	/// <param name="device">The name or UDID of the simulator. The head's start fails when no simulator of this Mac has it.</param>
 	/// <returns>The same head builder.</returns>
-	/// <exception cref="ArgumentException"><paramref name="udid"/> is not a simulator's UDID.</exception>
 	[Experimental(UnoAppDiagnostics.ExperimentalId)]
-	public static IResourceBuilder<UnoiOSSimulatorResource> WithDevice(this IResourceBuilder<UnoiOSSimulatorResource> builder, string udid)
+	public static IResourceBuilder<UnoiOSSimulatorResource> WithDevice(this IResourceBuilder<UnoiOSSimulatorResource> builder, string device)
 	{
 		ArgumentNullException.ThrowIfNull(builder);
-		ArgumentException.ThrowIfNullOrEmpty(udid);
-		if (!Guid.TryParseExact(udid, "D", out _))
-		{
-			throw new ArgumentException($"'{udid}' is not the UDID of a simulator, as xcrun simctl list devices shows it.", nameof(udid));
-		}
+		ArgumentException.ThrowIfNullOrWhiteSpace(device);
 
-		builder.Resource.Device = udid;
+		builder.Resource.Device = device;
 		return builder;
 	}
 
@@ -322,8 +321,8 @@ public static class UnoProjectBuilderExtensions
 
 	private static async Task SelectSimulatorAsync(UnoiOSSimulatorResource head, ILogger logger, CancellationToken cancellationToken)
 	{
-		IOSSimulators.EnsureHost(head.Name, OperatingSystem.IsMacOS());
-		head.SelectedDevice = head.Device ?? await IOSSimulators.FindBootedAsync(head.Name, cancellationToken).ConfigureAwait(false);
+		IOSSimulators.EnsureHost(head.Name);
+		head.SelectedDevice = await IOSSimulators.SelectAsync(head.Name, head.Device, cancellationToken).ConfigureAwait(false);
 		logger.LogInformation("Running on the iOS simulator {Udid}.", head.SelectedDevice);
 	}
 

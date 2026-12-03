@@ -51,8 +51,9 @@ internal sealed class TestSolution : IDisposable
 		</Target>
 		<!--
 			As .NET for iOS 10.0 does (Xamarin.Shared.targets and Xamarin.Shared.Sdk.targets): the bundler's options file carries
-			the variables it compiles into the app. ProjectSetenv stands in for a setenv option of the project, and the property
-			SdkIgnoresBundlerEnvironment for an SDK that ignores the item.
+			the variables it compiles into the app. ProjectSetenv stands in for a setenv option of the project, the property
+			SdkIgnoresBundlerEnvironment for an SDK that ignores the item, SdkWritesNoOverwrite for the .NET 9 ones, which write
+			EnvironmentVariable=NAME=VALUE, and SdkWritesNoOptions for one that writes no options file.
 		-->
 		<Target Name="_ParseBundlerArguments">
 			<ItemGroup>
@@ -64,10 +65,13 @@ internal sealed class TestSolution : IDisposable
 			<PropertyGroup>
 				<_CustomLinkerOptionsFile>$(IntermediateOutputPath)custom-linker-options.txt</_CustomLinkerOptionsFile>
 			</PropertyGroup>
-			<ItemGroup Condition="'$(SdkIgnoresBundlerEnvironment)' != 'true'">
+			<ItemGroup Condition="'$(SdkIgnoresBundlerEnvironment)' != 'true' and '$(SdkWritesNoOverwrite)' != 'true'">
 				<_Option Include="@(_BundlerEnvironmentVariables->'EnvironmentVariable=Overwrite=%(Overwrite)|%(Identity)=%(Value)')" />
 			</ItemGroup>
-			<WriteLinesToFile File="$(_CustomLinkerOptionsFile)" Lines="Debug=true;@(_Option)" Overwrite="true" />
+			<ItemGroup Condition="'$(SdkIgnoresBundlerEnvironment)' != 'true' and '$(SdkWritesNoOverwrite)' == 'true'">
+				<_Option Include="@(_BundlerEnvironmentVariables->'EnvironmentVariable=%(Identity)=%(Value)')" />
+			</ItemGroup>
+			<WriteLinesToFile Condition="'$(SdkWritesNoOptions)' != 'true'" File="$(_CustomLinkerOptionsFile)" Lines="Debug=true;@(_Option)" Overwrite="true" />
 			<WriteLinesToFile File="environment.txt" Lines="@(_BundlerEnvironmentVariables->'%(Identity)=%(Value)|%(Overwrite)')" Overwrite="true" />
 		</Target>
 		<!-- An app that uses the dev server references its client. -->

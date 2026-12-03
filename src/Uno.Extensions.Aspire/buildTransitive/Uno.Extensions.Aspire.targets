@@ -107,7 +107,7 @@
 		</PropertyGroup>
 
 		<ItemGroup>
-			<_UnoAspireAppleEnvironmentMissing Include="@(_UnoAspireEnvironment)" Condition="!$(_UnoAspireAppleOptionsText.Contains('|%(Identity)='))" />
+			<_UnoAspireAppleEnvironmentMissing Include="@(_UnoAspireEnvironment)" Condition="!$(_UnoAspireAppleOptionsText.Contains('|%(Identity)=')) and !$(_UnoAspireAppleOptionsText.Contains('EnvironmentVariable=%(Identity)='))" />
 		</ItemGroup>
 
 		<Warning Condition="'@(_UnoAspireAppleEnvironmentMissing)' != ''"
