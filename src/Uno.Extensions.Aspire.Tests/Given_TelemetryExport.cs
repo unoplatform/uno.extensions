@@ -37,4 +37,10 @@ public class Given_TelemetryExport
 
 		export?.IsWellFormed.Should().BeFalse();
 	}
+
+	[TestMethod]
+	public void When_ThePayloadIsLargerThanTheAppQueues_Then_ItIsNotForwarded()
+	{
+		new TelemetryExport(RelayId, "logs", new byte[TelemetryExport.MaxPayloadBytes + 1]).IsWellFormed.Should().BeFalse();
+	}
 }

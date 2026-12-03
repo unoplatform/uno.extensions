@@ -8,7 +8,7 @@ namespace Uno.Extensions;
 /// is not connected yet, up to <see cref="MaxQueuedBytes"/>; past that the oldest are dropped.
 /// </remarks>
 /// <param name="relayId">The relay id the Aspire AppHost gave the head.</param>
-/// <param name="send">See <see cref="DevServerTelemetry.Register"/>.</param>
+/// <param name="send">See <see cref="DevServerTelemetry.Send"/>.</param>
 /// <param name="retryDelay">How long to wait before trying again while the dev server is not connected.</param>
 internal sealed class DevServerTelemetryQueue(string relayId, Func<string, string, byte[], Task<bool>> send, TimeSpan retryDelay)
 {

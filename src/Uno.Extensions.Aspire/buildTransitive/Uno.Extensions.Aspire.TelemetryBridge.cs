@@ -10,11 +10,29 @@ namespace Uno.Extensions.Aspire.Generated
 		// Written by Uno.Extensions.Aspire.targets.
 		private const string ProcessorPathKey = "UnoAspireTelemetryProcessorPath";
 
+		// Read by Uno.Extensions.Aspire.
+		private const string SendKey = "Uno.Extensions.Aspire.DevServerTelemetry.Send";
+
+		private static readonly object _discoveryGate = new object();
 		private static string? _processorPath;
-		private static int _isDiscoverySent;
+
+		// The request for the add-in on the current connection, which its exports wait for.
+		private static global::System.Threading.Tasks.Task? _discovery;
 
 		[global::System.Runtime.CompilerServices.ModuleInitializer]
 		internal static void Initialize()
+		{
+			try
+			{
+				Register();
+			}
+			catch (global::System.Exception)
+			{
+				// It runs in every Debug app: without it, the app starts with no telemetry through the dev server.
+			}
+		}
+
+		private static void Register()
 		{
 			foreach (var attribute in typeof(TelemetryBridge).Assembly.GetCustomAttributes(typeof(global::System.Reflection.AssemblyMetadataAttribute), false))
 			{
@@ -29,19 +47,20 @@ namespace Uno.Extensions.Aspire.Generated
 				return;
 			}
 
-			// The dev server loads add-ins for each connection: ask again after a reconnection.
+			// The dev server loads add-ins for each connection: ask again on the next one.
 			global::Uno.UI.RemoteControl.RemoteControlClient.OnRemoteControlClientAvailable(client =>
 				client.StatusChanged += (_, status) =>
 				{
 					if (status.State != global::Uno.UI.RemoteControl.RemoteControlStatus.ConnectionState.Connected)
 					{
-						global::System.Threading.Interlocked.Exchange(ref _isDiscoverySent, 0);
+						lock (_discoveryGate)
+						{
+							_discovery = null;
+						}
 					}
 				});
 
-#pragma warning disable UNOASPIRE001 // Experimental: the bridge and the package ship together.
-			global::Uno.Extensions.DevServerTelemetry.Register(SendAsync);
-#pragma warning restore UNOASPIRE001
+			global::System.AppContext.SetData(SendKey, new global::System.Func<string, string, byte[], global::System.Threading.Tasks.Task<bool>>(SendAsync));
 		}
 
 		private static async global::System.Threading.Tasks.Task<bool> SendAsync(string relayId, string signal, byte[] payload)
@@ -52,20 +71,34 @@ namespace Uno.Extensions.Aspire.Generated
 				return false;
 			}
 
+			var discovery = Discover(client);
 			try
 			{
-				if (global::System.Threading.Interlocked.Exchange(ref _isDiscoverySent, 1) == 0)
-				{
-					await client.SendMessage(new global::Uno.UI.RemoteControl.Messages.ProcessorsDiscovery(_processorPath!));
-				}
-
+				await discovery;
 				await client.SendMessage(new TelemetryExport(relayId, signal, payload));
 				return true;
 			}
 			catch (global::System.Exception)
 			{
-				// The connection closed during the send. Telemetry is best effort, and logging it would export it again.
-				return false;
+				lock (_discoveryGate)
+				{
+					if (_discovery == discovery)
+					{
+						_discovery = null;
+					}
+				}
+
+				// Telemetry is best effort, and logging the failure would export it again. Still connected, the export cannot
+				// be sent and is dropped, rather than tried again forever.
+				return client.Status.State == global::Uno.UI.RemoteControl.RemoteControlStatus.ConnectionState.Connected;
+			}
+		}
+
+		private static global::System.Threading.Tasks.Task Discover(global::Uno.UI.RemoteControl.RemoteControlClient client)
+		{
+			lock (_discoveryGate)
+			{
+				return _discovery ??= client.SendMessage(new global::Uno.UI.RemoteControl.Messages.ProcessorsDiscovery(_processorPath!));
 			}
 		}
 

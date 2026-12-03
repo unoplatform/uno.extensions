@@ -51,6 +51,18 @@ public class Given_TelemetryForwarder
 		_logger.Messages.Should().ContainSingle().Which.Should().Contain(_relayId);
 	}
 
+	// The relay id is chosen by whoever connects to the dev server.
+	[TestMethod]
+	public async Task When_ManyUnknownRelayIdsSend_Then_ItWarnsOnce()
+	{
+		using var forwarder = new TelemetryForwarder(_logger, _dashboard);
+
+		await forwarder.ForwardAsync(new TelemetryExport(Guid.NewGuid().ToString("N"), "logs", [1]));
+		await forwarder.ForwardAsync(new TelemetryExport(Guid.NewGuid().ToString("N"), "logs", [1]));
+
+		_logger.Warnings.Should().ContainSingle();
+	}
+
 	[TestMethod]
 	public async Task When_TheRelayIdIsAPath_Then_NoFileIsRead()
 	{

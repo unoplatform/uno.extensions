@@ -18,11 +18,11 @@ public class Given_Aspire_Telemetry
 	public void When_TheDevServerRelaysTheTelemetry_Then_LogsAreSentOverItWithTheRelayId()
 	{
 		var sent = new System.Collections.Concurrent.ConcurrentQueue<(string RelayId, string Signal)>();
-		DevServerTelemetry.Register((relayId, signal, _) =>
+		AppContext.SetData(DevServerTelemetry.SendKey, new Func<string, string, byte[], Task<bool>>((relayId, signal, _) =>
 		{
 			sent.Enqueue((relayId, signal));
 			return Task.FromResult(true);
-		});
+		}));
 		var host = TestHost.CreateBuilder((TelemetryRelayKey, "relay-1"))
 			.UseEnvironment(Environments.Development)
 			.UseAspire()

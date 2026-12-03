@@ -17,7 +17,10 @@ namespace Uno.Extensions.Aspire.DevServer;
 internal sealed class TelemetryRelayProcessor(ILoggerFactory loggerFactory) : IServerProcessor
 {
 	private readonly ILogger _logger = loggerFactory.CreateLogger("Uno.Extensions.Aspire.DevServer");
-	private readonly TelemetryForwarder _forwarder = new(loggerFactory.CreateLogger("Uno.Extensions.Aspire.DevServer"), new SocketsHttpHandler());
+	// The dashboard is local and the requests carry its API key: no proxy, no redirect.
+	private readonly TelemetryForwarder _forwarder = new(
+		loggerFactory.CreateLogger("Uno.Extensions.Aspire.DevServer"),
+		new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false });
 
 	public string Scope => TelemetryExport.Scope;
 
