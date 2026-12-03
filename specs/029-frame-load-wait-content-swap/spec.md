@@ -41,14 +41,23 @@ replacement instead.
 
 - The navigator holds one cancellation source for "the current content was replaced". Every
   `CheckLoadedAsync` in flight waits with its token, so overlapping navigations give up together.
-- `RehookCurrentViewAfterHotReload` swaps in a fresh source and cancels the old one. It does so
-  last, after the replacement has been named and re-parented, so a wait that gives up finds the
-  replacement ready. The cancel is queued on the dispatcher, so the navigation it resumes does
-  not run inside the hot-reload element-update walk. If the dispatcher refuses the work, the
-  cancel runs inline.
-- `CheckLoadedAsync` loops: when a wait ends and `_content` is no longer the instance it waited
-  on, it waits again on the current one, and logs both page types at Debug. A wait given up with
-  the content unchanged (the host unloaded) is logged at Debug too.
+- `RehookCurrentViewAfterHotReload` swaps in a fresh source right after it points `_content` at
+  the replacement, so a wait that starts during the re-hook (the view-model refresh can run
+  inline on desktop and navigate) gets the new source. It cancels the old source last, after the
+  replacement has been named and re-parented, so a wait that gives up finds the replacement
+  ready. The cancel is queued on the dispatcher, so the navigation it resumes does not run inside
+  the hot-reload element-update walk. If the dispatcher refuses the work, the cancel runs inline.
+- `CheckLoadedAsync` reads the source before `_content`, then loops:
+  - when a wait ends and `_content` is no longer the instance it waited on, it waits again on the
+    current one, and logs both page types at Debug;
+  - when a wait is given up with the content unchanged but its source has since been replaced, it
+    waits again with the current source. This covers a re-hook that lands between the two reads;
+  - a wait given up with the content and the source unchanged (the host unloaded) ends, and is
+    logged at Debug.
+- `EnsureElementLoaded` removes its `Loaded`, `Loading`, `LayoutUpdated` and `SizeChanged`
+  handlers when the wait is cancelled, not only when the element loads. Every swap now cancels a
+  wait, and a handler left on the replaced page would keep it alive. A timeout cancels from a
+  timer thread, so the handlers are then removed on the element's dispatcher.
 - `EnsureLoadedWhileHostAttached` takes an optional token for this, linked with its own
   host-unloaded token.
 
@@ -62,8 +71,10 @@ The visibility region is not changed: once the child navigation returns, the exi
 - A wait that ends while `_content` has changed is followed by a wait on the current content, so
   child regions are attached to the page that is actually in the frame before the request is
   forwarded.
-- `CheckLoadedAsync` and the re-hook both run on the UI thread; `_content` and the source are
-  not synchronised.
+- The re-hook runs on the UI thread. `CheckLoadedAsync` runs on whatever thread the navigation
+  continues on (an MVUX command, for example), so `_content` and the source are read without a
+  lock. Reading the source first makes any re-hook after that read cancel it, so a wait paired
+  with stale state always ends and is repeated rather than hanging or giving up.
 - A host that unloads still ends the wait without a retry (spec 006 behaviour is unchanged).
 
 ## Not covered
@@ -84,15 +95,22 @@ The visibility region is not changed: once the child navigation returns, the exi
 `Given_TabContentSwappedBeforeLoad` (`Uno.Extensions.Navigation.UI.Tests`):
 
 - `When_DefaultTabPageIsSwappedBeforeItLoads_Then_TabIsRevealed` — replaces the default tab's
-  page before it loads and while the initial navigation is still in flight (both asserted, with the re-hook call), the
-  way the frame element update does, then re-hooks. Without the fix
-  the tab's `FrameView` stays at `Opacity = 0`, `Visibility = Visible`, loaded and laid out.
+  page the way the frame element update does, then re-hooks. The swap waits until the
+  navigator's load wait is on the original page (`FrameNavigator.AwaitedContent`), so the wait is
+  exercised on every head whatever order the dispatcher runs the swap and the navigation in.
+  The test asserts that the wait was on the original page, that the page had not loaded, that the
+  initial navigation was still in flight, and that the re-hook ran. Without the fix the tab's
+  `FrameView` stays at `Opacity = 0`, `Visibility = Visible`, loaded and laid out.
 - `When_DefaultTabPageIsNotSwapped_Then_TabIsRevealed` — the same shell with no swap, as the
   control case.
 
-Not tested: two overlapping waits on the same content, a host that unloads during a wait that
-carries the new token, and the real hot-reload walk reaching the navigator mid-navigation (the
-test calls the re-hook directly).
+Not tested:
+
+- two overlapping waits on the same content;
+- a host that unloads during a wait that carries the new token;
+- the real hot-reload walk reaching the navigator mid-navigation (the test calls the re-hook directly);
+- a re-hook landing between the source and content reads of a wait started off the UI thread;
+- the handlers being removed after a cancel (no handler count is observable).
 
 ## Verification
 
