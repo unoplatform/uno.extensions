@@ -140,7 +140,7 @@ internal static class HeadBuild
 
 	private static async Task BuildAsync(UnoHeadResource head, IReadOnlyList<string> forwarded, ILogger logger, CancellationToken cancellationToken)
 	{
-		var exitCode = await DotnetCommand.RunAsync(
+		var exitCode = await ChildProcess.RunAsync(
 			["build", head.Project.ProjectPath, "-f", head.TargetFramework, .. forwarded],
 			head.Project.ProjectDirectory,
 			Timeout,
