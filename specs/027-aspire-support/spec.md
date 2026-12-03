@@ -162,8 +162,8 @@ An app started without Aspire registers no exporter, no instrumentation and no h
 
 When the gate is open: logs (formatted message and scopes), metrics (HttpClient and runtime) and
 traces (HttpClient). The service name comes from the `OTEL_SERVICE_NAME` Aspire injects, so each
-head appears under its resource name. A WebAssembly or Android head the AppHost started with a dev
-server sends them through it (see *Telemetry through the dev server*); a desktop head, or any app
+head appears under its resource name. A WebAssembly, Android or iOS head the AppHost started with a
+dev server sends them through it (see *Telemetry through the dev server*); a desktop head, or any app
 without one, sends them to the endpoint with `UseOtlpExporter()`.
 
 - **WebAssembly only through the dev server.** A browser exports only in a Debug build that has the
@@ -223,7 +223,7 @@ app.AddiOSSimulator().WithReference(api).WaitFor(api);
 | `AddWebAssembly(string? name = null)` | `IResourceBuilder<UnoWebAssemblyResource>` |
 | `AddAndroidEmulator(string? name = null)` | `IResourceBuilder<UnoAndroidEmulatorResource>` |
 | `AddiOSSimulator(string? name = null)` | `IResourceBuilder<UnoiOSSimulatorResource>` |
-| `WithDevice(string udid)` | the iOS head it was called on |
+| `WithDevice(string device)` | the iOS head it was called on |
 | `WithTargetFramework(string tfm)` | the head it was called on |
 | `WithLaunchProfile(string profileName)` | the desktop head it was called on |
 
@@ -247,7 +247,7 @@ app.AddiOSSimulator().WithReference(api).WaitFor(api);
 | Desktop | `dotnet run --project <path> -f <tfm> --no-build --no-launch-profile` in the project folder | Process environment |
 | WebAssembly | the same, plus an HTTP endpoint for the served app | Baked into the bootstrapper at build time |
 | Android emulator | the same, plus `-p:AdbTarget=-e` | Baked into the APK at build time |
-| iOS simulator | the same, plus `-p:Device=<udid>` | Baked into the app bundle at build time |
+| iOS simulator | the same, plus `-p:Device=<udid>` and `-p:_DeviceName=:v2:udid=<udid>` | Baked into the app bundle at build time |
 
 - **Target framework.** The one of the head's platform in the project file's `TargetFramework` or
   `TargetFrameworks`, read without evaluating the project. When the file names none or computes
@@ -346,9 +346,10 @@ off, no dev server was added.
 
 ### Telemetry through the dev server
 
-A WebAssembly or Android head sends its telemetry to the dashboard over its dev server connection:
-the dashboard's OTLP endpoint speaks gRPC, which a browser cannot, and listens on the host's
-loopback, which an emulator cannot reach. A desktop head reaches the dashboard itself, so it exports
+A WebAssembly, Android or iOS head sends its telemetry to the dashboard over its dev server
+connection: the dashboard's OTLP endpoint speaks gRPC, which a browser cannot, and listens on the
+host's loopback, which an emulator cannot reach, and an iOS app does not inherit the environment
+that would name it. A desktop head reaches the dashboard itself, so it exports
 there directly, and its telemetry does not depend on the dev server.
 
 - **App.** A Debug build of an app that uses the dev server compiles
@@ -376,16 +377,15 @@ there directly, and its telemetry does not depend on the dev server.
   connection's next frame; with 16 exports already on their way it drops the next one, so a stalled
   dashboard does not pile them up. It logs the first failure of each kind as a warning, the rest at
   Debug, whatever relay id the frame names, since the sender chooses it.
-- **AppHost.** Each WebAssembly or Android head gets a relay id, new for every run. Before the head
-  builds, the AppHost
-  writes the OTLP endpoint, protocol and headers Aspire resolves for a resource that is never added
+- **AppHost.** Each WebAssembly, Android or iOS head gets a relay id, new for every run. Before the
+  head builds, the AppHost writes the OTLP endpoint, protocol and headers Aspire resolves for a resource that is never added
   to the model to `%LOCALAPPDATA%\Uno Platform\Aspire\telemetry\<relay id>.v1.json` (the user's local
   application data folder elsewhere), readable by the user only off Windows. It renews the file every
   minute and removes it when it stops; a starting AppHost removes the files no AppHost renewed for
   five minutes, which a killed one left. When the endpoint cannot be resolved or the file written,
   the head starts anyway, with a warning, and sends no telemetry. The dashboard key never reaches a
-  WebAssembly or Android head. The add-in reads only a file named by a well-formed relay id.
-- **WebAssembly and Android** get the relay id written into the app with `OTEL_SERVICE_NAME`, the
+  WebAssembly, Android or iOS head. The add-in reads only a file named by a well-formed relay id.
+- **WebAssembly, Android and iOS** get the relay id written into the app with `OTEL_SERVICE_NAME`, the
   head's name, and `OTEL_RESOURCE_ATTRIBUTES` with the instance id the dashboard knows the head by,
   so its telemetry shows under the head's resource. Aspire leaves both for its process launcher to
   fill in, which a baked value never reaches.
@@ -600,17 +600,23 @@ another framework, with the address set by hand; a stable package cannot depend 
 
 ### iOS simulator
 
-*Unproven*: its tests run on Windows, and no simulator has run the head yet.
+*Partly proven*: its tests run on Windows. On a Mac with Xcode 27.1, `-p:Device` reached the
+simulator launcher with the iOS 27.1 workload pack only; the 26.0 pack ignored it, and passed
+`-p:_DeviceName` on.
 
 - The AppHost has to run on macOS with Xcode. Elsewhere, the head's start fails saying so, before
   the build, whether or not it names a simulator.
-- The head runs `dotnet run -f net10.0-ios --no-build -p:Device=<udid>`. `dotnet run` lists every
-  simulator installed, and with no terminal to ask in, it stops unless it is given one. The
-  `Device` property is what its `--device` option sets, and SDKs without that option read it too.
-  So the head takes the one booted iOS simulator, found with `xcrun simctl list devices booted
-  --json` when it starts, and logs its UDID; none, or several, stop the start with a message
-  naming them. `WithDevice(udid)` names one instead, and refuses anything but a UDID. Booting it is
-  out of scope.
+- The head runs `dotnet run -f net10.0-ios --no-build -p:Device=<udid> -p:_DeviceName=:v2:udid=<udid>`.
+  `dotnet run` lists every simulator installed, and with no terminal to ask in, it stops unless it
+  is given one. The `Device` property is what its `--device` option sets, read by the iOS SDK 26.2
+  and later; `_DeviceName` is the one every SDK reads. The UDID is in upper case, as .NET for iOS
+  compares it.
+- The head takes the one booted iOS simulator, found with `xcrun simctl list devices --json` when
+  it starts, and logs its UDID; none, or several, stop the start with a message naming them.
+  `WithDevice` names one instead, by name, such as `iPhone 17`, which works on every Mac, or by
+  UDID, which only works on the Mac that created the simulator. The name or UDID is checked against
+  that list before the build, and the start fails when no simulator has it; a name on several
+  runtimes takes the booted one, else asks for a UDID. Booting it is out of scope.
 - The simulator shares the host's loopback, so an address there is written unchanged, over
   **`http` only**: the simulator does not trust the development certificate either. What is left
   out is logged as for Android. Names keep their case. A value with a backslash cannot be written:
@@ -620,7 +626,8 @@ another framework, with the address set by hand; a stable package cannot depend 
   are in the app, not in its launch, so an app an IDE starts gets them too. A variable of the same
   name set by the project is replaced, since the bundler refuses a name given twice. Neither the
   target nor the item is public: after the build, the build logic checks that the bundler's options
-  carry every value, and warns (`UNOASPIRE104`) naming the ones they do not.
+  carry every value, in the format of .NET 10 or of .NET 9, and warns (`UNOASPIRE104`) naming the
+  ones they do not.
 - A changed value changes the bundler's options, whose hash makes .NET for iOS run the trimmer
   again, so an incremental build carries it. Each AppHost run changes the telemetry relay id, so
   the first build of a run does that work once.
