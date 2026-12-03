@@ -162,9 +162,9 @@ An app started without Aspire registers no exporter, no instrumentation and no h
 
 When the gate is open: logs (formatted message and scopes), metrics (HttpClient and runtime) and
 traces (HttpClient). The service name comes from the `OTEL_SERVICE_NAME` Aspire injects, so each
-head appears under its resource name. A head the AppHost started with a dev server sends them
-through it (see *Telemetry through the dev server*); otherwise they go to the endpoint with
-`UseOtlpExporter()`.
+head appears under its resource name. A WebAssembly or Android head the AppHost started with a dev
+server sends them through it (see *Telemetry through the dev server*); a desktop head, or any app
+without one, sends them to the endpoint with `UseOtlpExporter()`.
 
 - **WebAssembly only through the dev server.** A browser exports only in a Debug build that has the
   bridge, behind the feature switch `Uno.Extensions.Aspire.DevServerTelemetry.IsSupported`, which
@@ -341,14 +341,17 @@ off, no dev server was added.
 
 ### Telemetry through the dev server
 
-Every head sends its telemetry to the dashboard over its dev server connection, so a browser and an
-emulator reach it too: the dashboard's OTLP endpoint speaks gRPC, which a browser cannot, and listens
-on the host's loopback, which an emulator cannot reach.
+A WebAssembly or Android head sends its telemetry to the dashboard over its dev server connection:
+the dashboard's OTLP endpoint speaks gRPC, which a browser cannot, and listens on the host's
+loopback, which an emulator cannot reach. A desktop head reaches the dashboard itself, so it exports
+there directly, and its telemetry does not depend on the dev server.
 
 - **App.** A Debug build of an app that uses the dev server compiles
   `Uno.Extensions.Aspire.TelemetryBridge.cs` from the client package's `buildTransitive` folder. Its
-  module initializer registers a send function with `DevServerTelemetry`, and asks the dev server to
-  load the add-in, again after each reconnection: the dev server loads add-ins per connection. When
+  module initializer hands the client a send function, through the app's `AppContext` data, so the
+  package adds no public type. It asks the dev server to load the add-in once per connection, since
+  the dev server loads add-ins per connection, and each export of the connection waits for that
+  request. A failure there stops nothing: the app starts without the bridge. When
   the app has a relay id, `UseAspire` points the OTLP exporters, over HTTP and protobuf, at a
   handler that queues each export and returns at once: on WebAssembly and Android the exporter blocks
   on the send, on WebAssembly from the logging call itself. A browser exports each log as it is
@@ -356,25 +359,27 @@ on the host's loopback, which an emulator cannot reach.
 - **Queue.** One sender passes the exports to the send function one at a time, in order, so the
   add-in is requested before the first export of each connection. Exports wait while the dev server
   is not connected, up to 4 MB, and the oldest are dropped past that. Consecutive exports of one
-  signal go as one frame, up to 256 KB: OTLP export requests concatenate into one. Exports still
-  queued when the process exits are lost.
+  signal go as one frame, up to 256 KB: OTLP export requests concatenate into one. An export that
+  fails while the dev server stays connected is dropped, not tried again. Exports still queued when
+  the process exits are lost.
 - **Dev server.** The add-in, `tools/devserver/Uno.Extensions.Aspire.DevServer.dll` in the client
   package, receives each export and posts it to the dashboard, framed for gRPC or as HTTP protobuf,
   as the head's `OTEL_EXPORTER_OTLP_PROTOCOL` says, with the dashboard's API key. It drops a frame
   whose relay id is not a bare GUID, whose signal is not `logs`, `traces` or `metrics`, or that has
-  no payload. It does not wait for the dashboard before handling the connection's next frame; with 16
-  exports already on their way it drops the next one, so a stalled dashboard does not pile them up.
-  It logs the first failure of each kind for a head as a warning, the rest at Debug.
-- **AppHost.** Each head gets a relay id, new for every run. Before the head builds, the AppHost
+  no payload or one over 4 MB. It posts to the dashboard directly, never through a proxy or a
+  redirect, since the request carries the key. It does not wait for the dashboard before handling the
+  connection's next frame; with 16 exports already on their way it drops the next one, so a stalled
+  dashboard does not pile them up. It logs the first failure of each kind as a warning, the rest at
+  Debug, whatever relay id the frame names, since the sender chooses it.
+- **AppHost.** Each WebAssembly or Android head gets a relay id, new for every run. Before the head
+  builds, the AppHost
   writes the OTLP endpoint, protocol and headers Aspire resolves for a resource that is never added
   to the model to `%LOCALAPPDATA%\Uno Platform\Aspire\telemetry\<relay id>.v1.json` (the user's local
   application data folder elsewhere), readable by the user only off Windows. It renews the file every
   minute and removes it when it stops; a starting AppHost removes the files no AppHost renewed for
-  five minutes, which a killed one left. The dashboard key never reaches a WebAssembly or Android
-  head; a desktop head gets it in its environment, as Aspire gives every process it starts. The
-  add-in reads only a file named by a well-formed relay id.
-- **Desktop** gets the relay id in its environment only when its dev server has a port; otherwise it
-  exports to the endpoint directly, as before.
+  five minutes, which a killed one left. When the endpoint cannot be resolved or the file written,
+  the head starts anyway, with a warning, and sends no telemetry. The dashboard key never reaches a
+  WebAssembly or Android head. The add-in reads only a file named by a well-formed relay id.
 - **WebAssembly and Android** get the relay id written into the app with `OTEL_SERVICE_NAME`, the
   head's name, and `OTEL_RESOURCE_ATTRIBUTES` with the instance id the dashboard knows the head by,
   so its telemetry shows under the head's resource. Aspire leaves both for its process launcher to

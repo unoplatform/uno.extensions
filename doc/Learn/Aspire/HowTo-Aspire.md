@@ -324,7 +324,7 @@ Kiota has its own retry handler. With `UseAspire()`, `AddKiotaClient` turns it o
 
 Telemetry is exported only when the app runs in the Development environment, which the AppHost sets on every head, and has somewhere to send it:
 
-* A head started by the AppHost with a dev server sends its telemetry through the dev server, which forwards it to the dashboard. This is how the WebAssembly and Android heads reach it, in Debug builds. The dashboard's key stays on your machine.
+* A WebAssembly or Android head started by the AppHost with a dev server sends its telemetry through the dev server, which forwards it to the dashboard, in Debug builds. The dashboard's key stays on your machine.
 * Otherwise the app sends it to the OTLP endpoint it is given (`OTEL_EXPORTER_OTLP_ENDPOINT`), which `AddDesktop()` does.
 
 An app started any other way registers no exporter and no instrumentation.
