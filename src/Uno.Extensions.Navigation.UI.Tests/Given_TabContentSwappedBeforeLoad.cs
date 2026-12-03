@@ -41,10 +41,12 @@ public class Given_TabContentSwappedBeforeLoad
 		Task<IHost>? initialization = null;
 		try
 		{
-			SwapBeforeLoadTabPage.NavigatedBeforeLoad = page => ReplaceLikeHotReload(page, swap, initialization);
+			SwapBeforeLoadTabPage.NavigatedBeforeLoad = page => swap.Replacing ??= ReplaceOnceAwaitedAsync(page, swap, initialization);
 			initialization = StartShellAsync(navigationRoot);
 
-			await WaitUntilAsync(() => swap.Replacement is not null, "the default tab's page was never navigated to");
+			await WaitUntilAsync(() => swap.Replacing is { IsCompleted: true }, "the default tab's page was never replaced");
+			await swap.Replacing!;
+			swap.WaitWasOnOriginal.Should().BeTrue("the scenario needs the page replaced while the navigation waits for it to load");
 			swap.OriginalWasLoaded.Should().BeFalse("the scenario needs the page replaced before it loads");
 			swap.NavigationWasInFlight.Should().BeTrue("the scenario needs the page replaced while its navigation is still waiting");
 			swap.NavigatorWasRehooked.Should().BeTrue("the swapped frame must be driven by a FrameNavigator for the re-hook to run");
@@ -131,25 +133,36 @@ public class Given_TabContentSwappedBeforeLoad
 	/// <summary>
 	/// What Uno's frame element update does for a hot-reloaded page: a fresh instance is
 	/// assigned to <c>Frame.Content</c>, then the navigation hot-reload handler re-hooks.
+	/// The swap waits until the navigator's load wait is on <paramref name="original"/>, so it
+	/// exercises that wait on every head, whatever order the dispatcher runs the two in.
 	/// </summary>
-	private static void ReplaceLikeHotReload(SwapBeforeLoadTabPage original, SwapRecord swap, Task<IHost>? initialization)
+	private static async Task ReplaceOnceAwaitedAsync(SwapBeforeLoadTabPage original, SwapRecord swap, Task<IHost>? initialization)
 	{
-		if (swap.Replacement is not null || original.Frame is not { } frame || !ReferenceEquals(frame.Content, original))
+		if (original.Frame is not { } frame || frame.Navigator() is not FrameNavigator navigator)
 		{
 			return;
 		}
 
+		var elapsed = Stopwatch.StartNew();
+		while (!ReferenceEquals(navigator.AwaitedContent, original) && !original.IsLoaded && elapsed.Elapsed < Timeout)
+		{
+			await Task.Yield();
+		}
+
+		if (!ReferenceEquals(frame.Content, original))
+		{
+			return;
+		}
+
+		swap.WaitWasOnOriginal = ReferenceEquals(navigator.AwaitedContent, original);
 		swap.OriginalWasLoaded = original.IsLoaded;
 		swap.NavigationWasInFlight = initialization is { IsCompleted: false };
 		var replacement = new SwapBeforeLoadTabPage();
 		frame.Content = replacement;
 		swap.Replacement = replacement;
 
-		if (frame.Navigator() is FrameNavigator navigator)
-		{
-			navigator.RehookCurrentViewAfterHotReload(new[] { typeof(SwapBeforeLoadTabPage) });
-			swap.NavigatorWasRehooked = true;
-		}
+		navigator.RehookCurrentViewAfterHotReload(new[] { typeof(SwapBeforeLoadTabPage) });
+		swap.NavigatorWasRehooked = true;
 	}
 
 	private static FrameView? FindDefaultTabHost(ContentControl navigationRoot)
@@ -201,6 +214,10 @@ public class Given_TabContentSwappedBeforeLoad
 		public bool NavigationWasInFlight { get; set; }
 
 		public bool NavigatorWasRehooked { get; set; }
+
+		public bool WaitWasOnOriginal { get; set; }
+
+		public Task? Replacing { get; set; }
 
 		public SwapBeforeLoadTabPage? Replacement { get; set; }
 	}
