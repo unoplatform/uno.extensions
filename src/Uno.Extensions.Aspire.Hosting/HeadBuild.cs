@@ -1,5 +1,4 @@
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
 using Aspire.Hosting.ApplicationModel;
 using Microsoft.Extensions.Logging;
 
@@ -28,9 +27,9 @@ internal static class HeadBuild
 		CancellationToken cancellationToken)
 	{
 		EnsureTheProjectTargetsIt(head);
-		var forwarded = WithDevServerPort(
-			await ArgumentsForTheBuildAsync(head, executionContext, logger, cancellationToken).ConfigureAwait(false),
-			await DevServerPortAsync(head, notifications, logger, cancellationToken).ConfigureAwait(false));
+		// Before the arguments are read: the head's run arguments carry the port.
+		await WaitForTheDevServerAsync(head, notifications, logger, cancellationToken).ConfigureAwait(false);
+		var forwarded = await ArgumentsForTheBuildAsync(head, executionContext, logger, cancellationToken).ConfigureAwait(false);
 
 		var buildLock = head.Project.BuildLock;
 		if (!await buildLock.WaitAsync(TimeSpan.Zero, cancellationToken).ConfigureAwait(false))
@@ -77,12 +76,11 @@ internal static class HeadBuild
 		return SelectBuildArguments(configuration.Arguments.Select(argument => argument.Value).ToList());
 	}
 
-	// A head built outside an AppHost run, by a test for example, does not wait.
-	private static async Task<int?> DevServerPortAsync(UnoHeadResource head, ResourceNotificationService notifications, ILogger logger, CancellationToken cancellationToken)
+	private static async Task WaitForTheDevServerAsync(UnoHeadResource head, ResourceNotificationService notifications, ILogger logger, CancellationToken cancellationToken)
 	{
-		if (head.Project.DevServer is not { IsStarting: true } devServer)
+		if (head.Project.DevServer is not { } devServer)
 		{
-			return null;
+			return;
 		}
 
 		if (!devServer.Port.IsCompleted)
@@ -93,20 +91,13 @@ internal static class HeadBuild
 
 		try
 		{
-			return await devServer.Port.WaitAsync(UnoDevServer.HeadWait, cancellationToken).ConfigureAwait(false);
+			await devServer.Port.WaitAsync(UnoDevServer.HeadWait, cancellationToken).ConfigureAwait(false);
 		}
 		catch (TimeoutException)
 		{
 			logger.LogWarning("The dev server did not start in time: '{Head}' is built without Hot Reload.", head.Name);
-			return null;
 		}
 	}
-
-	// First, so a port given with WithArgs wins.
-	internal static IReadOnlyList<string> WithDevServerPort(IReadOnlyList<string> arguments, int? port) =>
-		port is null
-			? arguments
-			: [$"-p:{UnoDevServer.PortProperty}={port.Value.ToString(CultureInfo.InvariantCulture)}", .. arguments];
 
 	// The options of dotnet build that change what it produces or where, in their joined (-p:A=1, -c:Release) and
 	// separate (-p A=1, -c Release) forms.

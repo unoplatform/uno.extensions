@@ -10,7 +10,7 @@ namespace Aspire.Hosting.ApplicationModel;
 internal sealed class UnoDevServerResource(string name, UnoProjectResource project, string? solutionDirectory) : Resource(name)
 {
 	private readonly TaskCompletionSource<int?> _port = new(TaskCreationOptions.RunContinuationsAsynchronously);
-	private volatile bool _isStarting;
+	private int _started;
 
 	/// <summary>
 	/// The first app of the solution: its restore gives the version of the uno.devserver CLI.
@@ -33,11 +33,9 @@ internal sealed class UnoDevServerResource(string name, UnoProjectResource proje
 	internal Task<int?> Port => _port.Task;
 
 	/// <summary>
-	/// Whether the AppHost run started looking for the dev server. A head built outside a run does not wait for a port.
+	/// Whether this call is the first: the first head of the run that starts starts the dev server.
 	/// </summary>
-	internal bool IsStarting => _isStarting;
-
-	internal void MarkStarting() => _isStarting = true;
+	internal bool MarkStarted() => Interlocked.Exchange(ref _started, 1) == 0;
 
 	internal void SetPort(int? port) => _port.TrySetResult(port);
 }

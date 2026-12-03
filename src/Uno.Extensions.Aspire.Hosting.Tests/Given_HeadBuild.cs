@@ -39,15 +39,16 @@ public class Given_HeadBuild
 		""";
 
 	// The dev server is added but not started: the test sets its port.
-	private (DistributedApplication App, UnoDesktopResource Head) CreateAppWithDevServer()
+	private (DistributedApplication App, UnoDesktopResource Head) CreateAppWithDevServer(Action<IResourceBuilder<UnoDesktopResource>>? configure = null)
 	{
 		_solution = new TestSolution(RecordsThePort);
 		var builder = _solution.CreateBuilder();
 		builder.Configuration[UnoDevServer.EnabledSetting] = "true";
 		builder.Configuration["DcpPublisher:CliPath"] = "dcp";
 		builder.Configuration["DcpPublisher:DashboardPath"] = "dashboard";
-		var head = builder.AddUnoProject("app", _solution.ProjectPath).AddDesktop().Resource;
-		return (builder.Build(), head);
+		var head = builder.AddUnoProject("app", _solution.ProjectPath).AddDesktop();
+		configure?.Invoke(head);
+		return (builder.Build(), head.Resource);
 	}
 
 	private string ReadMarker() => File.ReadAllText(Path.Join(_solution!.AppFolder, "marker.txt")).Trim();
@@ -203,7 +204,8 @@ public class Given_HeadBuild
 	{
 		var (app, head) = CreateAppWithDevServer();
 		await using var _ = app;
-		head.Project.DevServer!.MarkStarting();
+		// Keeps the head from starting the real one.
+		head.Project.DevServer!.MarkStarted();
 		head.Project.DevServer.SetPort(5000);
 
 		await StartAsync(app, head);
@@ -216,7 +218,8 @@ public class Given_HeadBuild
 	{
 		var (app, head) = CreateAppWithDevServer();
 		await using var _ = app;
-		head.Project.DevServer!.MarkStarting();
+		// Keeps the head from starting the real one.
+		head.Project.DevServer!.MarkStarted();
 
 		var start = StartAsync(app, head);
 		using (var timeout = new CancellationTokenSource(WaitTimeout))
@@ -231,17 +234,15 @@ public class Given_HeadBuild
 	}
 
 	[TestMethod]
-	public void When_TheDevServerPortIsKnown_Then_TheBuildGetsItBeforeTheHeadsOwnArguments()
+	public async Task When_TheHeadIsGivenAPort_Then_ItWinsOverTheDevServers()
 	{
-		var arguments = HeadBuild.WithDevServerPort(["-p:UnoRemoteControlPort=6000"], 5000);
+		var (app, head) = CreateAppWithDevServer(head => head.WithArgs("-p:UnoRemoteControlPort=6000"));
+		await using var _ = app;
+		head.Project.DevServer!.MarkStarted();
+		head.Project.DevServer.SetPort(5000);
 
-		// A port given with WithArgs comes last, so it wins.
-		arguments.Should().Equal("-p:UnoRemoteControlPort=5000", "-p:UnoRemoteControlPort=6000");
-	}
+		await StartAsync(app, head);
 
-	[TestMethod]
-	public void When_NoDevServerIsAvailable_Then_TheBuildArgumentsAreUnchanged()
-	{
-		HeadBuild.WithDevServerPort(["-c", "Debug"], null).Should().Equal("-c", "Debug");
+		ReadMarker().Should().Be("port=6000");
 	}
 }

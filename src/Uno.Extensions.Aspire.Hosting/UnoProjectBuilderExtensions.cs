@@ -217,6 +217,11 @@ public static class UnoProjectBuilderExtensions
 				writeClientEnvironment = () => ClientEnvironment.Write(head, resolved, logger);
 			}
 
+			if (head.Project.DevServer is { } devServer)
+			{
+				UnoDevServer.EnsureStarted(devServer, @event.Services);
+			}
+
 			var notifications = @event.Services.GetRequiredService<ResourceNotificationService>();
 			await HeadBuild.RunAsync(head, notifications, executionContext, logger, writeClientEnvironment, cancellationToken).ConfigureAwait(false);
 

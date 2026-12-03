@@ -33,7 +33,7 @@ public class Given_UnoDevServer
 			{
 			  "selectedSolutionPath": "C:\\src\\MyApp.sln",
 			  "hostPath": "C:\\packages\\host.exe",
-			  "activeServers": [ { "processId": 42, "port": 5000, "parentProcessId": 7, "solutionPath": "C:\\src\\MyApp.sln", "startTime": "2026-01-01T00:00:00Z" } ]
+			  "activeServers": [ { "processId": 42, "port": 5000, "parentProcessId": 7, "solutionPath": "C:\\src\\MyApp.sln" } ]
 			}
 			""";
 
@@ -42,7 +42,7 @@ public class Given_UnoDevServer
 		discovery.Should().NotBeNull();
 		discovery!.SelectedSolutionPath.Should().Be(@"C:\src\MyApp.sln");
 		discovery.ActiveServers.Should().ContainSingle().Which.Should().Be(
-			new DevServerActiveServer(42, 5000, 7, @"C:\src\MyApp.sln", new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)));
+			new DevServerActiveServer(42, 5000, 7, @"C:\src\MyApp.sln"));
 	}
 
 	[TestMethod]
@@ -58,7 +58,7 @@ public class Given_UnoDevServer
 		var running = new DevServerActiveServer(42, 5000, 7, solution.ToUpperInvariant());
 		var discovery = new DevServerDiscovery(solution, [new DevServerActiveServer(1, 4000, 7, Path.Join(_root, "Other.sln")), running]);
 
-		UnoDevServer.FindRunning(discovery).Should().Be(running);
+		UnoDevServer.FindRunning(discovery, _ => true).Should().Be(running);
 	}
 
 	[TestMethod]
@@ -67,7 +67,7 @@ public class Given_UnoDevServer
 		var solution = Path.Join(_root, "MyApp.sln");
 		var discovery = new DevServerDiscovery(solution, [new DevServerActiveServer(42, null, 7, solution)]);
 
-		UnoDevServer.FindRunning(discovery).Should().BeNull();
+		UnoDevServer.FindRunning(discovery, _ => true).Should().BeNull();
 	}
 
 	[TestMethod]
@@ -75,7 +75,7 @@ public class Given_UnoDevServer
 	{
 		var discovery = new DevServerDiscovery(null, [new DevServerActiveServer(42, 5000, 7, Path.Join(_root, "MyApp.sln"))]);
 
-		UnoDevServer.FindRunning(discovery).Should().BeNull();
+		UnoDevServer.FindRunning(discovery, _ => true).Should().BeNull();
 	}
 
 	[TestMethod]
@@ -110,16 +110,42 @@ public class Given_UnoDevServer
 	}
 
 	[TestMethod]
-	[DataRow(-4, true)]
-	[DataRow(-60, true)]
-	[DataRow(1, true)]
-	[DataRow(10, false)]
-	public void When_TheDevServerRegisteredAfterStartingUp_Then_ItsProcessIsStillRecognized(int processStartedSecondsAfterRegistering, bool recognized)
+	[DataRow(7, false, DisplayName = "Its parent is gone")]
+	[DataRow(0, true, DisplayName = "It has no parent")]
+	public void When_TheCliIsAboutToReplaceTheServer_Then_ItIsNotUsed(int parentProcessId, bool parentRuns)
 	{
-		var registeredAt = new DateTimeOffset(2026, 1, 1, 10, 0, 0, TimeSpan.Zero);
+		var solution = Path.Join(_root, "MyApp.sln");
+		var discovery = new DevServerDiscovery(solution, [new DevServerActiveServer(42, 5000, parentProcessId, solution)]);
 
-		UnoDevServer.IsTheRegisteredProcess(registeredAt.UtcDateTime.AddSeconds(processStartedSecondsAfterRegistering), registeredAt)
-			.Should().Be(recognized);
+		UnoDevServer.FindRunning(discovery, _ => parentRuns).Should().BeNull();
+	}
+
+	[TestMethod]
+	[Timeout(60_000)]
+	public async Task When_TheCliFails_Then_TheDevServerIsUnavailableWithoutWaitingForTheRegistration()
+	{
+		// dotnet fails at once on a project that does not exist, as a CLI that cannot start the dev server does.
+		var (running, problem) = await UnoDevServer.StartOrReuseAsync("7.0.29", _root, new ListLogger(), CancellationToken.None, _ => ["msbuild", "missing.proj"]);
+
+		running.Should().BeNull();
+		problem.Should().Contain("could not start the dev server");
+	}
+
+	[TestMethod]
+	public async Task When_NoHeadStarts_Then_TheDevServerDoesNotStart()
+	{
+		File.WriteAllText(Path.Join(_root, "MyApp.sln"), "");
+		var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOptions { Args = [], ProjectDirectory = _root });
+		builder.Configuration["DcpPublisher:CliPath"] = "dcp";
+		builder.Configuration["DcpPublisher:DashboardPath"] = "dashboard";
+		var devServer = AddProject(builder, "app").DevServer!;
+		await using var app = builder.Build();
+
+		await app.Services.GetRequiredService<IDistributedApplicationEventing>()
+			.PublishAsync(new BeforeStartEvent(app.Services, app.Services.GetRequiredService<DistributedApplicationModel>()));
+
+		devServer.MarkStarted().Should().BeTrue("no head started it");
+		devServer.Port.IsCompleted.Should().BeFalse();
 	}
 
 	[TestMethod]
@@ -164,16 +190,15 @@ public class Given_UnoDevServer
 			  "selectedSolutionPath": "C:\\src\\MyApp.sln",
 			  "activeServers": [
 			    { "processId": 41, "solutionPath": "C:\\src\\MyApp.sln" },
-			    { "processId": 42, "port": 5000, "solutionPath": "C:\\src\\MyApp.sln", "startTime": "2026-01-01T10:00:00Z" }
+			    { "processId": 42, "port": 5000, "parentProcessId": 7, "solutionPath": "C:\\src\\MyApp.sln" }
 			  ]
 			}
 			""";
 
-		var running = UnoDevServer.FindRunning(UnoDevServer.ParseDiscovery(output)!);
+		var running = UnoDevServer.FindRunning(UnoDevServer.ParseDiscovery(output)!, _ => true);
 
 		running.Should().NotBeNull();
 		running!.ProcessId.Should().Be(42);
-		running.StartTime.Should().Be(new DateTimeOffset(2026, 1, 1, 10, 0, 0, TimeSpan.Zero));
 	}
 
 	[TestMethod]
@@ -203,8 +228,7 @@ public class Given_UnoDevServer
 		var devServer = AddProject(builder, "app", projectContent: RestoresWithoutIt).DevServer!;
 		await using var app = builder.Build();
 
-		await app.Services.GetRequiredService<IDistributedApplicationEventing>()
-			.PublishAsync(new BeforeStartEvent(app.Services, app.Services.GetRequiredService<DistributedApplicationModel>()));
+		UnoDevServer.EnsureStarted(devServer, app.Services);
 
 		using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
 		var state = await app.Services.GetRequiredService<ResourceNotificationService>().WaitForResourceAsync(
@@ -214,7 +238,6 @@ public class Given_UnoDevServer
 		state.Snapshot.Properties.Should().Contain(property =>
 			property.Name == "Reason" && ((string)property.Value!).Contains("does not use the Uno.Sdk"));
 		(await devServer.Port.WaitAsync(TimeSpan.FromSeconds(10))).Should().BeNull();
-		devServer.IsStarting.Should().BeTrue();
 	}
 
 	[TestMethod]

@@ -58,7 +58,8 @@ internal static class DotnetCommand
 	}
 
 	/// <summary>
-	/// Starts <c>dotnet</c> without waiting for it. The returned task ends with the output.
+	/// Starts <c>dotnet</c> without waiting for it. The returned task ends with the output. The callbacks must not throw:
+	/// the output would stop being read.
 	/// </summary>
 	internal static (Process Process, Task Forwarding) Start(
 		IEnumerable<string> arguments,
@@ -95,11 +96,16 @@ internal static class DotnetCommand
 	/// </summary>
 	internal static void StopProcess(Process process) => Stop(process, entireProcessTree: false);
 
-	// Fire and forget: forwarding never throws.
 	internal static async Task DisposeWhenTheOutputEndsAsync(Process process, Task forwarding)
 	{
-		await forwarding.ConfigureAwait(false);
-		process.Dispose();
+		try
+		{
+			await forwarding.ConfigureAwait(false);
+		}
+		finally
+		{
+			process.Dispose();
+		}
 	}
 
 	private static void Stop(Process process, bool entireProcessTree)
