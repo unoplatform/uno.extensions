@@ -108,6 +108,41 @@ public class Given_FeedView : FeedTests
 	}
 
 	[TestMethod]
+	public async Task When_SourceChangedFromCancellableStream_Then_ItsCancellationIsNotRendered()
+	{
+		var isEnumerating = false;
+		var stream = Feed.AsyncEnumerable<int>(Enumerate);
+		var state = Reactive.State.Value(this, () => 2);
+		var sut = new FeedView { Source = stream };
+		await UIHelper.Load(sut, CT);
+		await UIHelper.WaitFor(() => isEnumerating, CT);
+
+		sut.Source = state;
+		await UIHelper.WaitFor(() => sut.State.Data is 2, CT);
+		await UIHelper.WaitFor(() => !isEnumerating, CT);
+
+		// The cancelled source still yields an error message, after the swap: nothing signals when it went through, so give it the default timeout.
+		var errorShown = async () => await UIHelper.WaitFor(() => sut.State.Error is not null, CT);
+		await errorShown.Should().ThrowAsync<TimeoutException>("the error comes from the cancellation of the previous source");
+		sut.State.Data.Should().Be(2);
+
+		async IAsyncEnumerable<int> Enumerate([EnumeratorCancellation] CancellationToken ct)
+		{
+			isEnumerating = true;
+			try
+			{
+				// Feed.AsyncEnumerable turns the cancellation into an error message.
+				await Task.Delay(Timeout.Infinite, ct);
+			}
+			finally
+			{
+				isEnumerating = false;
+			}
+			yield break;
+		}
+	}
+
+	[TestMethod]
 	public async Task When_UnloadedAndLoadedAgain_Then_RendersNewValues()
 	{
 		var src = Reactive.State.Value(this, () => 1);
@@ -162,6 +197,7 @@ public class Given_FeedView : FeedTests
 
 		await src.SetAsync(3, CT);
 		await UIHelper.WaitFor(() => page.FeedView.State.Data is 3, CT);
+		loadable.IsExecuting.Should().BeFalse();
 	}
 
 	/// <summary>

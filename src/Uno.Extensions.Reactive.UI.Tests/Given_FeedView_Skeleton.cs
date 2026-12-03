@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -136,13 +136,40 @@ public class Given_FeedView_Skeleton : FeedTests
 		await UIHelper.WaitFor(() => !some.IsLoading, CT);
 	}
 
+	[TestMethod]
+	public async Task When_UnloadedWhileRefreshingAndStateLoadedMeanwhile_Then_LiveContentUncoveredOnReload()
+	{
+		var loader = new Loader();
+		var state = Reactive.State.FromFeed(this, loader.Feed);
+		var sut = await Setup(loader, source: state);
+		var some = GetPart<SkeletonView>(sut, SomePresenter);
+		await CompleteLoad(loader, some, People);
+		loader.Reset();
+		sut.Refresh.Execute(null);
+		await UIHelper.WaitFor(() => some.IsLoading, CT);
+
+		var parent = (Panel)sut.Parent;
+		var unloaded = false;
+		sut.Unloaded += (_, _) => unloaded = true;
+		parent.Children.Remove(sut);
+		await UIHelper.WaitFor(() => unloaded, CT);
+		loader.Complete(["Sam"]);
+		await UIHelper.WaitFor(async ct => await state.Value(ct) is ["Sam"], CT);
+		var loaded = false;
+		sut.Loaded += (_, _) => loaded = true;
+		parent.Children.Add(sut);
+		await UIHelper.WaitFor(() => loaded, CT);
+
+		await UIHelper.WaitFor(() => !some.IsLoading && GetListView(some)?.Items.Cast<string>().SequenceEqual(["Sam"]) is true, CT);
+	}
+
 	private async Task CompleteLoad(Loader loader, SkeletonView some, string[] people)
 	{
 		loader.Complete(people);
 		await UIHelper.WaitFor(() => some.Visibility is Visibility.Visible && GetListView(some)?.Items.Cast<string>().SequenceEqual(people) is true, CT);
 	}
 
-	private async Task<FeedView> Setup(Loader loader, int? placeholderCount = null)
+	private async Task<FeedView> Setup(Loader loader, int? placeholderCount = null, IFeed<string[]>? source = null)
 	{
 		var sut = (FeedView)XamlReader.Load(
 			"""
@@ -176,7 +203,7 @@ public class Given_FeedView_Skeleton : FeedTests
 			Skeleton.SetPlaceholderCount(sut, count);
 		}
 		// Source comes from the inherited DataContext, as on an MVUX page.
-		await UIHelper.Load(new Grid { Resources = resources, DataContext = new FeedHost(loader.Feed), Children = { sut } }, CT);
+		await UIHelper.Load(new Grid { Resources = resources, DataContext = new FeedHost(source ?? loader.Feed), Children = { sut } }, CT);
 
 		return sut;
 	}
