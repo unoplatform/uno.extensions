@@ -283,20 +283,23 @@ work; the AppHost only runs it and reads the result.
 
 - **Which CLI.** The app's `UnoVersion`, which the Uno.Sdk sets: its `Uno.WinUI.DevServer` package
   and the CLI are released with that version, the CLI picks its dev server by it, and another
-  version may not know the options or the dev server of that release. Before any head builds, the
-  AppHost restores the app, under its build lock, since the CLI finds the dev server in the NuGet
-  cache only, then reads the property. The restore is a no-op once done. An app without the Uno.Sdk
+  version may not know the options or the dev server of that release. Before the first head builds,
+  the AppHost restores the app, under its build lock, since the CLI finds the dev server in the NuGet
+  cache only, then reads the property. Both get ten minutes together. The restore is a no-op once
+  done. An app without the Uno.Sdk
   gets no dev server, and a value that is not a package version is not passed to the CLI.
 - **Where.** In the first folder above the app's project that holds a solution: the CLI looks for a
   solution in its working folder only, and a dev server serves a solution. An app in no solution
   gets none.
-- **Reuse or start.** Before any resource starts, the AppHost runs the CLI's `start` command with
-  the AppHost as the parent process. The CLI reuses the dev server already running for the
+- **Reuse or start.** When the first head of the solution starts, the AppHost runs the CLI's
+  `start` command with the AppHost as the parent process. An AppHost run where no head starts, a
+  test run for example, starts nothing. The CLI reuses the dev server already running for the
   solution, an IDE's for example, so the IDE's tools see the heads, and replaces one whose parent
-  process is gone. Otherwise it starts one that stops with the AppHost, even a killed one. The
-  AppHost does not wait for the CLI, which may return or stay to relay the dev server's output: it
-  reads the port from `uno.devserver disco --json`, retrying for two minutes while the dev server
-  registers.
+  process is gone or that has none. Otherwise it starts one that stops with the AppHost, even a
+  killed one. The AppHost does not wait for the CLI, which may return or stay to relay the dev
+  server's output: it reads the port from `uno.devserver disco --json`, retrying for two minutes
+  while the dev server registers. It never takes a dev server the CLI is about to replace, such as
+  the one of an AppHost that was just stopped and started again.
 - **Stop.** The AppHost never stops a dev server itself. One it started notices the AppHost is gone,
   stops within seconds and removes its registration; one it reused keeps running.
 - **In the dashboard** it is `uno-devserver`: *Running*, with its port, its process and who started
@@ -305,8 +308,8 @@ work; the AppHost only runs it and reads the result.
   `uno-devserver-2`, and so on. A head shows *Waiting for dev server* until the port is known.
 - **Port.** A head's build gets `-p:UnoRemoteControlPort=<port>`, the property an IDE sets through
   `.csproj.user`. The Uno.Sdk turns it into the addresses the app connects to, for every head. It
-  overrides a value set in the project, and it is the first build argument, so a port given with
-  `WithArgs` wins. A head waits up to 15 minutes for the port, then builds without one, and that run
+  overrides a value set in the project, and it comes before the head's own arguments, so a port given
+  with `WithArgs` wins. A head waits up to 15 minutes for the port, then builds without one, and that run
   has no Hot Reload.
 - **Off.** The AppHost setting `Uno:DevServer:Enabled` set to `false`
   (`Uno__DevServer__Enabled=false` as an environment variable) adds no dev server: heads are built as
@@ -319,7 +322,9 @@ work; the AppHost only runs it and reads the result.
 - An IDE opened after the AppHost starts a dev server of its own: the heads keep the AppHost's for
   that run. A dev server the AppHost started stops with it, even if an IDE uses it meanwhile.
 - A CLI that cannot start the dev server, or whose output the AppHost does not recognize, leaves the
-  dev server *Unavailable* with its version in the reason.
+  dev server *Unavailable* with its version in the reason. A CLI that fails is reported as soon as it
+  exits, not after the two minutes. One still running when the two minutes end is stopped, so it
+  starts no dev server nobody uses.
 - The CLI relays the output of a dev server it starts while it runs: the dev server's later log
   lines are not in the dashboard.
 

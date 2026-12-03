@@ -120,7 +120,7 @@ Aspire's `AddProject` does not accept a project that targets several frameworks.
 
     The dashboard opens, the API starts, and the app starts once the API is ready. Each head is built before it starts: it shows as **Building**, or as **Queued** while another head of the app builds, since heads share the project's `obj` folder. Its build output is in its console log.
 
-* Hot Reload works with or without an IDE. The heads use the dev server an IDE already runs for the solution, or the AppHost starts one with the `uno.devserver` tool. It is the `uno-devserver` resource in the dashboard. A head shows **Waiting for dev server** until it is ready.
+* Hot Reload works with or without an IDE. The heads use the dev server an IDE already runs for the solution, or the AppHost starts one with the `uno.devserver` tool when the first head starts. It is the `uno-devserver` resource in the dashboard. A head shows **Waiting for dev server** until it is ready.
 * The dev server accepts connections from your network, and on Windows its first start can ask to add a firewall rule. To run without it, for example offline or in CI, set `Uno__DevServer__Enabled=false` in the AppHost's environment, or `"Uno": { "DevServer": { "Enabled": false } }` in its `appsettings.json`.
 
 ### If the app does not start
