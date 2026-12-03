@@ -229,11 +229,29 @@ public static class FrameworkElementExtensions
 		TypedEventHandler<FrameworkElement, object>? loading = null;
 		SizeChangedEventHandler? sizeChanged = null;
 
+		void Detach()
+		{
+			element.Loaded -= loaded;
+			element.Loading -= loading;
+			element.LayoutUpdated -= layoutChanged;
+			element.SizeChanged -= sizeChanged;
+		}
+
 		CancellationTokenRegistration? rego = null;
 		Action timeoutAction = () =>
 		{
 			rego?.Dispose();
 			completion.TrySetCanceled(cancellationToken);
+
+			// A timeout cancels from a timer thread; the handlers are removed on the element's thread.
+			if (element.DispatcherQueue is { HasThreadAccess: false } queue)
+			{
+				queue.TryEnqueue(Detach);
+			}
+			else
+			{
+				Detach();
+			}
 		};
 
 		rego = cancellationToken.Register(timeoutAction);
@@ -249,10 +267,7 @@ public static class FrameworkElementExtensions
 				completion.TrySetResult(true);
 #pragma warning restore CS8625 // Cannot convert null literal to non-nullable reference type.
 
-				element.Loaded -= loaded;
-				element.Loading -= loading;
-				element.LayoutUpdated -= layoutChanged;
-				element.SizeChanged -= sizeChanged;
+				Detach();
 			}
 		};
 

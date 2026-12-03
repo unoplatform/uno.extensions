@@ -660,26 +660,50 @@ public class FrameNavigator : ControlNavigator<Frame>, IStackNavigator
 	// A replaced source is not disposed: it holds no timer or wait handle, and waits may still be unwinding.
 	private CancellationTokenSource _contentReplaced = new();
 
+	/// <summary>The content the most recent load wait is on, or <see langword="null"/> when none is pending.</summary>
+	internal FrameworkElement? AwaitedContent { get; private set; }
+
 	protected override async Task CheckLoadedAsync()
 	{
-		while (_content is { } awaited)
+		while (true)
 		{
-			var loaded = await awaited.EnsureLoadedWhileHostAttached(Region.View, _contentReplaced.Token);
-
-			if (ReferenceEquals(awaited, _content))
+			// The source is read before the content because the wait may start off the UI thread: a
+			// re-hook landing between the two reads cancels this source, and the wait is repeated below.
+			var replaced = _contentReplaced;
+			if (_content is not { } awaited)
 			{
-				if (!loaded && Logger.IsEnabled(LogLevel.Debug))
-				{
-					Logger.LogDebugMessage($"Stopped waiting for '{awaited.GetType().Name}' to load for route '{Route?.Base}'");
-				}
-
 				return;
 			}
 
-			if (Logger.IsEnabled(LogLevel.Debug))
+			AwaitedContent = awaited;
+			var loaded = await awaited.EnsureLoadedWhileHostAttached(Region.View, replaced.Token);
+			if (ReferenceEquals(AwaitedContent, awaited))
 			{
-				Logger.LogDebugMessage($"Frame content for route '{Route?.Base}' changed from '{awaited.GetType().Name}' to '{_content?.GetType().Name}' while waiting for it to load; waiting for the current content");
+				AwaitedContent = null;
 			}
+
+			if (!ReferenceEquals(awaited, _content))
+			{
+				if (Logger.IsEnabled(LogLevel.Debug))
+				{
+					Logger.LogDebugMessage($"Frame content for route '{Route?.Base}' changed from '{awaited.GetType().Name}' to '{_content?.GetType().Name}' while waiting for it to load; waiting for the current content");
+				}
+
+				continue;
+			}
+
+			if (!loaded && !ReferenceEquals(replaced, _contentReplaced))
+			{
+				// The current content was awaited with a source a re-hook has since replaced.
+				continue;
+			}
+
+			if (!loaded && Logger.IsEnabled(LogLevel.Debug))
+			{
+				Logger.LogDebugMessage($"Stopped waiting for '{awaited.GetType().Name}' to load for route '{Route?.Base}'");
+			}
+
+			return;
 		}
 	}
 
@@ -726,6 +750,11 @@ public class FrameNavigator : ControlNavigator<Frame>, IStackNavigator
 
 		_content = current;
 
+		// Swapped together with the content, so a wait that starts during the re-hook (the view-model
+		// refresh can run inline and navigate) gets the new source. Only the old one is cancelled below.
+		var replaced = _contentReplaced;
+		_contentReplaced = new();
+
 		if (current is Page page)
 		{
 			// Mirror EnsurePageLoaded for the externally created instance: the region name
@@ -742,8 +771,6 @@ public class FrameNavigator : ControlNavigator<Frame>, IStackNavigator
 
 		// Last: a wait that gives up must find the replacement re-hooked. Queued, so the navigation
 		// it resumes does not run inside the hot-reload element-update walk.
-		var replaced = _contentReplaced;
-		_contentReplaced = new();
 		if (!Dispatcher.TryEnqueue(replaced.Cancel))
 		{
 			replaced.Cancel();
