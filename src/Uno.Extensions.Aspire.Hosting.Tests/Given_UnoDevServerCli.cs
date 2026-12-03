@@ -68,7 +68,7 @@ public class Given_UnoDevServerCli
 		File.WriteAllText(Cli, FakeCli);
 
 		// The first run builds it, so the runs of a test only start it.
-		var exitCode = await DotnetCommand.RunAsync(["run", Cli], _cliFolder, TimeSpan.FromMinutes(3), _ => { }, _ => { }, CancellationToken.None);
+		var exitCode = await ChildProcess.RunAsync(["run", Cli], _cliFolder, TimeSpan.FromMinutes(3), _ => { }, _ => { }, CancellationToken.None);
 		exitCode.Should().Be(0);
 	}
 

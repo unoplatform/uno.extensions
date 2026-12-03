@@ -6,7 +6,7 @@ namespace Aspire.Hosting;
 /// <summary>
 /// Runs <c>dotnet</c>, or another command, forwarding its output line by line.
 /// </summary>
-internal static class DotnetCommand
+internal static class ChildProcess
 {
 	private const string Dotnet = "dotnet";
 

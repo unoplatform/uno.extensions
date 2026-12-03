@@ -121,7 +121,7 @@ internal static class IOSSimulators
 		int? exitCode;
 		try
 		{
-			exitCode = await DotnetCommand.RunAsync(
+			exitCode = await ChildProcess.RunAsync(
 				Xcrun,
 				["simctl", "list", "devices", "--json"],
 				Environment.CurrentDirectory,
