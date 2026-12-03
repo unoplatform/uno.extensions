@@ -202,13 +202,21 @@ Runtime tests on the desktop head (`Given_FeedView`, `Given_FeedView_Skeleton`):
 | `When_UnloadedAndLoadedAgain_Then_RendersNewValues` | passes (via the leak) | passes |
 | `When_SourceClearedAndRestored_Then_RendersNewValues` | passes (via the leak) | passes |
 | `When_CachedPageNavigatedAwayAndBack_Then_RendersValuesSetMeanwhileAndAfter` | passes (via the leak) | passes |
-| `When_SourceChangedFromCancellableStream_Then_ItsCancellationIsNotRendered` | passes (old source never stopped) | passes |
-| `When_UnloadedWhileRefreshingAndStateLoadedMeanwhile_Then_LiveContentUncoveredOnReload` | passes (via the leak) | passes |
 
 The last three go red with only the context disposal, so they guard the clearing of `_subscription`. The cached-page
 test also asserts the loading flag never turns on when coming back; it failed until the loading-flag change.
-The last two were added after review: both fail with the rest of the fix but without the disposed-subscription guard
-and the first-message states.
+
+Added after review, against `main`, the first version of this fix (737514d75) and the final one:
+
+| Test | `main` | 737514d75 | Final |
+|---|---|---|---|
+| `When_SourceChangedFromCancellableStream_Then_ItsCancellationIsNotRendered` | fails (old source never stopped) | fails (error rendered, data replaced) | passes |
+| `When_UnloadedWhileRefreshingAndStateLoadedMeanwhile_Then_LiveContentUncoveredOnReload` | passes (via the leak) | fails (skeleton stays) | passes |
+| `When_SourceChangedFromFailedFeed_Then_ErrorCleared` | fails | fails | passes |
+| `When_SourceClearedAndRestoredBeforeData_Then_StillLoading` | fails | fails | passes |
+
+The last two were also broken on `main`: the error of a previous source stayed shown, and clearing then restoring the
+same `Source` before its data arrived cleared the loading flag for good.
 
 Manual check: the Playground's "FeedView reload (cached page)" page (`FeedViewReloadPage`, `NavigationCacheMode=Required`,
 navigated with Uno.Extensions navigation). Changing the state while on another page and coming back shows the new value

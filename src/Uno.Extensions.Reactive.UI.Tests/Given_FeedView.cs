@@ -143,6 +143,38 @@ public class Given_FeedView : FeedTests
 	}
 
 	[TestMethod]
+	public async Task When_SourceChangedFromFailedFeed_Then_ErrorCleared()
+	{
+		var failed = Feed.Async<int>(async ct => throw new InvalidOperationException("Load failed."));
+		var sut = new FeedView { Source = failed };
+		await UIHelper.Load(sut, CT);
+		var errorRoot = UIHelper.GetChildren<FrameworkElement>(sut).Single(elt => elt.Name == "ErrorRoot");
+		await UIHelper.WaitFor(() => errorRoot.Visibility is Visibility.Visible, CT);
+
+		sut.Source = Reactive.State.Value(this, () => 2);
+
+		await UIHelper.WaitFor(() => sut.State.Data is 2 && errorRoot.Visibility is Visibility.Collapsed, CT);
+	}
+
+	[TestMethod]
+	public async Task When_SourceClearedAndRestoredBeforeData_Then_StillLoading()
+	{
+		var pending = new TaskCompletionSource<int>();
+		var feed = Feed.Async(async ct => await pending.Task);
+		var sut = new FeedView { Source = feed };
+		var loadable = (ILoadable)sut;
+		await UIHelper.Load(sut, CT);
+		await UIHelper.WaitFor(() => loadable.IsExecuting, CT);
+
+		sut.Source = null;
+		sut.Source = feed;
+
+		loadable.IsExecuting.Should().BeTrue("nothing of the feed has been shown yet");
+		pending.SetResult(1);
+		await UIHelper.WaitFor(() => sut.State.Data is 1 && !loadable.IsExecuting, CT);
+	}
+
+	[TestMethod]
 	public async Task When_UnloadedAndLoadedAgain_Then_RendersNewValues()
 	{
 		var src = Reactive.State.Value(this, () => 1);
