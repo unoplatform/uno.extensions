@@ -126,6 +126,22 @@ public class Given_AppBuildLogic
 	}
 
 	[TestMethod]
+	public async Task When_AndroidValueHasMSBuildCharacters_Then_ItsEnvironmentFileCarriesItUnchanged()
+	{
+		// A backslash included: MSBuild on macOS and Linux turns one in an item into a slash unless it is escaped.
+		const string value = "a;b$(c)%d'e&<\">@f*?\\g";
+		var builder = _solution.CreateBuilder();
+		var android = _solution.AddAndroidEmulator(builder)
+			.WithEnvironment("Name", value)
+			.WithClientEnvironment("Name");
+		await TestSolution.WriteClientEnvironmentAsync(builder, android.Resource);
+
+		var (environment, _) = await BuildAppAsync($"TargetFramework={TestSolution.AndroidTargetFramework}", AndroidTarget);
+
+		environment.Should().Equal($"NAME={value}");
+	}
+
+	[TestMethod]
 	public async Task When_AndroidSdkIgnoresTheValues_Then_TheBuildWarns()
 	{
 		var builder = _solution.CreateBuilder();

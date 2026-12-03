@@ -277,12 +277,13 @@ internal static partial class BakedEnvironment
 		}
 	}
 
+	// A backslash too: MSBuild on macOS and Linux turns an unescaped one in an item into a slash, taking it for a path.
 	private static string EscapeForMSBuild(string value)
 	{
 		var escaped = new StringBuilder(value.Length);
 		foreach (var character in value)
 		{
-			if ("%*?@$();'".Contains(character))
+			if ("%*?@$();'\\".Contains(character))
 			{
 				escaped.Append('%').Append(((int)character).ToString("X2"));
 			}
