@@ -29,21 +29,40 @@ public class Given_iOSSimulatorHead
 		ios.Resource.Name.Should().Be("app-ios");
 		var result = await ExecutionConfiguration.ResolveAsync(builder, ios.Resource);
 		result.Arguments.Select(argument => argument.Value).Should()
-			.Equal("run", "--project", _solution.ProjectPath, "-f", TestSolution.IOSTargetFramework, "--no-build", "--no-launch-profile", $"-p:Device={Udid}");
+			.Equal("run", "--project", _solution.ProjectPath, "-f", TestSolution.IOSTargetFramework, "--no-build", "--no-launch-profile", $"-p:Device={Udid}", $"-p:_DeviceName=:v2:udid={Udid}");
 		result.EnvironmentVariables.Should().NotContainKey("OTEL_EXPORTER_OTLP_ENDPOINT");
 		ios.Resource.Annotations.OfType<ExplicitStartupAnnotation>().Should().ContainSingle();
 		ios.Resource.Annotations.OfType<ManifestPublishingCallbackAnnotation>().Should().Equal(ManifestPublishingCallbackAnnotation.Ignore);
 	}
 
-	[TestMethod]
-	public void When_ADeviceIsNamed_Then_ItMustBeAUdid()
-	{
-		var builder = _solution.CreateBuilder();
-		var ios = _solution.AddiOSSimulator(builder);
+	private const string OtherUdid = "0B6C4E8A-5A1D-4F2E-9F3D-2C7B1E0A6D45";
 
-		ios.WithDevice(Udid).Resource.Device.Should().Be(Udid);
-		var withOption = () => ios.WithDevice("-p:Other=1");
-		withOption.Should().Throw<ArgumentException>().WithMessage("*not the UDID of a simulator*");
+	// iPhone 17 on two runtimes, one of them booted.
+	private const string Simulators = $$"""
+		{
+		  "devices": {
+		    "com.apple.CoreSimulator.SimRuntime.iOS-26-0": [ { "udid": "{{OtherUdid}}", "name": "iPhone 17", "state": "Shutdown" } ],
+		    "com.apple.CoreSimulator.SimRuntime.iOS-27-1": [ { "udid": "{{Udid}}", "name": "iPhone 17", "state": "Booted" }, { "udid": "{{OtherUdid}}0", "name": "iPad", "state": "Shutdown" } ]
+		  }
+		}
+		""";
+
+	[TestMethod]
+	[DataRow("iPhone 17", Udid, DisplayName = "By name, the booted one")]
+	[DataRow("0b6c4e8a-5a1d-4f2e-9f3d-2c7b1e0a6d45", OtherUdid, DisplayName = "By UDID, in upper case")]
+	public void When_ASimulatorIsNamed_Then_ItsUdidIsUsed(string device, string udid)
+	{
+		IOSSimulators.Select(Simulators, "app-ios", device).Should().Be(udid);
+	}
+
+	[TestMethod]
+	[DataRow("iPhone 99", "no iOS simulator 'iPhone 99' on this Mac", DisplayName = "Not on this Mac")]
+	[DataRow("iPad", "is not one", DisplayName = "A UDID that is not one")]
+	public void When_TheNamedSimulatorCannotBeUsed_Then_TheStartFailsBeforeTheBuild(string device, string message)
+	{
+		var select = () => IOSSimulators.Select(Simulators, "app-ios", device);
+
+		select.Should().Throw<DistributedApplicationException>().WithMessage($"*{message}*");
 	}
 
 	[TestMethod]
@@ -135,7 +154,7 @@ public class Given_iOSSimulatorHead
 			}
 			""";
 
-		IOSSimulators.SelectBooted(json, "app-ios").Should().Be(Udid);
+		IOSSimulators.Select(json, "app-ios", null).Should().Be(Udid);
 	}
 
 	[TestMethod]
@@ -144,7 +163,7 @@ public class Given_iOSSimulatorHead
 	[DataRow("not json", "could not be read", DisplayName = "Unreadable")]
 	public void When_NoSingleiOSSimulatorIsBooted_Then_TheStartFails(string json, string message)
 	{
-		var select = () => IOSSimulators.SelectBooted(json, "app-ios");
+		var select = () => IOSSimulators.Select(json, "app-ios", null);
 
 		select.Should().Throw<DistributedApplicationException>().WithMessage($"*{message}*");
 	}

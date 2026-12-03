@@ -14,12 +14,12 @@ public sealed class UnoiOSSimulatorResource : UnoHeadResource
 	}
 
 	/// <summary>
-	/// The UDID of the simulator the head runs on, or <c>null</c> to use the one booted simulator.
+	/// The name or UDID of the simulator the head runs on, or <c>null</c> to use the one booted simulator.
 	/// </summary>
 	public string? Device { get; internal set; }
 
 	/// <summary>
-	/// The simulator of the current run: <see cref="Device"/>, else the one booted when the head started.
+	/// The UDID of the simulator of the current run: <see cref="Device"/>, else the one booted when the head started.
 	/// </summary>
 	internal string? SelectedDevice { get; set; }
 }

@@ -207,6 +207,21 @@ public class Given_AppBuildLogic
 	}
 
 	[TestMethod]
+	[DataRow("SdkWritesNoOverwrite=true", false, DisplayName = "The .NET 9 options format")]
+	[DataRow("SdkWritesNoOptions=true", true, DisplayName = "No options file")]
+	public async Task When_iOSSdkWritesItsOptionsOtherwise_Then_TheBuildWarnsOnlyWhenTheValuesAreMissing(string property, bool warns)
+	{
+		var builder = _solution.CreateBuilder();
+		var api = TestSolution.AddApi(builder);
+		var ios = _solution.AddiOSSimulator(builder).WithReference(api.GetEndpoint("http"));
+		await TestSolution.WriteClientEnvironmentAsync(builder, ios.Resource);
+
+		var (_, log) = await BuildAppAsync($"TargetFramework={TestSolution.IOSTargetFramework};{property}", PlatformTarget);
+
+		log.Contains("warning UNOASPIRE104", StringComparison.Ordinal).Should().Be(warns);
+	}
+
+	[TestMethod]
 	public async Task When_iOSAppIsBuiltOptimized_Then_TheBundlerGetsNothingMore()
 	{
 		var builder = _solution.CreateBuilder();

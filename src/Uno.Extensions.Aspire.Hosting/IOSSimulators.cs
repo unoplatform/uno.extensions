@@ -24,21 +24,38 @@ internal static class IOSSimulators
 	/// <summary>
 	/// Fails the start of a head unless the AppHost runs on macOS, where the simulators are.
 	/// </summary>
-	internal static void EnsureHost(string headName, bool isMacOS)
+	internal static void EnsureHost(string headName)
 	{
-		if (!isMacOS)
+		if (!OperatingSystem.IsMacOS())
 		{
 			throw new DistributedApplicationException($"'{headName}' runs on an iOS simulator, which needs the AppHost to run on macOS.");
 		}
 	}
 
-	internal static async Task<string> FindBootedAsync(string headName, CancellationToken cancellationToken) =>
-		SelectBooted(await ListBootedAsync(headName, cancellationToken).ConfigureAwait(false), headName);
+	/// <summary>
+	/// The UDID of the simulator named <paramref name="device"/>, by name or UDID, else of the one booted, checked before the
+	/// build: a UDID differs from Mac to Mac.
+	/// </summary>
+	internal static async Task<string> SelectAsync(string headName, string? device, CancellationToken cancellationToken) =>
+		Select(await ListAsync(headName, cancellationToken).ConfigureAwait(false), headName, device);
 
 	/// <summary>
-	/// The UDID of the one booted iOS simulator in the output of <c>xcrun simctl list devices booted --json</c>.
+	/// The UDID, in upper case as .NET for iOS compares it, of the simulator to run on, from the output of
+	/// <c>xcrun simctl list devices --json</c>.
 	/// </summary>
-	internal static string SelectBooted(string json, string headName)
+	internal static string Select(string json, string headName, string? device)
+	{
+		var simulators = Read(json, headName);
+		var udid = device is null ? SelectBooted(simulators, headName) : SelectNamed(simulators, headName, device);
+		if (!Guid.TryParseExact(udid, "D", out _))
+		{
+			throw new DistributedApplicationException($"xcrun simctl gave '{headName}' the simulator UDID '{udid}', which is not one.");
+		}
+
+		return udid.ToUpperInvariant();
+	}
+
+	private static List<Simulator> Read(string json, string headName)
 	{
 		SimulatorList? list;
 		try
@@ -50,23 +67,54 @@ internal static class IOSSimulators
 			throw new DistributedApplicationException($"The simulators for '{headName}' could not be read from xcrun simctl: {exception.Message}", exception);
 		}
 
-		var booted = (list?.Devices ?? [])
+		return (list?.Devices ?? [])
 			.Where(runtime => runtime.Key.Contains(IOSRuntimeMarker, StringComparison.Ordinal))
 			.SelectMany(runtime => runtime.Value)
-			.Where(simulator => simulator.State == BootedState && !string.IsNullOrEmpty(simulator.Udid))
+			.Where(simulator => !string.IsNullOrEmpty(simulator.Udid))
 			.ToList();
+	}
 
+	private static string SelectBooted(List<Simulator> simulators, string headName)
+	{
+		var booted = simulators.Where(IsBooted).ToList();
 		return booted switch
 		{
 			[{ Udid: { } udid }] => udid,
 			[] => throw new DistributedApplicationException(
 				$"'{headName}' found no booted iOS simulator. Boot one, for example with Xcode's Simulator app, or name one with WithDevice."),
 			_ => throw new DistributedApplicationException(
-				$"'{headName}' found several booted iOS simulators ({string.Join(", ", booted.Select(simulator => $"{simulator.Name} {simulator.Udid}"))}). Name one with WithDevice."),
+				$"'{headName}' found several booted iOS simulators ({Describe(booted)}). Name one with WithDevice."),
 		};
 	}
 
-	private static async Task<string> ListBootedAsync(string headName, CancellationToken cancellationToken)
+	// A name can be on several runtimes: the booted one is taken.
+	private static string SelectNamed(List<Simulator> simulators, string headName, string device)
+	{
+		var named = simulators
+			.Where(simulator => string.Equals(simulator.Udid, device, StringComparison.OrdinalIgnoreCase)
+				|| string.Equals(simulator.Name, device, StringComparison.OrdinalIgnoreCase))
+			.ToList();
+		if (named.Count > 1 && named.Count(IsBooted) == 1)
+		{
+			named = named.Where(IsBooted).ToList();
+		}
+
+		return named switch
+		{
+			[{ Udid: { } udid }] => udid,
+			[] => throw new DistributedApplicationException(
+				$"'{headName}' found no iOS simulator '{device}' on this Mac: xcrun simctl list devices lists them."),
+			_ => throw new DistributedApplicationException(
+				$"'{headName}' found several iOS simulators named '{device}' ({Describe(named)}). Name one by its UDID, or boot one of them."),
+		};
+	}
+
+	private static bool IsBooted(Simulator simulator) => simulator.State == BootedState;
+
+	private static string Describe(List<Simulator> simulators) =>
+		string.Join(", ", simulators.Select(simulator => $"{simulator.Name} {simulator.Udid}"));
+
+	private static async Task<string> ListAsync(string headName, CancellationToken cancellationToken)
 	{
 		var output = new StringBuilder();
 		var error = new StringBuilder();
@@ -75,7 +123,7 @@ internal static class IOSSimulators
 		{
 			exitCode = await DotnetCommand.RunAsync(
 				Xcrun,
-				["simctl", "list", "devices", "booted", "--json"],
+				["simctl", "list", "devices", "--json"],
 				Environment.CurrentDirectory,
 				ListTimeout,
 				line => output.AppendLine(line),
