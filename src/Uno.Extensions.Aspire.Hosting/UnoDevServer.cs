@@ -301,7 +301,7 @@ internal static partial class UnoDevServer
 		}
 
 		// The property's value is the last line of the evaluation's output.
-		var version = output.ToArray().LastOrDefault(line => line.Trim().Length > 0)?.Trim() ?? "";
+		var version = output.LastLine();
 		return version switch
 		{
 			"" => (null, $"{project.Name} does not use the Uno.Sdk, which sets the dev server version (UnoVersion). {TurnOffHint}"),
@@ -466,28 +466,6 @@ internal static partial class UnoDevServer
 		catch (InvalidOperationException exception)
 		{
 			logger.LogDebug(exception, "The state of the dev server could not be published.");
-		}
-	}
-
-	// Output lines a forwarding thread adds while the AppHost reads them.
-	private sealed class OutputLines
-	{
-		private readonly List<string> _lines = [];
-
-		public void Add(string line)
-		{
-			lock (_lines)
-			{
-				_lines.Add(line);
-			}
-		}
-
-		public string[] ToArray()
-		{
-			lock (_lines)
-			{
-				return [.. _lines];
-			}
 		}
 	}
 }
