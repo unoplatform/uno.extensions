@@ -167,6 +167,28 @@ public class Given_AppBuildLogic
 	}
 
 	[TestMethod]
+	[DataRow("", true, "true", DisplayName = "An app")]
+	[DataRow(";OutputType=Library;AndroidApplication=true", true, "true", DisplayName = "An Android app, which .NET for Android builds as a library")]
+	[DataRow(";OutputType=Library", false, null, DisplayName = "A library")]
+	[DataRow(";Optimize=true", false, "false", DisplayName = "An optimized build, whose linker then drops the telemetry of a WebAssembly app")]
+	public async Task When_AppUsesTheDevServer_Then_OnlyItsDebugBuildCompilesTheTelemetryBridge(string properties, bool compiled, string? isSupported)
+	{
+		// As a package restore does: the add-in ships next to the build logic.
+		await BuildAppAsync($"TargetFramework={TestSolution.AndroidTargetFramework};_UnoAspireTelemetryProcessorPath=processor.dll{properties}", AndroidTarget);
+
+		File.ReadAllLines(Path.Join(_solution.AppFolder, "compiled.txt")).Contains("Uno.Extensions.Aspire.TelemetryBridge").Should().Be(compiled);
+		var switches = File.ReadAllLines(Path.Join(_solution.AppFolder, "switches.txt"));
+		if (isSupported is null)
+		{
+			switches.Should().BeEmpty();
+		}
+		else
+		{
+			switches.Should().Equal($"Uno.Extensions.Aspire.DevServerTelemetry.IsSupported={isSupported}");
+		}
+	}
+
+	[TestMethod]
 	[DataRow("Configuration=Staging", DisplayName = "Another configuration")]
 	[DataRow("Optimize=true", DisplayName = "Optimized build")]
 	[DataRow("_IsPublishing=true", DisplayName = "Publish")]

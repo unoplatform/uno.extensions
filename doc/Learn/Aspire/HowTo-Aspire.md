@@ -167,7 +167,7 @@ What to know:
 
 * Every variable set on the head reaches the app: the addresses of referenced services, and anything added with `.WithEnvironment`. Anyone who opens the page can read them, so give the head no secret; its log warns when a value holds one. The dashboard's key is never passed. A variable with a quote (`"`) or a backslash (`\`) in its value cannot be passed: it is left out, and the log warns. A service address that cannot be passed stops the head instead.
 * If the API exposes `https`, the app uses it, and the browser has to trust the API's development certificate.
-* Telemetry is not exported from the browser.
+* The app's logs and traces reach the dashboard through the dev server, in Debug builds. Metrics are not exported from the browser.
 * The address is in every Debug build of the WebAssembly target made while the AppHost runs, including the ones your IDE makes. Release builds and publishes never carry it.
 * The AppHost keeps the address in the app's `obj/uno-aspire` folder and removes it when it stops. A build that uses it lists the names in its output.
 
@@ -216,7 +216,7 @@ What to know:
 * The variable names are written in upper case, because Android drops lowercase ones. Configuration keys ignore case, so the app reads them as usual.
 * As for WebAssembly, every variable set on the head reaches the app, and anyone who unpacks the APK can read them.
 * The network security configuration is in every build. On a device, `10.0.2.2` can be another machine on the network; a Release build is never configured to call it.
-* Telemetry is not exported from the emulator.
+* The app's telemetry reaches the dashboard through the dev server, in Debug builds.
 * As for WebAssembly, the address is in every Debug build made while the AppHost runs, and in no Release build or publish.
 * It needs the Android workload 36.1.118 or later, which writes these values into the app; an older one gives build warning `UNOASPIRE102`.
 
@@ -322,12 +322,17 @@ Kiota has its own retry handler. With `UseAspire()`, `AddKiotaClient` turns it o
 
 ## Telemetry
 
-Telemetry is exported only when the app is given an OTLP endpoint (`OTEL_EXPORTER_OTLP_ENDPOINT`), which `AddDesktop()` does, and runs in the Development environment, which the AppHost sets on every head. An app started any other way registers no exporter and no instrumentation.
+Telemetry is exported only when the app runs in the Development environment, which the AppHost sets on every head, and has somewhere to send it:
+
+* A WebAssembly or Android head started by the AppHost with a dev server sends its telemetry through the dev server, which forwards it to the dashboard, in Debug builds. The dashboard's key stays on your machine.
+* Otherwise the app sends it to the OTLP endpoint it is given (`OTEL_EXPORTER_OTLP_ENDPOINT`), which `AddDesktop()` does.
+
+An app started any other way registers no exporter and no instrumentation.
 
 A released app exports nothing, even when an OTLP endpoint appears in its configuration. To export from every environment, set `options.ExportTelemetryInAllEnvironments = true`; the app then sends its logs, traces and metrics to whatever endpoint that variable or a settings file names.
 
 * Traces and metrics cover `HttpClient` calls; logs come from `ILogger`.
-* Telemetry is not exported on WebAssembly or from the Android emulator.
+* A WebAssembly app exports logs and traces, not metrics, and only in Debug builds.
 * `UseAspire()` owns the OTLP exporter. Do not register a second one.
 * Batches are sent every few seconds. The last one is sent only if the app stops its host, so closing the window usually loses it.
 

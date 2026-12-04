@@ -5,11 +5,14 @@
 		<IsPackable>false</IsPackable>
 		<Nullable>enable</Nullable>
 		<ImplicitUsings>enable</ImplicitUsings>
+		<!-- The tests stand in for the telemetry bridge, which registers through the experimental hook. -->
+		<NoWarn>$(NoWarn);UNOASPIRE001</NoWarn>
 	</PropertyGroup>
 
 	<ItemGroup>
 		<ProjectReference Include="..\Uno.Extensions.Aspire\Uno.Extensions.Aspire.csproj" />
 		<ProjectReference Include="..\Uno.Extensions.Http.Kiota\Uno.Extensions.Http.Kiota.csproj" />
+		<ProjectReference Include="..\Uno.Extensions.Aspire.DevServer\Uno.Extensions.Aspire.DevServer.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>
