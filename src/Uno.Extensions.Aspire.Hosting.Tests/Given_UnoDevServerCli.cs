@@ -22,6 +22,11 @@ public class Given_UnoDevServerCli
 		if (command == "start")
 		{
 			File.WriteAllText("cli.pid", Environment.ProcessId.ToString());
+			// Stands in for the dev server the CLI starts, which outlives a CLI killed alone.
+			var server = System.Diagnostics.Process.Start(OperatingSystem.IsWindows()
+				? new System.Diagnostics.ProcessStartInfo("ping", "-n 120 127.0.0.1") { RedirectStandardOutput = true }
+				: new System.Diagnostics.ProcessStartInfo("sleep", "120"));
+			File.WriteAllText("server.pid", server!.Id.ToString());
 			Console.WriteLine("starting the dev server");
 			Thread.Sleep(TimeSpan.FromMinutes(2));
 			return 0;
@@ -41,6 +46,9 @@ public class Given_UnoDevServerCli
 
 		return 0;
 		""";
+
+	private const string CliProcessIdFile = "cli.pid";
+	private const string ServerProcessIdFile = "server.pid";
 
 	private static readonly TimeSpan ShortRegistrationTimeout = TimeSpan.FromSeconds(10);
 	private static readonly TimeSpan ProcessWait = TimeSpan.FromSeconds(30);
@@ -78,11 +86,14 @@ public class Given_UnoDevServerCli
 	[TestCleanup]
 	public void DeleteRoot()
 	{
-		if (ReadCliProcessId() is { } processId && TryGetProcess(processId) is { } cli)
+		foreach (var file in new[] { CliProcessIdFile, ServerProcessIdFile })
 		{
-			using (cli)
+			if (ReadProcessId(file) is { } processId && TryGetProcess(processId) is { } process)
 			{
-				cli.Kill();
+				using (process)
+				{
+					process.Kill();
+				}
 			}
 		}
 
@@ -165,10 +176,12 @@ public class Given_UnoDevServerCli
 
 		var start = StartOrReuseAsync(new ListLogger(), stopping.Token, TimeSpan.FromMinutes(1));
 		var processId = await WaitForCliAsync();
+		await WaitForProcessIdAsync(ServerProcessIdFile);
 		stopping.Cancel();
 
 		await start.Invoking(task => task).Should().ThrowAsync<OperationCanceledException>();
 		await ShouldExitAsync(processId);
+		await ShouldExitAsync(ReadProcessId(ServerProcessIdFile));
 	}
 
 	[TestMethod]
@@ -229,18 +242,22 @@ public class Given_UnoDevServerCli
 			Path.Join(_root, "disco.json"),
 			JsonSerializer.Serialize(new { selectedSolutionPath = selectedSolution, activeServers = servers }, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
 
-	private int? ReadCliProcessId()
+	private int? ReadCliProcessId() => ReadProcessId(CliProcessIdFile);
+
+	private int? ReadProcessId(string file)
 	{
-		var path = Path.Join(_root, "cli.pid");
+		var path = Path.Join(_root, file);
 		return File.Exists(path) && int.TryParse(File.ReadAllText(path), out var processId) ? processId : null;
 	}
 
-	private async Task<int> WaitForCliAsync()
+	private Task<int> WaitForCliAsync() => WaitForProcessIdAsync(CliProcessIdFile);
+
+	private async Task<int> WaitForProcessIdAsync(string file)
 	{
 		var waited = Stopwatch.StartNew();
 		while (waited.Elapsed < ProcessWait)
 		{
-			if (ReadCliProcessId() is { } processId)
+			if (ReadProcessId(file) is { } processId)
 			{
 				return processId;
 			}
@@ -248,7 +265,7 @@ public class Given_UnoDevServerCli
 			await Task.Delay(TimeSpan.FromMilliseconds(200));
 		}
 
-		throw new AssertFailedException("The CLI did not start.");
+		throw new AssertFailedException($"No process wrote {file}.");
 	}
 
 	private static async Task ShouldExitAsync(int? processId)

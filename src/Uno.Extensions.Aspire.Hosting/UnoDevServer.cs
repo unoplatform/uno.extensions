@@ -345,6 +345,7 @@ internal static partial class UnoDevServer
 			var exitCode = await DotnetCommand.RunAsync(tool(["disco", "--json"]), solutionDirectory, TimeLeft(timeout, elapsed), output.Add, output.Add, stopping).ConfigureAwait(false);
 			if (exitCode is 0)
 			{
+				lastDiscoveryFailure = null;
 				var discovery = ParseDiscovery(string.Join('\n', output.ToArray()));
 				recognized = discovery is { SelectedSolutionPath.Length: > 0 };
 				if (discovery is not null && FindRunning(discovery, IsRunning) is { } running)
@@ -352,9 +353,10 @@ internal static partial class UnoDevServer
 					return (running, null);
 				}
 			}
-			else
+			else if (exitCode is not null)
 			{
-				lastDiscoveryFailure = [exitCode is null ? "did not finish" : $"exited with code {exitCode}", .. output.ToArray()];
+				// A run cut short by the timeout does not say why: the last one that finished does.
+				lastDiscoveryFailure = [$"exited with code {exitCode}", .. output.ToArray()];
 			}
 
 			if (cliExit is { IsCompletedSuccessfully: true, Result: not 0 })
