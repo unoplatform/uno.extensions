@@ -26,27 +26,32 @@ public partial class FeedView
 		private readonly TokenSetAwaiter<RefreshToken> _refresh = new();
 		private readonly FeedView _view;
 		private readonly VisualStateHelper _visualStateManager;
+		private SourceContext? _context;
 
 		public ISignal<IMessage> Feed { get; }
 
-		public Subscription(FeedView view, ISignal<IMessage> feed)
+		public Subscription(FeedView view, ISignal<IMessage> feed, bool isNewFeed)
 		{
 			_view = view;
 			Feed = feed;
 
 			_visualStateManager = new VisualStateHelper(_view);
-			_ = Enumerate();
+			_ = Enumerate(isNewFeed);
 		}
 
 		public bool RequestRefresh(Action completionAction)
 			=> _refresh.WaitFor(_requests.RequestRefresh(), completionAction);
 
-		private async Task Enumerate()
+		private async Task Enumerate(bool isNewFeed)
 		{
 			try
 			{
-				// When feed changes, we consider us as loading (but only until we get the first non transient value)
-				_view.SetIsLoading(true);
+				// When feed changes, we consider us as loading (but only until we get the first non transient value).
+				// Subscribing again to the same feed (e.g. after a reload) keeps showing its data while waiting for the next message.
+				if (isNewFeed)
+				{
+					_view.SetIsLoading(true);
+				}
 
 				// Note: Here we expect the Feed to be an IState, so we use the Feed.GetSource instead of ctx.GetOrCreateSource().
 				//		 The 'ctx' is provided only for safety to improve caching, but it's almost equivalent to SourceContext.None
@@ -55,18 +60,31 @@ public partial class FeedView
 				var ctx = SourceContext.Find(_view.DataContext)
 					?? SourceContext.Find(FindPage()?.DataContext)
 					?? SourceContext.GetOrCreate(_view);
-				ctx = SourceContextHelper.CreateChildContext(ctx, _view, _requests);
+				ctx = _context = SourceContextHelper.CreateChildContext(ctx, _view, _requests);
 
+				var isFirstMessage = true;
 				await foreach (var message in FeedUIHelper.GetSource(Feed, ctx).WithCancellation(_ct.Token).ConfigureAwait(true))
 				{
-					Update(message);
+					if (_ct.IsCancellationRequested)
+					{
+						// Disposed: what the source sends while it stops (e.g. the error raised by its cancellation) is not ours to render.
+						break;
+					}
+
+					Update(isFirstMessage ? new FirstMessage(message) : message);
+					isFirstMessage = false;
 
 					if (!message.Current.IsTransient)
 					{
 						_view.SetIsLoading(false);
+						_view._subscribedFeed = Feed;
 						_refresh.Received(message.Current.Get(MessageAxis.Refresh));
 					}
 				}
+			}
+			catch (Exception) when (_ct.IsCancellationRequested)
+			{
+				// Disposed: the view was unloaded or its source changed (e.g. the source throws on its disposed context).
 			}
 			catch (Exception error)
 			{
@@ -94,6 +112,41 @@ public partial class FeedView
 			}
 		}
 
+		/// <summary>
+		/// The first message of a subscription, rendered against everything the template may still show.
+		/// </summary>
+		/// <remarks>
+		/// The first message of a subscription is diffed against an empty message, so the axes it does not set (no error, no progress)
+		/// are not in its changes. The template may still show the states of a previous subscription to the same view
+		/// (e.g. <c>Indeterminate</c> when it was unloaded while loading, or <c>Error</c>), so they are requested again.
+		/// </remarks>
+		private sealed class FirstMessage : IMessage
+		{
+			private static readonly MessageAxis[] _unsetIsOff = [MessageAxis.Error, MessageAxis.Progress];
+
+			public FirstMessage(IMessage message)
+			{
+				Previous = message.Previous;
+				Current = message.Current;
+				Changes = new ChangeCollection();
+				foreach (var axis in message.Changes)
+				{
+					message.Changes.Contains(axis, out var changeSet);
+					Changes.Set(axis, changeSet);
+				}
+				foreach (var axis in _unsetIsOff.Where(axis => !Changes.Contains(axis)))
+				{
+					Changes.Set(axis);
+				}
+			}
+
+			public IMessageEntry Previous { get; }
+
+			public IMessageEntry Current { get; }
+
+			public ChangeCollection Changes { get; }
+		}
+
 		private FrameworkElement? FindPage()
 		{
 			var elt = _view as FrameworkElement;
@@ -109,6 +162,9 @@ public partial class FeedView
 		public void Dispose()
 		{
 			_ct.Cancel();
+			// GetSource ignores _ct: disposing the context cancels the source.
+			// A state's enumeration still only ends with its next message, which the loop above then drops.
+			_ = _context?.DisposeAsync();
 			_requests.Dispose();
 			_refresh.Dispose();
 		}
