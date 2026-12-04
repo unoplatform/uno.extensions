@@ -7,7 +7,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 namespace Uno.Extensions.Aspire.Hosting.Tests;
 
 [TestClass]
-public class Given_DotnetCommand
+public class Given_ChildProcess
 {
 	// An app that starts a child writing to the app's own output for far longer than the command may take, then exits.
 	private const string App = """
@@ -64,7 +64,7 @@ public class Given_DotnetCommand
 		var lines = new ConcurrentQueue<string>();
 		var elapsed = Stopwatch.StartNew();
 
-		var exitCode = await DotnetCommand.RunAsync(["run", "app.cs"], _folder, TimeSpan.FromMinutes(2), lines.Enqueue, _ => { }, CancellationToken.None);
+		var exitCode = await ChildProcess.RunAsync(["run", "app.cs"], _folder, TimeSpan.FromMinutes(2), lines.Enqueue, _ => { }, CancellationToken.None);
 
 		exitCode.Should().Be(0);
 		lines.Should().Contain("started");
@@ -87,7 +87,7 @@ public class Given_DotnetCommand
 		File.WriteAllText(Path.Join(_folder, "slow.cs"), SlowApp);
 		var elapsed = Stopwatch.StartNew();
 
-		var exitCode = await DotnetCommand.RunAsync(["run", "slow.cs"], _folder, TimeSpan.FromSeconds(3), _ => { }, _ => { }, CancellationToken.None);
+		var exitCode = await ChildProcess.RunAsync(["run", "slow.cs"], _folder, TimeSpan.FromSeconds(3), _ => { }, _ => { }, CancellationToken.None);
 
 		exitCode.Should().BeNull();
 		elapsed.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(30));

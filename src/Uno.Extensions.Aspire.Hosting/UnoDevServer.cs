@@ -271,7 +271,7 @@ internal static partial class UnoDevServer
 
 				// One buffer per run: a run whose output a child still holds keeps forwarding its lines after RunAsync returns.
 				output = new OutputLines();
-				var exitCode = await DotnetCommand.RunAsync(
+				var exitCode = await ChildProcess.RunAsync(
 					arguments,
 					project.ProjectDirectory,
 					TimeLeft(RestoreTimeout, elapsed),
@@ -301,7 +301,7 @@ internal static partial class UnoDevServer
 		}
 
 		// The property's value is the last line of the evaluation's output.
-		var version = output.ToArray().LastOrDefault(line => line.Trim().Length > 0)?.Trim() ?? "";
+		var version = output.LastLine();
 		return version switch
 		{
 			"" => (null, $"{project.Name} does not use the Uno.Sdk, which sets the dev server version (UnoVersion). {TurnOffHint}"),
@@ -324,7 +324,7 @@ internal static partial class UnoDevServer
 		tool ??= command => ToolArguments(version, command);
 		var timeout = registrationTimeout ?? RegistrationTimeout;
 		var parentProcessId = Environment.ProcessId.ToString(CultureInfo.InvariantCulture);
-		var (cli, forwarding) = DotnetCommand.Start(
+		var (cli, forwarding) = ChildProcess.Start(
 			tool(["start", "--ppid", parentProcessId]),
 			solutionDirectory,
 			line => logger.LogInformation("{Line}", line),
@@ -332,7 +332,7 @@ internal static partial class UnoDevServer
 
 		// Until the dev server registers: the CLI runs under dnx, and stopping dnx alone leaves it running. Once registered,
 		// the dev server stops on its own when the AppHost is gone, and removes its registration: stopping it would skip that.
-		using var stopTheCli = stopping.Register(() => DotnetCommand.StopTree(cli));
+		using var stopTheCli = stopping.Register(() => ChildProcess.StopTree(cli));
 		var cliExit = ExitCodeAsync(cli, forwarding);
 
 		var elapsed = Stopwatch.StartNew();
@@ -342,7 +342,7 @@ internal static partial class UnoDevServer
 		{
 			// One buffer per run: a run that timed out keeps forwarding its lines after RunAsync returns.
 			var output = new OutputLines();
-			var exitCode = await DotnetCommand.RunAsync(tool(["disco", "--json"]), solutionDirectory, TimeLeft(timeout, elapsed), output.Add, output.Add, stopping).ConfigureAwait(false);
+			var exitCode = await ChildProcess.RunAsync(tool(["disco", "--json"]), solutionDirectory, TimeLeft(timeout, elapsed), output.Add, output.Add, stopping).ConfigureAwait(false);
 			if (exitCode is 0)
 			{
 				lastDiscoveryFailure = null;
@@ -368,7 +368,7 @@ internal static partial class UnoDevServer
 		}
 
 		// So a slow CLI does not start a dev server nobody uses.
-		DotnetCommand.StopTree(cli);
+		ChildProcess.StopTree(cli);
 		if (lastDiscoveryFailure is [var result, .. var lines])
 		{
 			logger.LogWarning("The last check for the dev server's registration (disco) {Result}: {Output}", result, string.Join(Environment.NewLine, lines));
@@ -389,7 +389,7 @@ internal static partial class UnoDevServer
 		}
 		finally
 		{
-			_ = DotnetCommand.DisposeWhenTheOutputEndsAsync(cli, forwarding);
+			_ = ChildProcess.DisposeWhenTheOutputEndsAsync(cli, forwarding);
 		}
 	}
 
@@ -466,28 +466,6 @@ internal static partial class UnoDevServer
 		catch (InvalidOperationException exception)
 		{
 			logger.LogDebug(exception, "The state of the dev server could not be published.");
-		}
-	}
-
-	// Output lines a forwarding thread adds while the AppHost reads them.
-	private sealed class OutputLines
-	{
-		private readonly List<string> _lines = [];
-
-		public void Add(string line)
-		{
-			lock (_lines)
-			{
-				_lines.Add(line);
-			}
-		}
-
-		public string[] ToArray()
-		{
-			lock (_lines)
-			{
-				return [.. _lines];
-			}
 		}
 	}
 }

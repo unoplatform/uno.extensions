@@ -83,7 +83,20 @@ internal static partial class BakedEnvironment
 	/// for the host instead, and is left out over <c>https</c>, whose development certificate the emulator does not trust. Names are in upper case,
 	/// because the Android runtime drops lowercase ones; configuration keys are case-insensitive.
 	/// </summary>
-	internal static BakePlan ForAndroidEmulator(BakePlan plan)
+	internal static BakePlan ForAndroidEmulator(BakePlan plan) =>
+		WithoutUntrustedLoopback(plan, ToEmulatorHost, static name => name.ToUpperInvariant(), "Android");
+
+	/// <summary>
+	/// What an iOS simulator can use. It shares the host's loopback, so an address there stays as it is, but is left
+	/// out over <c>https</c>, whose development certificate the simulator does not trust.
+	/// </summary>
+	/// <remarks>
+	/// The bundler writes a value into C source without escaping its backslashes, so a value with one cannot be written.
+	/// </remarks>
+	internal static BakePlan ForIOSSimulator(BakePlan plan) =>
+		WithoutUntrustedLoopback(plan, static (_, value) => value, static name => name, "iOS") with { UnwritableValueCharacters = "\\" };
+
+	private static BakePlan WithoutUntrustedLoopback(BakePlan plan, Func<Uri, string, string> toHost, Func<string, string> toName, string platform)
 	{
 		var variables = new SortedDictionary<string, string>(StringComparer.Ordinal);
 		var leftOutUntrusted = new List<string>();
@@ -99,12 +112,12 @@ internal static partial class BakedEnvironment
 					continue;
 				}
 
-				baked = ToEmulatorHost(uri, value);
+				baked = toHost(uri, value);
 			}
 
-			if (!variables.TryAdd(name.ToUpperInvariant(), baked))
+			if (!variables.TryAdd(toName(name), baked))
 			{
-				throw new DistributedApplicationException($"The environment variable '{name}' cannot be written into the Android app: another one differs from it only by case.");
+				throw new DistributedApplicationException($"The environment variable '{name}' cannot be written into the {platform} app: another one differs from it only by case.");
 			}
 		}
 
@@ -277,8 +290,8 @@ internal static partial class BakedEnvironment
 			.Distinct()
 			.Where(service =>
 			{
-				var prefix = $"{ServicePrefix}{service}__".ToUpperInvariant();
-				return !bakedNames.Any(baked => baked.StartsWith(prefix, StringComparison.Ordinal));
+				var prefix = $"{ServicePrefix}{service}__";
+				return !bakedNames.Any(baked => baked.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
 			})
 			.ToList();
 

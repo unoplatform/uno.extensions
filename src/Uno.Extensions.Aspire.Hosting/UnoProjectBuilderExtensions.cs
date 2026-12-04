@@ -2,6 +2,8 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using Aspire.Hosting.ApplicationModel;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace Aspire.Hosting;
 
@@ -13,6 +15,11 @@ public static class UnoProjectBuilderExtensions
 {
 	// Deploys to the running emulator, not to a connected device.
 	private const string EmulatorTargetArgument = "-p:AdbTarget=-e";
+
+	// The simulator dotnet run deploys to, as its --device option sets it, which older SDKs do not have.
+	// Device is read by the iOS SDK 26.2 and later, _DeviceName by every one.
+	private const string DevicePropertyPrefix = "-p:Device=";
+	private const string DeviceNamePropertyPrefix = "-p:_DeviceName=:v2:udid=";
 
 	/// <summary>
 	/// Adds the project of an Uno Platform app. It starts nothing until a head is added, for example with <see cref="AddDesktop"/>.
@@ -145,6 +152,78 @@ public static class UnoProjectBuilderExtensions
 	}
 
 	/// <summary>
+	/// Adds the iOS head of the app, run on a simulator. It is started from the dashboard, not with the AppHost.
+	/// </summary>
+	/// <remarks>
+	/// The AppHost has to run on macOS, with Xcode. An iOS app does not inherit the environment of <c>dotnet run</c>, so the
+	/// head's environment variables are written into the app when it is built, as for <see cref="AddWebAssembly"/>. The
+	/// simulator shares the host's loopback, so an address there is kept, but only over <c>http</c>, since the simulator
+	/// does not trust the development certificate. The head runs on the one booted simulator; use <see cref="WithDevice"/> to
+	/// choose another one. Booting it is not part of the head.
+	/// </remarks>
+	/// <param name="builder">The app builder.</param>
+	/// <param name="name">The name of the head, <c>&lt;app&gt;-ios</c> when omitted.</param>
+	/// <returns>A builder for the head.</returns>
+	[Experimental(UnoAppDiagnostics.ExperimentalId)]
+	public static IResourceBuilder<UnoiOSSimulatorResource> AddiOSSimulator(
+		this IResourceBuilder<UnoProjectResource> builder,
+		[ResourceName] string? name = null)
+	{
+		ArgumentNullException.ThrowIfNull(builder);
+
+		var head = new UnoiOSSimulatorResource(name ?? $"{builder.Resource.Name}-ios", builder.Resource);
+
+		if (builder.ApplicationBuilder.ExecutionContext.IsRunMode)
+		{
+			CloseTheAppWithTheAppHost(builder.ApplicationBuilder, head);
+		}
+
+		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForIOSSimulator, PrepareSimulatorAsync)
+			.WithArgs(context =>
+			{
+				AddRunArguments(head, context.Args);
+				// Without it, dotnet run lists every simulator installed and, with no terminal to ask in, stops.
+				if (head.SelectedDevice is { } udid)
+				{
+					context.Args.Add($"{DevicePropertyPrefix}{udid}");
+					context.Args.Add($"{DeviceNamePropertyPrefix}{udid}");
+				}
+			})
+			.OnResourceStopped((head, @event, cancellationToken) =>
+				IOSSimulators.TerminateAsync(head, @event.Services.GetRequiredService<ResourceLoggerService>().GetLogger(head), cancellationToken))
+			// Started by hand: it needs a booted simulator.
+			.WithExplicitStart();
+	}
+
+	// The AppHost can exit before the head's stop is reported.
+	private static void CloseTheAppWithTheAppHost(IDistributedApplicationBuilder builder, UnoiOSSimulatorResource head) =>
+		builder.Eventing.Subscribe<BeforeStartEvent>((@event, _) =>
+		{
+			var logger = @event.Services.GetRequiredService<ResourceLoggerService>().GetLogger(head);
+			// A sync bridge: the stopping callbacks run synchronously, and TerminateAsync ends within its own timeout.
+			@event.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.Register(() =>
+				IOSSimulators.TerminateAsync(head, logger, CancellationToken.None).GetAwaiter().GetResult());
+			return Task.CompletedTask;
+		});
+
+	/// <summary>
+	/// Runs the head on the simulator with this name or UDID, as <c>xcrun simctl list devices</c> shows them, instead of the
+	/// one booted. A name, such as <c>iPhone 17</c>, works on every Mac; a UDID only on the Mac that created the simulator.
+	/// </summary>
+	/// <param name="builder">The head builder.</param>
+	/// <param name="device">The name or UDID of the simulator. The head's start fails when no simulator of this Mac has it.</param>
+	/// <returns>The same head builder.</returns>
+	[Experimental(UnoAppDiagnostics.ExperimentalId)]
+	public static IResourceBuilder<UnoiOSSimulatorResource> WithDevice(this IResourceBuilder<UnoiOSSimulatorResource> builder, string device)
+	{
+		ArgumentNullException.ThrowIfNull(builder);
+		ArgumentException.ThrowIfNullOrWhiteSpace(device);
+
+		builder.Resource.Device = device;
+		return builder;
+	}
+
+	/// <summary>
 	/// Sets the target framework the head is built and run for.
 	/// </summary>
 	/// <param name="builder">The head builder.</param>
@@ -185,7 +264,12 @@ public static class UnoProjectBuilderExtensions
 	/// <param name="clientEnvironment">
 	/// For a head without a process environment, what of its environment is written into the app before it is built.
 	/// </param>
-	private static IResourceBuilder<T> AddHead<T>(this IDistributedApplicationBuilder builder, T head, Func<BakePlan, BakePlan>? clientEnvironment = null)
+	/// <param name="prepare">What the head does first when it starts, before its run arguments are read.</param>
+	private static IResourceBuilder<T> AddHead<T>(
+		this IDistributedApplicationBuilder builder,
+		T head,
+		Func<BakePlan, BakePlan>? clientEnvironment = null,
+		Func<T, ILogger, CancellationToken, Task>? prepare = null)
 		where T : UnoHeadResource
 	{
 		var resource = builder.AddResource(head)
@@ -219,6 +303,11 @@ public static class UnoProjectBuilderExtensions
 			var logger = @event.Services.GetRequiredService<ResourceLoggerService>().GetLogger(head);
 			var executionContext = @event.Services.GetRequiredService<DistributedApplicationExecutionContext>();
 			var notifications = @event.Services.GetRequiredService<ResourceNotificationService>();
+			if (prepare is not null)
+			{
+				await prepare(head, logger, cancellationToken).ConfigureAwait(false);
+			}
+
 			if (head.Project.DevServer is { } devServer)
 			{
 				UnoDevServer.EnsureStarted(devServer, @event.Services);
@@ -247,6 +336,20 @@ public static class UnoProjectBuilderExtensions
 		});
 
 		return resource;
+	}
+
+	private static async Task PrepareSimulatorAsync(UnoiOSSimulatorResource head, ILogger logger, CancellationToken cancellationToken)
+	{
+		IOSSimulators.EnsureHost(head.Name);
+		head.SelectedDevice = await IOSSimulators.SelectAsync(head.Name, head.Device, cancellationToken).ConfigureAwait(false);
+		logger.LogInformation("Running on the iOS simulator {Udid}.", head.SelectedDevice);
+
+		// Used to close the app when the head stops.
+		head.ApplicationId ??= await IOSSimulators.ApplicationIdAsync(head, cancellationToken).ConfigureAwait(false);
+		if (head.ApplicationId is null)
+		{
+			logger.LogWarning("{Project} sets no ApplicationId: stopping the head leaves the app running on the simulator.", head.Project.Name);
+		}
 	}
 
 	private static void AddRunArguments(UnoHeadResource head, IList<object> args)
