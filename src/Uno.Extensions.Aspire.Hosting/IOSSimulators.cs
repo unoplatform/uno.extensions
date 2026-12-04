@@ -1,6 +1,9 @@
 using System.ComponentModel;
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.Json;
+using Aspire.Hosting.ApplicationModel;
+using Microsoft.Extensions.Logging;
 
 namespace Aspire.Hosting;
 
@@ -8,6 +11,7 @@ namespace Aspire.Hosting;
 /// Finds the iOS simulator a head runs on. <c>dotnet run</c> lists every simulator installed, and without a terminal to ask
 /// in, it stops unless it is given one.
 /// </summary>
+[Experimental(UnoAppDiagnostics.ExperimentalId)]
 internal static class IOSSimulators
 {
 	private const string BootedState = "Booted";
@@ -20,6 +24,11 @@ internal static class IOSSimulators
 
 	// The first simctl call after a restart starts the simulator service, which takes a few seconds.
 	private static readonly TimeSpan ListTimeout = TimeSpan.FromSeconds(30);
+
+	private static readonly TimeSpan TerminateTimeout = TimeSpan.FromSeconds(10);
+
+	// An evaluation, without a restore or a build.
+	private static readonly TimeSpan PropertyTimeout = TimeSpan.FromMinutes(1);
 
 	/// <summary>
 	/// Fails the start of a head unless the AppHost runs on macOS, where the simulators are.
@@ -53,6 +62,48 @@ internal static class IOSSimulators
 		}
 
 		return udid.ToUpperInvariant();
+	}
+
+	/// <summary>
+	/// The app's bundle identifier, its <c>ApplicationId</c>, or <c>null</c> when the project sets none or cannot be read.
+	/// </summary>
+	internal static async Task<string?> ApplicationIdAsync(UnoHeadResource head, CancellationToken cancellationToken)
+	{
+		var output = new OutputLines();
+		var exitCode = await ChildProcess.RunAsync(
+			["msbuild", head.Project.ProjectPath, "-getProperty:ApplicationId", $"-p:TargetFramework={head.TargetFramework}", "-nologo"],
+			head.Project.ProjectDirectory,
+			PropertyTimeout,
+			output.Add,
+			_ => { },
+			cancellationToken).ConfigureAwait(false);
+
+		return exitCode is 0 && output.LastLine() is { Length: > 0 } applicationId ? applicationId : null;
+	}
+
+	/// <summary>
+	/// Closes the head's app on its simulator: stopping <c>dotnet run</c> and mlaunch leaves it running.
+	/// </summary>
+	internal static async Task TerminateAsync(UnoiOSSimulatorResource head, ILogger logger, CancellationToken cancellationToken)
+	{
+		if (head is not { SelectedDevice: { } udid, ApplicationId: { } applicationId })
+		{
+			return;
+		}
+
+		try
+		{
+			// Fails when the app is not running, closed on the simulator for example.
+			var exitCode = await ChildProcess.RunAsync(Xcrun, ["simctl", "terminate", udid, applicationId], Environment.CurrentDirectory, TerminateTimeout, _ => { }, _ => { }, cancellationToken).ConfigureAwait(false);
+			if (exitCode is 0)
+			{
+				logger.LogInformation("Closed {ApplicationId} on the iOS simulator {Udid}.", applicationId, udid);
+			}
+		}
+		catch (Win32Exception)
+		{
+			// No xcrun: the head could not have run.
+		}
 	}
 
 	private static List<Simulator> Read(string json, string headName)

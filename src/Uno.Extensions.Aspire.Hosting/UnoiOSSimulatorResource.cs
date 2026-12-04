@@ -22,4 +22,9 @@ public sealed class UnoiOSSimulatorResource : UnoHeadResource
 	/// The UDID of the simulator of the current run: <see cref="Device"/>, else the one booted when the head started.
 	/// </summary>
 	internal string? SelectedDevice { get; set; }
+
+	/// <summary>
+	/// The app's bundle identifier, its <c>ApplicationId</c>, read when the head first starts; <c>null</c> when it sets none.
+	/// </summary>
+	internal string? ApplicationId { get; set; }
 }
