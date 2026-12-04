@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using Aspire.Hosting.ApplicationModel;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace Aspire.Hosting;
@@ -172,7 +173,12 @@ public static class UnoProjectBuilderExtensions
 
 		var head = new UnoiOSSimulatorResource(name ?? $"{builder.Resource.Name}-ios", builder.Resource);
 
-		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForIOSSimulator, SelectSimulatorAsync)
+		if (builder.ApplicationBuilder.ExecutionContext.IsRunMode)
+		{
+			CloseTheAppWithTheAppHost(builder.ApplicationBuilder, head);
+		}
+
+		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForIOSSimulator, PrepareSimulatorAsync)
 			.WithArgs(context =>
 			{
 				AddRunArguments(head, context.Args);
@@ -183,9 +189,22 @@ public static class UnoProjectBuilderExtensions
 					context.Args.Add($"{DeviceNamePropertyPrefix}{udid}");
 				}
 			})
+			.OnResourceStopped((head, @event, cancellationToken) =>
+				IOSSimulators.TerminateAsync(head, @event.Services.GetRequiredService<ResourceLoggerService>().GetLogger(head), cancellationToken))
 			// Started by hand: it needs a booted simulator.
 			.WithExplicitStart();
 	}
+
+	// The AppHost can exit before the head's stop is reported.
+	private static void CloseTheAppWithTheAppHost(IDistributedApplicationBuilder builder, UnoiOSSimulatorResource head) =>
+		builder.Eventing.Subscribe<BeforeStartEvent>((@event, _) =>
+		{
+			var logger = @event.Services.GetRequiredService<ResourceLoggerService>().GetLogger(head);
+			// A sync bridge: the stopping callbacks run synchronously, and TerminateAsync ends within its own timeout.
+			@event.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.Register(() =>
+				IOSSimulators.TerminateAsync(head, logger, CancellationToken.None).GetAwaiter().GetResult());
+			return Task.CompletedTask;
+		});
 
 	/// <summary>
 	/// Runs the head on the simulator with this name or UDID, as <c>xcrun simctl list devices</c> shows them, instead of the
@@ -319,11 +338,18 @@ public static class UnoProjectBuilderExtensions
 		return resource;
 	}
 
-	private static async Task SelectSimulatorAsync(UnoiOSSimulatorResource head, ILogger logger, CancellationToken cancellationToken)
+	private static async Task PrepareSimulatorAsync(UnoiOSSimulatorResource head, ILogger logger, CancellationToken cancellationToken)
 	{
 		IOSSimulators.EnsureHost(head.Name);
 		head.SelectedDevice = await IOSSimulators.SelectAsync(head.Name, head.Device, cancellationToken).ConfigureAwait(false);
 		logger.LogInformation("Running on the iOS simulator {Udid}.", head.SelectedDevice);
+
+		// Used to close the app when the head stops.
+		head.ApplicationId ??= await IOSSimulators.ApplicationIdAsync(head, cancellationToken).ConfigureAwait(false);
+		if (head.ApplicationId is null)
+		{
+			logger.LogWarning("{Project} sets no ApplicationId: stopping the head leaves the app running on the simulator.", head.Project.Name);
+		}
 	}
 
 	private static void AddRunArguments(UnoHeadResource head, IList<object> args)

@@ -180,4 +180,18 @@ public class Given_iOSSimulatorHead
 
 		planned.Variables.Should().Equal(new Dictionary<string, string> { ["services__api__http__0"] = expected });
 	}
+
+	[TestMethod]
+	[Timeout(120_000)]
+	[DataRow("<ApplicationId>com.example.app</ApplicationId>", "com.example.app", DisplayName = "Set")]
+	[DataRow("", null, DisplayName = "Not set")]
+	public async Task When_TheHeadStarts_Then_TheAppsApplicationIdIsReadToCloseItLater(string property, string? expected)
+	{
+		using var solution = new TestSolution($"<PropertyGroup><TargetFrameworks>{TestSolution.IOSTargetFramework}</TargetFrameworks>{property}</PropertyGroup>");
+		var ios = solution.AddiOSSimulator(solution.CreateBuilder());
+
+		var applicationId = await IOSSimulators.ApplicationIdAsync(ios.Resource, CancellationToken.None);
+
+		applicationId.Should().Be(expected);
+	}
 }
