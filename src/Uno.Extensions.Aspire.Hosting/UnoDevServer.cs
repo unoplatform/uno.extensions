@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
-using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Aspire.Hosting.ApplicationModel;
@@ -33,9 +32,6 @@ internal static partial class UnoDevServer
 	private const string ResourceType = "DevServer";
 	private const string UnavailableState = "Unavailable";
 	private const string TurnOffHint = "Set Uno__DevServer__Enabled=false in the AppHost's environment to run without it.";
-
-	// A first run of the CLI downloads it.
-	private static readonly TimeSpan CommandTimeout = TimeSpan.FromMinutes(2);
 
 	// The restore and the read of the version together: a first restore downloads the app's packages, the dev server among them.
 	private static readonly TimeSpan RestoreTimeout = TimeSpan.FromMinutes(10);
@@ -90,10 +86,13 @@ internal static partial class UnoDevServer
 	/// </summary>
 	internal static void EnsureStarted(UnoDevServerResource devServer, IServiceProvider services)
 	{
+		// Resolved here, so a failure stops the head's start instead of escaping the task below.
+		var stopping = services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
+		var logger = services.GetRequiredService<ResourceLoggerService>().GetLogger(devServer);
+		var notifications = services.GetRequiredService<ResourceNotificationService>();
 		if (devServer.MarkStarted())
 		{
-			var stopping = services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
-			_ = StartAsync(devServer, services, stopping);
+			_ = StartAsync(devServer, notifications, logger, stopping);
 		}
 	}
 
@@ -181,7 +180,7 @@ internal static partial class UnoDevServer
 	}
 
 	/// <summary>
-	/// Whether a version read from the app's assets file is a package version, before it is passed to dnx.
+	/// Whether a version read from the app's UnoVersion is a package version, before it is passed to dnx.
 	/// </summary>
 	internal static bool IsPackageVersion(string version) => PackageVersionPattern().IsMatch(version);
 
@@ -192,21 +191,17 @@ internal static partial class UnoDevServer
 		string.Equals(Path.GetFullPath(first), Path.GetFullPath(second), StringComparison.OrdinalIgnoreCase);
 
 	// Fire and forget from the first head's start: the finally sets the port, so no head waits longer than this method.
-	private static async Task StartAsync(UnoDevServerResource devServer, IServiceProvider services, CancellationToken stopping)
+	private static async Task StartAsync(UnoDevServerResource devServer, ResourceNotificationService notifications, ILogger logger, CancellationToken stopping)
 	{
-		ILogger? logger = null;
-		ResourceNotificationService? notifications = null;
 		try
 		{
 			// Off the AppHost's start: the steps below read files and run processes.
 			await Task.Yield();
-			logger = services.GetRequiredService<ResourceLoggerService>().GetLogger(devServer);
-			notifications = services.GetRequiredService<ResourceNotificationService>();
 			await PublishSafelyAsync(notifications, devServer, logger, snapshot => snapshot with { State = KnownResourceStates.Starting }).ConfigureAwait(false);
 
 			if (devServer.SolutionDirectory is not { } solutionDirectory)
 			{
-				await PublishUnavailableAsync(notifications, devServer, logger, $"No solution was found in the folders above {devServer.Project.ProjectPath}: a dev server serves a solution.").ConfigureAwait(false);
+				await PublishUnavailableAsync(notifications, devServer, logger, $"No solution was found in the folders above {devServer.Project.ProjectPath}: a dev server serves a solution. {TurnOffHint}").ConfigureAwait(false);
 				return;
 			}
 
@@ -242,7 +237,7 @@ internal static partial class UnoDevServer
 		{
 			// The AppHost is stopping.
 		}
-		catch (Exception exception) when (logger is not null && notifications is not null)
+		catch (Exception exception)
 		{
 			await PublishFailureAsync(devServer, exception, notifications, logger).ConfigureAwait(false);
 		}
@@ -266,13 +261,16 @@ internal static partial class UnoDevServer
 		// A head's build uses the same obj folder.
 		await project.BuildLock.WaitAsync(cancellationToken).ConfigureAwait(false);
 		var elapsed = Stopwatch.StartNew();
-		List<string> output = [];
+		var output = new OutputLines();
 		try
 		{
 			foreach (var (step, failure, arguments) in commands)
 			{
-				// One list per run: a run whose output a child still holds keeps forwarding its lines after RunAsync returns.
-				output = [];
+				// Its output is logged only on a failure, and a first restore can take minutes.
+				logger.LogInformation("{Step}.", step);
+
+				// One buffer per run: a run whose output a child still holds keeps forwarding its lines after RunAsync returns.
+				output = new OutputLines();
 				var exitCode = await DotnetCommand.RunAsync(
 					arguments,
 					project.ProjectDirectory,
@@ -288,7 +286,7 @@ internal static partial class UnoDevServer
 
 				if (exitCode != 0)
 				{
-					foreach (var line in output)
+					foreach (var line in output.ToArray())
 					{
 						logger.LogWarning("{Line}", line);
 					}
@@ -303,27 +301,28 @@ internal static partial class UnoDevServer
 		}
 
 		// The property's value is the last line of the evaluation's output.
-		var version = output.LastOrDefault(line => line.Trim().Length > 0)?.Trim() ?? "";
+		var version = output.ToArray().LastOrDefault(line => line.Trim().Length > 0)?.Trim() ?? "";
 		return version switch
 		{
-			"" => (null, $"{project.Name} does not use the Uno.Sdk, which sets the dev server version (UnoVersion)."),
-			_ when !IsPackageVersion(version) => (null, $"{project.Name} has UnoVersion '{version}', which is not a package version."),
+			"" => (null, $"{project.Name} does not use the Uno.Sdk, which sets the dev server version (UnoVersion). {TurnOffHint}"),
+			_ when !IsPackageVersion(version) => (null, $"{project.Name} has UnoVersion '{version}', which is not a package version. {TurnOffHint}"),
 			_ => (version, null),
 		};
 	}
 
 	// The CLI reuses the dev server running for the solution, replacing one whose parent is gone, or starts one that stops
 	// with the AppHost. It returns once the dev server is ready, or stays to relay its output: either way the AppHost waits
-	// for the registration, not for the CLI.
-	// The tool's arguments for a CLI command; a test passes a command that fails.
+	// for the registration, not for the CLI. Tests pass their own tool arguments for a CLI command, and a shorter timeout.
 	internal static async Task<(DevServerActiveServer? Running, string? Problem)> StartOrReuseAsync(
 		string version,
 		string solutionDirectory,
 		ILogger logger,
 		CancellationToken stopping,
-		Func<string[], IReadOnlyList<string>>? tool = null)
+		Func<string[], IReadOnlyList<string>>? tool = null,
+		TimeSpan? registrationTimeout = null)
 	{
 		tool ??= command => ToolArguments(version, command);
+		var timeout = registrationTimeout ?? RegistrationTimeout;
 		var parentProcessId = Environment.ProcessId.ToString(CultureInfo.InvariantCulture);
 		var (cli, forwarding) = DotnetCommand.Start(
 			tool(["start", "--ppid", parentProcessId]),
@@ -331,24 +330,31 @@ internal static partial class UnoDevServer
 			line => logger.LogInformation("{Line}", line),
 			line => logger.LogWarning("{Line}", line));
 
-		// The CLI only: the dev server stops on its own once the AppHost is gone, and removes its registration.
-		using var stopTheCli = stopping.Register(() => DotnetCommand.StopProcess(cli));
+		// Until the dev server registers: the CLI runs under dnx, and stopping dnx alone leaves it running. Once registered,
+		// the dev server stops on its own when the AppHost is gone, and removes its registration: stopping it would skip that.
+		using var stopTheCli = stopping.Register(() => DotnetCommand.StopTree(cli));
 		var cliExit = ExitCodeAsync(cli, forwarding);
 
 		var elapsed = Stopwatch.StartNew();
 		var recognized = true;
-		while (elapsed.Elapsed < RegistrationTimeout)
+		string[]? lastDiscoveryFailure = null;
+		while (elapsed.Elapsed < timeout)
 		{
-			// One builder per run: a run that timed out keeps forwarding its lines after RunAsync returns.
-			var output = new StringBuilder();
-			if (await DotnetCommand.RunAsync(tool(["disco", "--json"]), solutionDirectory, TimeLeft(RegistrationTimeout, elapsed), line => output.AppendLine(line), _ => { }, stopping).ConfigureAwait(false) is 0)
+			// One buffer per run: a run that timed out keeps forwarding its lines after RunAsync returns.
+			var output = new OutputLines();
+			var exitCode = await DotnetCommand.RunAsync(tool(["disco", "--json"]), solutionDirectory, TimeLeft(timeout, elapsed), output.Add, output.Add, stopping).ConfigureAwait(false);
+			if (exitCode is 0)
 			{
-				var discovery = ParseDiscovery(output.ToString());
+				var discovery = ParseDiscovery(string.Join('\n', output.ToArray()));
 				recognized = discovery is { SelectedSolutionPath.Length: > 0 };
 				if (discovery is not null && FindRunning(discovery, IsRunning) is { } running)
 				{
 					return (running, null);
 				}
+			}
+			else
+			{
+				lastDiscoveryFailure = [exitCode is null ? "did not finish" : $"exited with code {exitCode}", .. output.ToArray()];
 			}
 
 			if (cliExit is { IsCompletedSuccessfully: true, Result: not 0 })
@@ -361,8 +367,13 @@ internal static partial class UnoDevServer
 
 		// So a slow CLI does not start a dev server nobody uses.
 		DotnetCommand.StopTree(cli);
+		if (lastDiscoveryFailure is [var result, .. var lines])
+		{
+			logger.LogWarning("The last check for the dev server's registration (disco) {Result}: {Output}", result, string.Join(Environment.NewLine, lines));
+		}
+
 		return recognized
-			? (null, $"No dev server registered for the solution within {RegistrationTimeout.TotalMinutes} minutes: the output of the uno.devserver {version} CLI is in this log. {TurnOffHint}")
+			? (null, $"No dev server registered for the solution within {timeout.TotalMinutes} minutes: the output of the uno.devserver {version} CLI is in this log. {TurnOffHint}")
 			: (null, $"The output of the uno.devserver {version} CLI was not recognized: this version may be too old for the AppHost. {TurnOffHint}");
 	}
 
@@ -384,7 +395,7 @@ internal static partial class UnoDevServer
 		timeout > elapsed.Elapsed ? timeout - elapsed.Elapsed : TimeSpan.Zero;
 
 	// Reports a dev server that stops during the run: the heads keep a port nothing listens on.
-	private static async Task WatchAsync(UnoDevServerResource devServer, DevServerActiveServer running, ResourceNotificationService notifications, ILogger logger, CancellationToken stopping)
+	internal static async Task WatchAsync(UnoDevServerResource devServer, DevServerActiveServer running, ResourceNotificationService notifications, ILogger logger, CancellationToken stopping)
 	{
 		if (TryGetProcess(running) is { } process)
 		{
@@ -414,7 +425,7 @@ internal static partial class UnoDevServer
 		}
 	}
 
-	private static async Task PublishFailureAsync(UnoDevServerResource devServer, Exception exception, ResourceNotificationService notifications, ILogger logger)
+	internal static async Task PublishFailureAsync(UnoDevServerResource devServer, Exception exception, ResourceNotificationService notifications, ILogger logger)
 	{
 		// After the port was given to the heads, the dev server works: only the watch failed.
 		if (devServer.Port is { IsCompletedSuccessfully: true, Result: not null })
@@ -453,6 +464,28 @@ internal static partial class UnoDevServer
 		catch (InvalidOperationException exception)
 		{
 			logger.LogDebug(exception, "The state of the dev server could not be published.");
+		}
+	}
+
+	// Output lines a forwarding thread adds while the AppHost reads them.
+	private sealed class OutputLines
+	{
+		private readonly List<string> _lines = [];
+
+		public void Add(string line)
+		{
+			lock (_lines)
+			{
+				_lines.Add(line);
+			}
+		}
+
+		public string[] ToArray()
+		{
+			lock (_lines)
+			{
+				return [.. _lines];
+			}
 		}
 	}
 }

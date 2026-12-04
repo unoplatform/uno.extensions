@@ -91,20 +91,11 @@ internal static class DotnetCommand
 	/// </summary>
 	internal static void StopTree(Process process) => Stop(process, entireProcessTree: true);
 
-	/// <summary>
-	/// Stops the process only: the ones it started keep running.
-	/// </summary>
-	internal static void StopProcess(Process process) => Stop(process, entireProcessTree: false);
-
 	internal static async Task DisposeWhenTheOutputEndsAsync(Process process, Task forwarding)
 	{
-		try
+		using (process)
 		{
 			await forwarding.ConfigureAwait(false);
-		}
-		finally
-		{
-			process.Dispose();
 		}
 	}
 

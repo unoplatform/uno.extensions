@@ -28,7 +28,7 @@ public class Given_UnoProject
 		app.AddDesktop();
 
 		var names = builder.Resources.Select(resource => resource.Name).ToList();
-		names.Should().Contain("app-desktop").And.NotContain("app");
+		names.Should().Equal(UnoDevServer.ResourceName, "app-desktop");
 	}
 
 	[TestMethod]
