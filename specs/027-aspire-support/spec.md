@@ -624,6 +624,10 @@ simulator launcher with the iOS 27.1 workload pack only; the 26.0 pack ignored i
   UDID, which only works on the Mac that created the simulator. The name or UDID is checked against
   that list before the build, and the start fails when no simulator has it; a name on several
   runtimes takes the booted one, else asks for a UDID. Booting it is out of scope.
+- When the head stops, or the AppHost does, the AppHost closes the app with `xcrun simctl
+  terminate <udid> <bundle id>`: stopping `dotnet run` and mlaunch leaves it running. The bundle id
+  is the app's `ApplicationId`, read when the head first starts; without one, the head warns that
+  the app stays.
 - The simulator shares the host's loopback, so an address there is written unchanged, over
   **`http` only**: the simulator does not trust the development certificate either. What is left
   out is logged as for Android. Names keep their case. A value with a backslash cannot be written:
@@ -641,7 +645,10 @@ simulator launcher with the iOS 27.1 workload pack only; the 26.0 pack ignored i
 - An API that redirects `http` to `https` sends the simulator to the untrusted certificate, as on
   Android.
 - No `WithOtlpExporter()`: its telemetry goes through the dev server, as on Android.
-- *Unproven:* the head on a Mac, Hot Reload, and App Transport Security for `http` to the host.
+- On a Mac with Xcode 26.6 and the iOS 26.0 workload pack, the head ran the app, which reached the
+  API over `http` and sent its telemetry, and a XAML change reached it through Hot Reload. With
+  Xcode 27.1 and the 27.1 pack, Hot Reload did not apply to the app the head started: not
+  root-caused. *Unproven:* App Transport Security for `http` to the host.
 
 ## Out of scope
 
