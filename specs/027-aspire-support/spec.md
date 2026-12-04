@@ -220,15 +220,9 @@ app.AddAndroidEmulator().WithReference(api).WaitFor(api);
 | `AddAndroidEmulator(string? name = null)` | `IResourceBuilder<UnoAndroidEmulatorResource>` |
 | `WithTargetFramework(string tfm)` | the head it was called on |
 | `WithLaunchProfile(string profileName)` | the desktop head it was called on |
-| `WithClientEnvironment(string name)` | the WebAssembly or Android head it was called on |
 
 - `WithLaunchProfile` takes the desktop head only: a profile's `applicationUrl` overrides the port
   the AppHost serves the WebAssembly head on.
-- `WithClientEnvironment` has one overload per head whose environment is written into the app,
-  WebAssembly and Android. It is not on the base type, where it would do nothing for the desktop
-  head, and it is not turned into a generic method later, which would break binary compatibility.
-  Its name does not say how the environment reaches the app: for WebAssembly, delivery at run time
-  can replace build time without another rename (see *Alternatives considered*).
 
 - `AddUnoProject` holds the project path and starts no process. It is not a resource in the model,
   so only heads appear in the dashboard. A project file that does not exist fails the AppHost at
@@ -333,15 +327,15 @@ head's own, and the one an IDE makes while the AppHost runs.
 - **Delivery at run time through a gateway**, as Aspire's Blazor integration does: the page reads
   its configuration from the AppHost before it boots, and APIs and telemetry are proxied from the
   same origin. No CORS, no file left behind, telemetry possible in the browser. It needs a hook in
-  `Uno.Wasm.Bootstrap` that runs before the app boots, which does not exist yet; the public name
-  `WithClientEnvironment` leaves the door open.
+  `Uno.Wasm.Bootstrap` that runs before the app boots, which does not exist yet; no public API names build
+  time, so it can replace it.
 - **A push over the Uno dev server's channel:** no rebuild and nothing in the build output, but
   the addresses arrive after startup, and it requires a running dev server.
 
 A consequence: a WebAssembly or Android app started from the IDE gets the addresses only once its
 head has been started from the dashboard in this AppHost run.
 
-What depends on the head kind is decided by the AppHost, which knows it: the allow-list below,
+What depends on the head kind is decided by the AppHost, which knows it: what is left out below,
 and for Android the names in upper case, the loopback rewrite and leaving out `https`. The build
 logic only maps.
 
@@ -388,26 +382,28 @@ Consequences:
 - Two AppHosts running the same app remove each other's file. A head whose target framework
   changed after an AppHost was killed leaves the old framework's file until it is deleted.
 
-**What may be baked is an allow-list.** A baked value is readable by anyone who loads the page or
-unpacks the APK.
+**Every variable of the head is baked**, as the desktop head's process gets them all, so an app
+reads the same configuration on every head. A baked value is readable by anyone who loads the page
+or unpacks the APK, but only Debug builds made while the AppHost runs carry one (below).
 
-- Baked: `services__*` variables whose value is an endpoint of a resource in the model.
-- Everything else, including connection strings, parameters, literal values and `OTEL_*`, is left
-  out. It does not stop the head: Aspire itself adds a variable such as `API_HTTP` to every
-  reference, so refusing unknown names would stop every head.
-- The AppHost opts a single variable in by name with `WithClientEnvironment`, whatever its value.
-- The check follows a value into the expressions it is built from, so an endpoint wrapped around a
-  secret parameter is left out.
+- Left out: the variables of the head's own process (`DOTNET_MODIFIABLE_ASSEMBLIES`,
+  `ASPNETCORE_URLS`, `DOTNET_ENVIRONMENT`), and the OpenTelemetry exporter's headers
+  (`OTEL_EXPORTER_OTLP_HEADERS` and the per-signal ones, in any case), which carry the dashboard's
+  key: anyone with the app could write to the dashboard.
+- A value that holds a secret is baked, and the head's log warns with its name. The check follows a
+  value into the expressions it is built from: a secret parameter, or a connection string.
+- *Alternative considered:* bake only service endpoints, with an opt-in per name for anything else.
+  Rejected: the values reach only Debug builds on the developer's machine, and the filter made a
+  baked head see less than the desktop head for little protection.
 
 The head's log says what happened, with names and never values:
 
 - Information: the names written into the app.
 - Information: for Android, the service addresses left out over `https` on the host's loopback.
-- Warning: a `services__*` variable left out, because the app will not reach that service. It
-  names `WithClientEnvironment` as the way to write one anyway.
 - Warning: for Android, a service with no address left once those are out.
-- Warning: a name opted in that the head does not have, or one whose value holds a secret.
-- Debug: the other names left out.
+- Warning: for Android, any other variable left out over `https` on the host's loopback.
+- Warning: a variable left out because the head cannot carry it, with the reason.
+- Warning: the names written whose value holds a secret.
 
 The build logic's warnings have their own codes, `UNOASPIRE101`, `UNOASPIRE102` and `UNOASPIRE103`, so a build that
 treats warnings as errors can silence one without silencing the experimental API's `UNOASPIRE001`.
@@ -431,10 +427,13 @@ fails stops the head with a message naming it and the path; a temporary file it 
 with the values.
 
 **The files are written, not concatenated.** XML is produced by an XML writer, values are escaped
-for MSBuild, and a value containing a line break, or a name outside `[A-Za-z_][A-Za-z0-9_-]*`, is
-refused. The hyphen is allowed because Aspire resource and endpoint names, part of a service
-address's name, often have one. A WebAssembly value containing a quote or a backslash is refused
-too: Uno.Wasm.Bootstrap before 10.0.98 writes it into a JavaScript string without escaping it. Android names are written in upper case, because the Android runtime drops lowercase ones;
+for MSBuild, and a value containing a line break, or a name outside `[A-Za-z_][A-Za-z0-9_-]*`,
+cannot be written. Such a variable is left out with a warning, so a variable nobody meant for the
+app does not stop the head; a service address that cannot be written stops the start instead,
+since the app would not reach that service. A service address is a `services__*` variable or one
+Aspire set to an endpoint, such as `API_HTTP`. The hyphen is allowed because Aspire resource and endpoint names, part of a service
+address's name, often have one. A WebAssembly value containing a quote or a backslash cannot be
+written either: Uno.Wasm.Bootstrap before 10.0.98 writes it into a JavaScript string without escaping it. Android names are written in upper case, because the Android runtime drops lowercase ones;
 configuration keys are case-insensitive, so the app reads them unchanged.
 
 ### WebAssembly
@@ -457,13 +456,13 @@ another framework, with the address set by hand; a stable package cannot depend 
 
 - The head runs `dotnet run -f net10.0-android --no-build -p:AdbTarget=-e`, which deploys to the
   running emulator and stays attached to the app.
-- An emulator reaches the host machine at `10.0.2.2`. A service address on the host's loopback
-  is written with that host, over **`http` only**: over `https` it would present a development
+- An emulator reaches the host machine at `10.0.2.2`. An address on the host's loopback, whatever
+  the variable's name, is written with that host, over **`http` only**: over `https` it would present a development
   certificate the emulator does not trust, so it is left out and named in the head's log. A
   service left with no address is a warning. An `https` address that is not on the loopback, a
   dev tunnel for example, is written unchanged.
-- Every `services__*` variable is treated as a service address, whether it passed the allow-list
-  or was opted in. Other opted-in variables keep their value. Names are written in upper case; two names that
+- The value decides, not the name: Aspire gives a referenced endpoint both as
+  `services__api__http__0` and as `API_HTTP`. Names are written in upper case; two names that
   differ only by case stop the head.
 - The how-to allows cleartext traffic to `10.0.2.2` only, through a network security
   configuration, and does not set `usesCleartextTraffic` for the app. The configuration is in
@@ -516,7 +515,7 @@ Later lots are one pull request each.
 2. **AppHost package, desktop.** `AddUnoProject`, `AddDesktop`, `WithTargetFramework`,
    `WithLaunchProfile`, the start and stop behavior.
 3. **AppHost package, WebAssembly.** Opens with the baking spike. `AddWebAssembly`, the values
-   file and the client package's build logic that reads it, the allow-list.
+   file and the client package's build logic that reads it.
 4. **AppHost package, Android emulator.** `AddAndroidEmulator`, the `http`-only rewrite.
 5. **Feature and template.** An `Aspire` entry in `UnoFeatures` and a template option. Both live
    in other repositories and follow the packages.
