@@ -227,7 +227,7 @@ What to know:
 * **The app's log says cleartext traffic is not permitted:** the network security configuration is missing or not referenced in the manifest.
 * **The API answers with a redirect to `https`:** it calls `UseHttpsRedirection()`. Skip that call in Development, or the emulator ends on the untrusted certificate.
 * **Build warning `UNOASPIRE102`, saying the SDK did not write the environment:** update the Android workload, `dotnet workload update`.
-* **The build output has no `Uno.Extensions.Aspire: written into the app` line:** the app does not reference `Uno.Extensions.Aspire`; the head's log warns about it too.
+* **The build output has no `Uno.Extensions.Aspire: the app's build gets these values from the running Aspire AppHost` line:** the app does not reference `Uno.Extensions.Aspire`; the head's log warns about it too.
 
 ## iOS simulator
 
@@ -242,13 +242,14 @@ An iOS app does not inherit the environment of the command that starts it either
 
     To run on another simulator, name it with `.WithDevice("iPhone 17")`, or by its UDID; `xcrun simctl list devices` lists them. A name works on every Mac, a UDID only on yours. The head's log names the simulator it runs on.
 
-* Start `app-ios` from the dashboard. The first start builds the app, which takes a few minutes.
+* Start `app-ios` from the dashboard. The first start builds the app, which takes a few minutes. Stopping the head, or the AppHost, closes the app on the simulator.
 
 What to know:
 
 * An address on your machine, a service's or any other, reaches the app unchanged, since the simulator shares your machine's `localhost`, but over `http` only: the simulator does not trust your machine's development certificate, so `https+http://api` resolves to `http`.
 * As for WebAssembly, every variable set on the head reaches the app, and anyone who unpacks the app can read them. A variable with a backslash in its value is left out, and the log warns.
-* The app's telemetry reaches the dashboard through the dev server, in Debug builds.
+* The app's telemetry reaches the dashboard through the dev server, in Debug builds. Its HTTP calls show as traces only when the endpoint sets `UseNativeHandler = false`: the native iOS handler skips .NET's HTTP tracing. The `ApiClient:UseNativeHandler` setting is read only when the app passes no `EndpointOptions`.
+* The iOS workload has to match Xcode: a 26.x workload needs Xcode 26, and with a newer Xcode it refuses to build (`requires Xcode 26.0`).
 * As for WebAssembly, the address is in every Debug build made while the AppHost runs, and in no Release build or publish. It replaces a variable of the same name set with `--setenv` in `MtouchExtraArgs`.
 
 ### If the iOS app cannot reach the API
@@ -258,6 +259,7 @@ What to know:
 * **The head stops right away, saying it found no simulator with the name you gave:** `xcrun simctl list devices` lists the ones on this Mac.
 * **The head's log warns that the app gets no address for a service:** the API offers only `https` on your machine. Give it an `http` endpoint.
 * **The API answers with a redirect to `https`:** it calls `UseHttpsRedirection()`. Skip that call in Development, or the simulator ends on the untrusted certificate.
+* **The build output has no `Uno.Extensions.Aspire: the app's build gets these values from the running Aspire AppHost` line:** the app does not reference `Uno.Extensions.Aspire`; the head's log warns about it too.
 * **The app's log says App Transport Security blocked the request:** allow local networking in `Info.plist` with `NSAppTransportSecurity` / `NSAllowsLocalNetworking`.
 
 ## Debugging the app
