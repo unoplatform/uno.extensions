@@ -126,7 +126,11 @@ public static class FrameworkElementExtensions
 	/// Callers fall through on <see langword="false"/>; the request is then parked by
 	/// the child-forwarding stage and resumed when the region re-attaches.
 	/// </summary>
-	internal static async Task<bool> EnsureLoadedWhileHostAttached(this FrameworkElement? element, FrameworkElement? hostView)
+	/// <param name="element">The element to wait for.</param>
+	/// <param name="hostView">The view hosting <paramref name="element"/>.</param>
+	/// <param name="cancellation">Cancelled by a caller that knows <paramref name="element"/> will never load, e.g. because it was replaced.</param>
+	/// <returns><see langword="true"/> when <paramref name="element"/> loaded; <see langword="false"/> when the wait was given up.</returns>
+	internal static async Task<bool> EnsureLoadedWhileHostAttached(this FrameworkElement? element, FrameworkElement? hostView, CancellationToken cancellation = default)
 	{
 		if (element is null)
 		{
@@ -135,11 +139,11 @@ public static class FrameworkElementExtensions
 
 		if (hostView is null)
 		{
-			return await element.EnsureLoaded();
+			return await element.EnsureLoaded(cancellation: cancellation);
 		}
 
-		using var hostUnloaded = new CancellationTokenSource();
-		RoutedEventHandler onUnloaded = (_, _) => hostUnloaded.Cancel();
+		using var waitCancelled = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+		RoutedEventHandler onUnloaded = (_, _) => waitCancelled.Cancel();
 		hostView.Unloaded += onUnloaded;
 		try
 		{
@@ -149,7 +153,7 @@ public static class FrameworkElementExtensions
 				return element.IsLoaded;
 			}
 
-			return await element.EnsureLoaded(cancellation: hostUnloaded.Token);
+			return await element.EnsureLoaded(cancellation: waitCancelled.Token);
 		}
 		finally
 		{
@@ -225,11 +229,29 @@ public static class FrameworkElementExtensions
 		TypedEventHandler<FrameworkElement, object>? loading = null;
 		SizeChangedEventHandler? sizeChanged = null;
 
+		void Detach()
+		{
+			element.Loaded -= loaded;
+			element.Loading -= loading;
+			element.LayoutUpdated -= layoutChanged;
+			element.SizeChanged -= sizeChanged;
+		}
+
 		CancellationTokenRegistration? rego = null;
 		Action timeoutAction = () =>
 		{
 			rego?.Dispose();
 			completion.TrySetCanceled(cancellationToken);
+
+			// A timeout cancels from a timer thread; the handlers are removed on the element's thread.
+			if (element.DispatcherQueue is { HasThreadAccess: false } queue)
+			{
+				queue.TryEnqueue(Detach);
+			}
+			else
+			{
+				Detach();
+			}
 		};
 
 		rego = cancellationToken.Register(timeoutAction);
@@ -245,10 +267,7 @@ public static class FrameworkElementExtensions
 				completion.TrySetResult(true);
 #pragma warning restore CS8625 // Cannot convert null literal to non-nullable reference type.
 
-				element.Loaded -= loaded;
-				element.Loading -= loading;
-				element.LayoutUpdated -= layoutChanged;
-				element.SizeChanged -= sizeChanged;
+				Detach();
 			}
 		};
 
