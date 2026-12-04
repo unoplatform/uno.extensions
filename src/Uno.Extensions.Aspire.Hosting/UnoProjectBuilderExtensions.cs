@@ -78,10 +78,9 @@ public static class UnoProjectBuilderExtensions
 	/// Adds the WebAssembly head of the app. It is started from the dashboard, not with the AppHost.
 	/// </summary>
 	/// <remarks>
-	/// A browser has no process environment, so the addresses of referenced services are written into the app
-	/// when it is built. Nothing else is: use <see cref="WithClientEnvironment(IResourceBuilder{UnoWebAssemblyResource}, string)"/>
-	/// to add a variable by name. The app reads them through the build logic of the Uno.Extensions.Aspire package, which it has
-	/// to reference. The app is served on the endpoint <see cref="UnoWebAssemblyResource.EndpointName"/>, and the API has to
+	/// A browser has no process environment, so the head's environment variables, the addresses of referenced services among
+	/// them, are written into every Debug build of the app, where anyone who loads the page can read them. The app reads them
+	/// through the build logic of the Uno.Extensions.Aspire package, which it has to reference. The app is served on the endpoint <see cref="UnoWebAssemblyResource.EndpointName"/>, and the API has to
 	/// allow that origin in its CORS policy.
 	/// </remarks>
 	/// <param name="builder">The app builder.</param>
@@ -111,8 +110,8 @@ public static class UnoProjectBuilderExtensions
 	/// Adds the Android head of the app, deployed to the running emulator. It is started from the dashboard, not with the AppHost.
 	/// </summary>
 	/// <remarks>
-	/// An Android app does not inherit the environment of <c>dotnet run</c>, so the addresses of referenced services are written
-	/// into the app when it is built, as for <see cref="AddWebAssembly"/>. A service address on the host's loopback is written with
+	/// An Android app does not inherit the environment of <c>dotnet run</c>, so the head's environment variables are written
+	/// into the app when it is built, as for <see cref="AddWebAssembly"/>. An address on the host's loopback is written with
 	/// <c>10.0.2.2</c>, the emulator's address for the host machine, and only over <c>http</c>. The app has to allow cleartext
 	/// traffic to that address. Exactly one emulator has to be running; booting it is not part of the head.
 	/// </remarks>
@@ -136,43 +135,6 @@ public static class UnoProjectBuilderExtensions
 			})
 			// Started by hand: it needs a running emulator.
 			.WithExplicitStart();
-	}
-
-	/// <summary>
-	/// Writes one more environment variable of the head into the app. Anyone who loads the page can read it.
-	/// </summary>
-	/// <param name="builder">The head builder.</param>
-	/// <param name="name">The name of a variable set on the head, for example with <c>WithEnvironment</c>.</param>
-	/// <returns>The same head builder.</returns>
-	[Experimental(UnoAppDiagnostics.ExperimentalId)]
-	public static IResourceBuilder<UnoWebAssemblyResource> WithClientEnvironment(
-		this IResourceBuilder<UnoWebAssemblyResource> builder,
-		string name)
-	{
-		ArgumentNullException.ThrowIfNull(builder);
-		ArgumentException.ThrowIfNullOrEmpty(name);
-
-		builder.Resource.ClientEnvironmentNames.Add(name);
-		return builder;
-	}
-
-	/// <summary>
-	/// Writes one more environment variable of the head into the app, with its name in upper case. A <c>services__</c> variable is
-	/// treated as a service address. Anyone who unpacks the APK can read it.
-	/// </summary>
-	/// <param name="builder">The head builder.</param>
-	/// <param name="name">The name of a variable set on the head, for example with <c>WithEnvironment</c>.</param>
-	/// <returns>The same head builder.</returns>
-	[Experimental(UnoAppDiagnostics.ExperimentalId)]
-	public static IResourceBuilder<UnoAndroidEmulatorResource> WithClientEnvironment(
-		this IResourceBuilder<UnoAndroidEmulatorResource> builder,
-		string name)
-	{
-		ArgumentNullException.ThrowIfNull(builder);
-		ArgumentException.ThrowIfNullOrEmpty(name);
-
-		builder.Resource.ClientEnvironmentNames.Add(name);
-		return builder;
 	}
 
 	/// <summary>

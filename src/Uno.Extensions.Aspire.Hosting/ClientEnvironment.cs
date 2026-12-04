@@ -74,7 +74,7 @@ internal static class ClientEnvironment
 			var (name, (unprocessed, processed)) = variable;
 			return (Name: name, Unprocessed: (object?)unprocessed, Processed: processed);
 		});
-		var plan = forHead(BakedEnvironment.Plan(environment, head.ClientEnvironmentNames));
+		var plan = BakedEnvironment.WithoutUnwritable(head.Name, forHead(BakedEnvironment.Plan(environment)));
 		return (plan, BakedEnvironment.CreateValues(head.Name, plan));
 	}
 
@@ -105,7 +105,7 @@ internal static class ClientEnvironment
 		if (references == false)
 		{
 			logger.LogWarning(
-				"The app of '{Head}' does not reference {Package}, so its build does not read what was written and the app gets no service address. Add the package to '{Project}'.",
+				"The app of '{Head}' does not reference {Package}, so its build does not read what was written and the app gets none of its environment. Add the package to '{Project}'.",
 				head.Name,
 				ClientPackageId,
 				head.Project.ProjectPath);
@@ -117,17 +117,24 @@ internal static class ClientEnvironment
 	{
 		logger.LogInformation("Written into the app '{Head}': {Names}.", headName, plan.Variables.Keys);
 
-		if (plan.LeftOutServices.Count > 0)
+		var untrustedServices = plan.LeftOutUntrusted.Where(name => BakedEnvironment.IsServiceAddress(plan, name)).ToList();
+		if (untrustedServices.Count > 0)
 		{
-			logger.LogWarning(
-				"Not written into the app '{Head}', because their value is not only service addresses and anyone with the app could read it: {Names}. To write one anyway, add .WithClientEnvironment(\"<name>\") on the head.",
-				headName,
-				plan.LeftOutServices);
+			logger.LogInformation("Not written into the app '{Head}', because it does not trust the development certificate: {Names}.", headName, untrustedServices);
 		}
 
-		if (plan.LeftOutUntrusted.Count > 0)
+		var untrustedOthers = plan.LeftOutUntrusted.Where(name => !BakedEnvironment.IsServiceAddress(plan, name)).ToList();
+		if (untrustedOthers.Count > 0)
 		{
-			logger.LogInformation("Not written into the app '{Head}', because it does not trust the development certificate: {Names}.", headName, plan.LeftOutUntrusted);
+			logger.LogWarning(
+				"Not written into the app '{Head}', because their https address on the host's loopback uses the development certificate, which it does not trust: {Names}. Give them an http address.",
+				headName,
+				untrustedOthers);
+		}
+
+		if (plan.LeftOutUnwritable.Count > 0)
+		{
+			logger.LogWarning("Not written into the app '{Head}', because it cannot carry them: {Variables}.", headName, plan.LeftOutUnwritable);
 		}
 
 		if (plan.UnreachableServices.Count > 0)
@@ -138,19 +145,9 @@ internal static class ClientEnvironment
 				plan.UnreachableServices);
 		}
 
-		if (plan.MissingOptIns.Count > 0)
+		if (plan.SecretNames.Count > 0)
 		{
-			logger.LogWarning("WithClientEnvironment names variables '{Head}' does not have: {Names}.", headName, plan.MissingOptIns);
-		}
-
-		if (plan.SecretOptIns.Count > 0)
-		{
-			logger.LogWarning("Written into the app '{Head}' although they hold a secret, readable by anyone with the app: {Names}.", headName, plan.SecretOptIns);
-		}
-
-		if (plan.LeftOut.Count > 0)
-		{
-			logger.LogDebug("Not written into the app '{Head}', because anyone with the app can read it: {Names}.", headName, plan.LeftOut);
+			logger.LogWarning("Written into the app '{Head}' although they hold a secret, readable by anyone with the app: {Names}.", headName, plan.SecretNames);
 		}
 	}
 }

@@ -75,14 +75,13 @@ public class Given_AppBuildLogic
 		var api = TestSolution.AddApi(builder);
 		var wasm = _solution.AddWebAssembly(builder)
 			.WithReference(api.GetEndpoint("http"))
-			.WithEnvironment("Name", value)
-			.WithClientEnvironment("Name");
+			.WithEnvironment("Name", value);
 		await TestSolution.WriteClientEnvironmentAsync(builder, wasm.Resource);
 
 		var (environment, log) = await BuildAppAsync();
 
-		environment.Should().BeEquivalentTo([$"Name={value}", "services__api__http__0=http://localhost:5171"]);
-		log.Should().Contain("Name, services__api__http__0").And.NotContain("a;b", "values may be secrets");
+		environment.Should().BeEquivalentTo(["API_HTTP=http://localhost:5171", $"Name={value}", "services__api__http__0=http://localhost:5171"]);
+		log.Should().Contain("API_HTTP, Name, services__api__http__0").And.NotContain("a;b", "values may be secrets");
 	}
 
 	[TestMethod]
@@ -122,7 +121,7 @@ public class Given_AppBuildLogic
 
 		var (environment, _) = await BuildAppAsync($"TargetFramework={TestSolution.AndroidTargetFramework}", AndroidTarget);
 
-		environment.Should().Equal("SERVICES__API__HTTP__0=http://10.0.2.2:5171");
+		environment.Should().Equal("API_HTTP=http://10.0.2.2:5171", "SERVICES__API__HTTP__0=http://10.0.2.2:5171");
 	}
 
 	[TestMethod]
@@ -132,8 +131,7 @@ public class Given_AppBuildLogic
 		const string value = "a;b$(c)%d'e&<\">@f*?\\g";
 		var builder = _solution.CreateBuilder();
 		var android = _solution.AddAndroidEmulator(builder)
-			.WithEnvironment("Name", value)
-			.WithClientEnvironment("Name");
+			.WithEnvironment("Name", value);
 		await TestSolution.WriteClientEnvironmentAsync(builder, android.Resource);
 
 		var (environment, _) = await BuildAppAsync($"TargetFramework={TestSolution.AndroidTargetFramework}", AndroidTarget);
@@ -151,7 +149,7 @@ public class Given_AppBuildLogic
 
 		var (_, log) = await BuildAppAsync($"TargetFramework={TestSolution.AndroidTargetFramework};SdkIgnoresRuntimeEnvironmentVariable=true", AndroidTarget);
 
-		log.Should().Contain("warning").And.Contain("did not write the Aspire AppHost's environment into the app (SERVICES__API__HTTP__0)");
+		log.Should().Contain("warning").And.Contain("did not write the Aspire AppHost's environment into the app (API_HTTP, SERVICES__API__HTTP__0)");
 	}
 
 	[TestMethod]
@@ -176,7 +174,7 @@ public class Given_AppBuildLogic
 	public async Task When_BuildMustNotCarryTheValues_Then_ItDoesNot(string property)
 	{
 		var builder = _solution.CreateBuilder();
-		var wasm = _solution.AddWebAssembly(builder).WithEnvironment("Name", "value").WithClientEnvironment("Name");
+		var wasm = _solution.AddWebAssembly(builder).WithEnvironment("Name", "value");
 		await TestSolution.WriteClientEnvironmentAsync(builder, wasm.Resource);
 
 		var (environment, _) = await BuildAppAsync(property);

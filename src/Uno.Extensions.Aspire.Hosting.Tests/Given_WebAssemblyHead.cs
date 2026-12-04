@@ -45,7 +45,7 @@ public class Given_WebAssemblyHead
 	}
 
 	[TestMethod]
-	public async Task When_ReferencesAndSecretsAreSet_Then_OnlyEndpointAddressesAreBaked()
+	public async Task When_VariablesAreSet_Then_EveryOneIsBakedAndSecretsWarn()
 	{
 		var builder = _solution.CreateBuilder();
 		var api = TestSolution.AddApi(builder);
@@ -57,15 +57,35 @@ public class Given_WebAssemblyHead
 			.WithReference(api.GetEndpoint("http"))
 			.WithReference(database)
 			.WithEnvironment("ApiKey", secret)
-			.WithEnvironment("Literal", "value")
-			.WithEnvironment("services__wrapped__http__0", ReferenceExpression.Create($"{api.GetEndpoint("http")}?key={secret.Resource}"));
+			.WithEnvironment("Literal", "value");
 		await TestSolution.WriteClientEnvironmentAsync(builder, wasm.Resource, logger);
 
-		_solution.BakedVariables().Should().Equal(new Dictionary<string, string> { ["services__api__http__0"] = "http://localhost:5171" });
-		logger.Entries.Should().ContainSingle(entry => entry.Level == LogLevel.Warning)
-			.Which.Message.Should().Contain("services__wrapped__http__0");
-		logger.Entries.Should().Contain(entry => entry.Level == LogLevel.Debug && entry.Message.Contains("ApiKey") && entry.Message.Contains("Literal"));
+		_solution.BakedVariables().Should().Equal(new Dictionary<string, string>
+		{
+			["API_HTTP"] = "http://localhost:5171",
+			["ApiKey"] = "s3cret",
+			["ConnectionStrings__db"] = "Host=localhost;Password=s3cret",
+			["Literal"] = "value",
+			["services__api__http__0"] = "http://localhost:5171",
+		});
+		var warning = logger.Entries.Should().ContainSingle(entry => entry.Level == LogLevel.Warning).Which.Message;
+		warning.Should().Contain("ApiKey").And.Contain("ConnectionStrings__db").And.NotContain("Literal");
 		string.Concat(logger.Entries.Select(entry => entry.Message)).Should().NotContain("s3cret");
+	}
+
+	[TestMethod]
+	[DataRow("OTEL_EXPORTER_OTLP_HEADERS")]
+	[DataRow("otel_exporter_otlp_traces_headers")]
+	public async Task When_TheHeadHasTheDashboardKey_Then_ItIsNotBaked(string name)
+	{
+		var builder = _solution.CreateBuilder();
+
+		var wasm = _solution.AddWebAssembly(builder)
+			.WithEnvironment(name, "x-otlp-api-key=key")
+			.WithEnvironment("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317");
+		await TestSolution.WriteClientEnvironmentAsync(builder, wasm.Resource);
+
+		_solution.BakedVariables().Should().Equal(new Dictionary<string, string> { ["OTEL_EXPORTER_OTLP_ENDPOINT"] = "http://localhost:4317" });
 	}
 
 	[TestMethod]
@@ -79,7 +99,11 @@ public class Given_WebAssemblyHead
 		var wasm = _solution.AddWebAssembly(builder).WithReference(api.GetEndpoint("http"));
 		await TestSolution.WriteClientEnvironmentAsync(builder, wasm.Resource);
 
-		_solution.BakedVariables().Should().Equal(new Dictionary<string, string> { ["services__todo-api__http__0"] = "http://localhost:5171" });
+		_solution.BakedVariables().Should().Equal(new Dictionary<string, string>
+		{
+			["services__todo-api__http__0"] = "http://localhost:5171",
+			["TODO_API_HTTP"] = "http://localhost:5171",
+		});
 	}
 
 	[TestMethod]
@@ -96,30 +120,12 @@ public class Given_WebAssemblyHead
 		var wasm = _solution.AddWebAssembly(builder).WithReference(api);
 		await TestSolution.WriteClientEnvironmentAsync(builder, wasm.Resource, logger);
 
-		_solution.BakedVariables().Should().Equal(new Dictionary<string, string> { ["services__api__http__0"] = "http://localhost:5171" });
+		_solution.BakedVariables().Should().Equal(new Dictionary<string, string>
+		{
+			["API_HTTP"] = "http://localhost:5171",
+			["services__api__http__0"] = "http://localhost:5171",
+		});
 		logger.Entries.Should().NotContain(entry => entry.Level >= LogLevel.Warning);
-	}
-
-	[TestMethod]
-	public async Task When_VariablesOptedIn_Then_TheyAreBakedAndSecretsOrMissingNamesWarn()
-	{
-		var builder = _solution.CreateBuilder();
-		var secret = builder.AddParameter("secret", "s3cret", secret: true);
-		var logger = new ListLogger();
-
-		var wasm = _solution.AddWebAssembly(builder)
-			.WithEnvironment("Feature", "on")
-			.WithEnvironment("Token", secret)
-			.WithClientEnvironment("Feature")
-			.WithClientEnvironment("Token")
-			.WithClientEnvironment("Typo");
-		await TestSolution.WriteClientEnvironmentAsync(builder, wasm.Resource, logger);
-
-		_solution.BakedVariables().Should().Equal(new Dictionary<string, string> { ["Feature"] = "on", ["Token"] = "s3cret" });
-		var warnings = logger.Entries.Where(entry => entry.Level == LogLevel.Warning).Select(entry => entry.Message).ToList();
-		warnings.Should().HaveCount(2);
-		warnings.Should().Contain(message => message.Contains("Typo"));
-		warnings.Should().Contain(message => message.Contains("Token") && message.Contains("secret"));
 	}
 
 	[TestMethod]
@@ -128,7 +134,7 @@ public class Given_WebAssemblyHead
 		async Task RunAsync(string value)
 		{
 			var builder = _solution.CreateBuilder();
-			var wasm = _solution.AddWebAssembly(builder).WithEnvironment("Value", value).WithClientEnvironment("Value");
+			var wasm = _solution.AddWebAssembly(builder).WithEnvironment("Value", value);
 			await TestSolution.WriteClientEnvironmentAsync(builder, wasm.Resource);
 		}
 
@@ -144,17 +150,30 @@ public class Given_WebAssemblyHead
 	[DataRow("1Name", "value")]
 	[DataRow("Greeting", "say \"hi\"", DisplayName = "A quote, which an older bootstrapper does not escape")]
 	[DataRow("Folder", "C:\\temp\\new", DisplayName = "A backslash, which an older bootstrapper does not escape")]
-	public async Task When_VariableCannotBeWrittenSafely_Then_TheStartFails(string name, string value)
+	public async Task When_VariableCannotBeWrittenSafely_Then_ItIsLeftOutWithAWarning(string name, string value)
 	{
 		var builder = _solution.CreateBuilder();
-		var wasm = _solution.AddWebAssembly(builder).WithEnvironment(name, value).WithClientEnvironment(name);
+		var logger = new ListLogger();
+		var wasm = _solution.AddWebAssembly(builder).WithEnvironment(name, value).WithEnvironment("Other", "value");
+
+		await TestSolution.WriteClientEnvironmentAsync(builder, wasm.Resource, logger);
+
+		_solution.BakedVariables().Should().Equal(new Dictionary<string, string> { ["Other"] = "value" });
+		logger.Entries.Should().ContainSingle(entry => entry.Level == LogLevel.Warning).Which.Message.Should().Contain(name);
+	}
+
+	[TestMethod]
+	public async Task When_AServiceAddressCannotBeWritten_Then_TheStartFails()
+	{
+		var builder = _solution.CreateBuilder();
+		var wasm = _solution.AddWebAssembly(builder).WithEnvironment("services__api__http__0", "http://localhost:5171/\"");
 
 		var start = async () =>
 		{
 			await TestSolution.WriteClientEnvironmentAsync(builder, wasm.Resource);
 		};
 
-		await start.Should().ThrowAsync<DistributedApplicationException>().WithMessage($"*'{name}'*'app-wasm'*");
+		await start.Should().ThrowAsync<DistributedApplicationException>().WithMessage("*'services__api__http__0'*'app-wasm'*");
 	}
 
 	[TestMethod]
@@ -216,14 +235,13 @@ public class Given_WebAssemblyHead
 	public async Task When_TheEnvironmentFailsToResolve_Then_TheLastValuesStay()
 	{
 		var first = _solution.CreateBuilder();
-		var wasm = _solution.AddWebAssembly(first).WithEnvironment("Value", "one").WithClientEnvironment("Value");
+		var wasm = _solution.AddWebAssembly(first).WithEnvironment("Value", "one");
 		await TestSolution.WriteClientEnvironmentAsync(first, wasm.Resource);
 		var written = File.ReadAllText(_solution.ValuesPath);
 		var second = _solution.CreateBuilder();
 		var unset = second.AddParameter("unset");
 		var failing = _solution.AddWebAssembly(second)
-			.WithEnvironment("Value", unset)
-			.WithClientEnvironment("Value");
+			.WithEnvironment("Value", unset);
 
 		var start = () => TestSolution.WriteClientEnvironmentAsync(second, failing.Resource);
 
@@ -245,7 +263,7 @@ public class Given_WebAssemblyHead
 		await app.Services.GetRequiredService<IDistributedApplicationEventing>()
 			.PublishAsync(new BeforeResourceStartedEvent(wasm.Resource, app.Services));
 
-		File.ReadAllLines(Path.Join(_solution.AppFolder, "environment.txt")).Should().Equal("services__api__http__0=http://localhost:5171");
+		File.ReadAllLines(Path.Join(_solution.AppFolder, "environment.txt")).Should().Equal("API_HTTP=http://localhost:5171", "services__api__http__0=http://localhost:5171");
 	}
 
 	[TestMethod]
@@ -255,7 +273,7 @@ public class Given_WebAssemblyHead
 		// Aspire's own start subscribers check these paths; nothing is started.
 		builder.Configuration["DcpPublisher:CliPath"] = "dcp";
 		builder.Configuration["DcpPublisher:DashboardPath"] = "dashboard";
-		var wasm = _solution.AddWebAssembly(builder).WithEnvironment("Value", "mine").WithClientEnvironment("Value");
+		var wasm = _solution.AddWebAssembly(builder).WithEnvironment("Value", "mine");
 		await using var app = builder.Build();
 		await wasm.Resource.Project.BuildLock.WaitAsync();
 
@@ -276,7 +294,7 @@ public class Given_WebAssemblyHead
 	public async Task When_ABuildRemovedTheValuesDuringTheRun_Then_TheRenewalWritesThemAgain()
 	{
 		var builder = _solution.CreateBuilder();
-		var wasm = _solution.AddWebAssembly(builder).WithEnvironment("Value", "one").WithClientEnvironment("Value");
+		var wasm = _solution.AddWebAssembly(builder).WithEnvironment("Value", "one");
 		await TestSolution.WriteClientEnvironmentAsync(builder, wasm.Resource);
 		var written = File.ReadAllText(_solution.ValuesPath);
 		File.Delete(_solution.ValuesPath);
@@ -290,7 +308,7 @@ public class Given_WebAssemblyHead
 	public async Task When_TheLeaseIsRenewed_Then_TheValuesCountAsCurrentAgain()
 	{
 		var builder = _solution.CreateBuilder();
-		var wasm = _solution.AddWebAssembly(builder).WithEnvironment("Value", "one").WithClientEnvironment("Value");
+		var wasm = _solution.AddWebAssembly(builder).WithEnvironment("Value", "one");
 		await TestSolution.WriteClientEnvironmentAsync(builder, wasm.Resource);
 		File.SetLastWriteTimeUtc(_solution.ValuesPath, DateTime.UtcNow.AddMinutes(-10));
 

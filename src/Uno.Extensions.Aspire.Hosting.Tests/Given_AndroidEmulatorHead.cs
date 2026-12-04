@@ -48,8 +48,13 @@ public class Given_AndroidEmulatorHead
 		await TestSolution.WriteClientEnvironmentAsync(builder, android.Resource, logger);
 
 		_solution.BakedVariables(TestSolution.AndroidTargetFramework).Should()
-			.Equal(new Dictionary<string, string> { ["SERVICES__API__HTTP__0"] = "http://10.0.2.2:5171" });
-		logger.Entries.Should().Contain(entry => entry.Level == LogLevel.Information && entry.Message.Contains("services__api__https__0"));
+			.Equal(new Dictionary<string, string>
+			{
+				["API_HTTP"] = "http://10.0.2.2:5171",
+				["SERVICES__API__HTTP__0"] = "http://10.0.2.2:5171",
+			});
+		logger.Entries.Should().Contain(entry => entry.Level == LogLevel.Information
+			&& entry.Message.Contains("services__api__https__0") && entry.Message.Contains("API_HTTPS"));
 		logger.Entries.Should().NotContain(entry => entry.Level >= LogLevel.Warning);
 	}
 
@@ -71,13 +76,12 @@ public class Given_AndroidEmulatorHead
 	}
 
 	[TestMethod]
-	public async Task When_ServiceVariableOptedIn_Then_ItIsTreatedAsAServiceAddress()
+	public async Task When_ServiceVariableIsSet_Then_ItIsTreatedAsAServiceAddress()
 	{
 		var builder = _solution.CreateBuilder();
 
 		var android = _solution.AddAndroidEmulator(builder)
-			.WithEnvironment("services__legacy__http__0", "http://localhost:6000")
-			.WithClientEnvironment("services__legacy__http__0");
+			.WithEnvironment("services__legacy__http__0", "http://localhost:6000");
 		await TestSolution.WriteClientEnvironmentAsync(builder, android.Resource);
 
 		_solution.BakedVariables(TestSolution.AndroidTargetFramework).Should()
@@ -85,17 +89,29 @@ public class Given_AndroidEmulatorHead
 	}
 
 	[TestMethod]
-	public async Task When_VariableOptedIn_Then_ItIsBakedUnchangedButUppercased()
+	public async Task When_AnyVariableHoldsALoopbackAddress_Then_ItGetsTheEmulatorHostAndIsUppercased()
 	{
 		var builder = _solution.CreateBuilder();
 
 		var android = _solution.AddAndroidEmulator(builder)
-			.WithEnvironment("Feature__Url", "http://localhost:1234/")
-			.WithClientEnvironment("Feature__Url");
+			.WithEnvironment("Feature__Url", "http://localhost:1234/");
 		await TestSolution.WriteClientEnvironmentAsync(builder, android.Resource);
 
 		_solution.BakedVariables(TestSolution.AndroidTargetFramework).Should()
-			.Equal(new Dictionary<string, string> { ["FEATURE__URL"] = "http://localhost:1234/" });
+			.Equal(new Dictionary<string, string> { ["FEATURE__URL"] = "http://10.0.2.2:1234/" });
+	}
+
+	[TestMethod]
+	public async Task When_AVariableHoldsAnHttpsLoopbackAddress_Then_ItIsLeftOutWithAWarning()
+	{
+		var builder = _solution.CreateBuilder();
+		var logger = new ListLogger();
+
+		var android = _solution.AddAndroidEmulator(builder).WithEnvironment("Auth__Authority", "https://localhost:5001");
+		await TestSolution.WriteClientEnvironmentAsync(builder, android.Resource, logger);
+
+		_solution.BakedVariables(TestSolution.AndroidTargetFramework).Should().BeEmpty();
+		logger.Entries.Should().ContainSingle(entry => entry.Level == LogLevel.Warning).Which.Message.Should().Contain("Auth__Authority");
 	}
 
 	[TestMethod]
@@ -104,9 +120,7 @@ public class Given_AndroidEmulatorHead
 		var builder = _solution.CreateBuilder();
 		var android = _solution.AddAndroidEmulator(builder)
 			.WithEnvironment("Name", "one")
-			.WithEnvironment("NAME", "two")
-			.WithClientEnvironment("Name")
-			.WithClientEnvironment("NAME");
+			.WithEnvironment("NAME", "two");
 
 		var start = async () =>
 		{
@@ -123,9 +137,12 @@ public class Given_AndroidEmulatorHead
 	[DataRow("http://api.internal:5171", "http://api.internal:5171")]
 	[DataRow("https://api.example.devtunnels.ms", "https://api.example.devtunnels.ms", DisplayName = "A trusted https address stays")]
 	[DataRow("http://localhost:5171/a%20b", "http://10.0.2.2:5171/a%20b", DisplayName = "An encoded path stays encoded")]
-	public void When_ServiceAddressIsPlanned_Then_LoopbackBecomesTheEmulatorHost(string address, string expected)
+	[DataRow(@"C:\data", @"C:\data", DisplayName = "A path stays")]
+	[DataRow("localhost:6379", "localhost:6379", DisplayName = "A host and port without a scheme stays")]
+	[DataRow("urn:app:1", "urn:app:1", DisplayName = "A URI without a host stays")]
+	public void When_AValueIsPlanned_Then_OnlyALoopbackHttpAddressBecomesTheEmulatorHost(string value, string expected)
 	{
-		var plan = new BakePlan(new Dictionary<string, string> { ["services__api__http__0"] = address }, [], [], [], []);
+		var plan = new BakePlan(new Dictionary<string, string> { ["services__api__http__0"] = value }, []);
 
 		var planned = BakedEnvironment.ForAndroidEmulator(plan);
 

@@ -29,50 +29,48 @@ internal static partial class BakedEnvironment
 	internal const string EmulatorHostAddress = "10.0.2.2";
 
 	private const string ServicePrefix = "services__";
+	private const string OtlpExporterPrefix = "OTEL_EXPORTER_OTLP_";
+	private const string HeadersSuffix = "HEADERS";
 	private const string ValuesTarget = "GetEnvironment";
 	private const string TemporarySuffix = ".tmp";
 
 	// For the head's process (the dev server, dotnet run), not written into the app.
 	private static readonly HashSet<string> ProcessOnlyNames = new(StringComparer.Ordinal) { ModifiableAssembliesVariable, ServerUrlsVariable, EnvironmentVariable };
 
-	// Security: a baked value is readable by anyone with the app. Only service endpoints and opted-in names pass.
-	internal static BakePlan Plan(IEnumerable<(string Name, object? Unprocessed, string Processed)> environment, IReadOnlySet<string> optedInNames)
+	// Every Debug build gets them, and anyone with the app can read them: see specs/027-aspire-support/spec.md, "Baking the environment".
+	internal static BakePlan Plan(IEnumerable<(string Name, object? Unprocessed, string Processed)> environment)
 	{
 		var variables = new SortedDictionary<string, string>(StringComparer.Ordinal);
-		var leftOutServices = new List<string>();
-		var leftOut = new List<string>();
-		var secretOptIns = new List<string>();
+		var secretNames = new List<string>();
+		var endpointNames = new HashSet<string>(StringComparer.Ordinal);
 
 		foreach (var (name, unprocessed, processed) in environment)
 		{
-			if (optedInNames.Contains(name))
+			if (ProcessOnlyNames.Contains(name) || IsOtlpHeaders(name))
 			{
-				variables[name] = processed;
-				if (ContainsSecret(unprocessed))
-				{
-					secretOptIns.Add(name);
-				}
+				continue;
 			}
-			else if (name.StartsWith(ServicePrefix, StringComparison.Ordinal))
+
+			variables[name] = processed;
+			if (ContainsSecret(unprocessed))
 			{
-				if (IsEndpointOnly(unprocessed))
-				{
-					variables[name] = processed;
-				}
-				else
-				{
-					leftOutServices.Add(name);
-				}
+				secretNames.Add(name);
 			}
-			else if (!ProcessOnlyNames.Contains(name))
+
+			if (IsEndpoint(unprocessed))
 			{
-				leftOut.Add(name);
+				endpointNames.Add(name);
 			}
 		}
 
-		var missingOptIns = optedInNames.Where(name => !variables.ContainsKey(name)).Order(StringComparer.Ordinal).ToList();
-		return new BakePlan(variables, leftOutServices, leftOut, missingOptIns, secretOptIns);
+		return new BakePlan(variables, secretNames) { EndpointNames = endpointNames };
 	}
+
+	/// <summary>
+	/// Whether the variable holds headers of the OpenTelemetry exporter, which carry the dashboard's key: never written into the app.
+	/// </summary>
+	private static bool IsOtlpHeaders(string name) =>
+		name.StartsWith(OtlpExporterPrefix, StringComparison.OrdinalIgnoreCase) && name.EndsWith(HeadersSuffix, StringComparison.OrdinalIgnoreCase);
 
 	/// <summary>
 	/// The browser takes the values as they are, except a quote or a backslash: Uno.Wasm.Bootstrap before 10.0.98 writes
@@ -81,13 +79,10 @@ internal static partial class BakedEnvironment
 	internal static BakePlan ForWebAssembly(BakePlan plan) => plan with { UnwritableValueCharacters = "\"\\" };
 
 	/// <summary>
-	/// What an Android emulator can use. A service address on the host's loopback gets the emulator's address for the host instead,
-	/// and is left out over <c>https</c>, whose development certificate the emulator does not trust. Names are in upper case,
+	/// What an Android emulator can use. An address on the host's loopback, a service's or any other, gets the emulator's address
+	/// for the host instead, and is left out over <c>https</c>, whose development certificate the emulator does not trust. Names are in upper case,
 	/// because the Android runtime drops lowercase ones; configuration keys are case-insensitive.
 	/// </summary>
-	/// <remarks>
-	/// Every <c>services__</c> variable is treated as a service address, whether it passed the allow-list or was opted in.
-	/// </remarks>
 	internal static BakePlan ForAndroidEmulator(BakePlan plan)
 	{
 		var variables = new SortedDictionary<string, string>(StringComparer.Ordinal);
@@ -95,9 +90,8 @@ internal static partial class BakedEnvironment
 		foreach (var (name, value) in plan.Variables)
 		{
 			var baked = value;
-			if (name.StartsWith(ServicePrefix, StringComparison.Ordinal)
-				&& Uri.TryCreate(value, UriKind.Absolute, out var uri)
-				&& uri.IsLoopback)
+			// Aspire gives a referenced endpoint both as services__api__http__0 and as API_HTTP.
+			if (IsLoopbackAddress(value, out var uri))
 			{
 				if (uri.Scheme == Uri.UriSchemeHttps)
 				{
@@ -123,6 +117,40 @@ internal static partial class BakedEnvironment
 	}
 
 	/// <summary>
+	/// Leaves out the variables the head cannot carry, with the reason. A service address that cannot be written stops the start
+	/// instead: the app would not reach that service.
+	/// </summary>
+	internal static BakePlan WithoutUnwritable(string headName, BakePlan plan)
+	{
+		var variables = new SortedDictionary<string, string>(StringComparer.Ordinal);
+		var leftOutUnwritable = new List<string>();
+		foreach (var (name, value) in plan.Variables)
+		{
+			if (Unwritable(name, value, plan.UnwritableValueCharacters) is not { } reason)
+			{
+				variables[name] = value;
+			}
+			else if (IsServiceAddress(plan, name))
+			{
+				throw new DistributedApplicationException($"The environment variable '{name}' of '{headName}' cannot be written into the app: {reason}.");
+			}
+			else
+			{
+				leftOutUnwritable.Add($"{name} ({reason})");
+			}
+		}
+
+		return plan with { Variables = variables, LeftOutUnwritable = leftOutUnwritable };
+	}
+
+	/// <summary>
+	/// Whether the variable is a service address: <c>services__&lt;service&gt;__&lt;endpoint&gt;__&lt;index&gt;</c> in any case, or
+	/// a variable Aspire set to an endpoint, such as <c>API_HTTP</c>.
+	/// </summary>
+	internal static bool IsServiceAddress(BakePlan plan, string name) =>
+		name.StartsWith(ServicePrefix, StringComparison.OrdinalIgnoreCase) || plan.EndpointNames.Contains(name);
+
+	/// <summary>
 	/// Where the head's values are written. Uno.Extensions.Aspire reads the same path and format: keep the two in step,
 	/// and change <see cref="FormatVersion"/> with the format so a mismatched client warns instead of reading it.
 	/// </summary>
@@ -137,7 +165,11 @@ internal static partial class BakedEnvironment
 		var items = new XElement("ItemGroup");
 		foreach (var (name, value) in plan.Variables)
 		{
-			Validate(headName, name, value, plan.UnwritableValueCharacters);
+			if (Unwritable(name, value, plan.UnwritableValueCharacters) is { } reason)
+			{
+				throw new DistributedApplicationException($"The environment variable '{name}' of '{headName}' cannot be written into the app: {reason}.");
+			}
+
 			items.Add(new XElement("_UnoAspireEnvironment", new XAttribute("Include", name), new XAttribute("Value", EscapeForMSBuild(value))));
 		}
 
@@ -231,9 +263,16 @@ internal static partial class BakedEnvironment
 		return value.EndsWith('/') ? rewritten : rewritten.TrimEnd('/');
 	}
 
+	// A path such as C:\data parses as a loopback file URI, and "localhost:5000" as a URI with no host.
+	private static bool IsLoopbackAddress(string value, [NotNullWhen(true)] out Uri? uri) =>
+		Uri.TryCreate(value, UriKind.Absolute, out uri)
+		&& (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+		&& uri.IsLoopback;
+
 	// "services__api__https__0" names the service "api".
 	private static List<string> ServicesWithoutAddress(IEnumerable<string> leftOut, IEnumerable<string> bakedNames) =>
 		leftOut
+			.Where(name => name.StartsWith(ServicePrefix, StringComparison.Ordinal))
 			.Select(name => name.Split("__")[1])
 			.Distinct()
 			.Where(service =>
@@ -243,10 +282,10 @@ internal static partial class BakedEnvironment
 			})
 			.ToList();
 
-	private static bool IsEndpointOnly(object? value) => value switch
+	private static bool IsEndpoint(object? value) => value switch
 	{
 		EndpointReference or EndpointReferenceExpression => true,
-		ReferenceExpression { IsConditional: false, ValueProviders: { Count: > 0 } providers } => providers.All(IsEndpointOnly),
+		ReferenceExpression { IsConditional: false, ValueProviders: { Count: > 0 } providers } => providers.All(IsEndpoint),
 		_ => false,
 	};
 
@@ -259,22 +298,24 @@ internal static partial class BakedEnvironment
 		_ => false,
 	};
 
-	private static void Validate(string headName, string name, string value, string unwritableValueCharacters)
+	private static string? Unwritable(string name, string value, string unwritableValueCharacters)
 	{
 		if (!VariableName().IsMatch(name))
 		{
-			throw new DistributedApplicationException($"The environment variable '{name}' of '{headName}' cannot be written into the app: its name has a character other than a letter, a digit, '_' or '-'.");
+			return "its name has a character other than a letter, a digit, '_' or '-'";
 		}
 
 		if (value.AsSpan().IndexOfAny('\r', '\n') >= 0)
 		{
-			throw new DistributedApplicationException($"The environment variable '{name}' of '{headName}' cannot be written into the app: its value has a line break.");
+			return "its value has a line break";
 		}
 
 		if (value.AsSpan().IndexOfAny(unwritableValueCharacters) >= 0)
 		{
-			throw new DistributedApplicationException($"The environment variable '{name}' of '{headName}' cannot be written into the app: its value has {string.Join(" or ", unwritableValueCharacters.Select(character => $"'{character}'"))}, which this head cannot carry.");
+			return $"its value has {string.Join(" or ", unwritableValueCharacters.Select(character => $"'{character}'"))}, which this head cannot carry";
 		}
+
+		return null;
 	}
 
 	// A backslash too: MSBuild on macOS and Linux turns an unescaped one in an item into a slash, taking it for a path.
