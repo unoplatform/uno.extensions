@@ -301,7 +301,8 @@ work; the AppHost only runs it and reads the result.
   while the dev server registers. It never takes a dev server the CLI is about to replace, such as
   the one of an AppHost that was just stopped and started again.
 - **Stop.** The AppHost never stops a dev server itself. One it started notices the AppHost is gone,
-  stops within seconds and removes its registration; one it reused keeps running.
+  stops within seconds and removes its registration; one it reused keeps running. An AppHost that
+  stops before the dev server registers stops the CLI, and whatever the CLI started.
 - **In the dashboard** it is `uno-devserver`: *Running*, with its port, its process and who started
   it; *Unavailable* or *FailedToStart*, with the reason and how to turn it off; or *Exited*, when it
   stops during the run. One serves every app of a solution; an app in another solution gets
@@ -324,7 +325,7 @@ work; the AppHost only runs it and reads the result.
 - A CLI that cannot start the dev server, or whose output the AppHost does not recognize, leaves the
   dev server *Unavailable* with its version in the reason. A CLI that fails is reported as soon as it
   exits, not after the two minutes. One still running when the two minutes end is stopped, so it
-  starts no dev server nobody uses.
+  starts no dev server nobody uses, and the log shows the output of the last `disco` that failed.
 - The CLI relays the output of a dev server it starts while it runs: the dev server's later log
   lines are not in the dashboard.
 
