@@ -38,6 +38,8 @@ Two packages:
   package needs it in the app for the heads whose environment is baked.
 - The client half is a **package, not a project template** as Aspire's own service defaults are:
   an `UnoFeatures` entry needs a package, and the Kiota coordination below needs library code.
+  Uno.Sdk's `Aspire` feature adds it, at the version of the other `Uno.Extensions` packages; with an
+  SDK that predates the feature, the app references the package.
 - The whole `Uno.Extensions.Aspire.Hosting` surface is marked `[Experimental]`. It stays so after
   the Android lot, until stopping a head is verified on macOS and Linux and telemetry questions 1
   and 2 are settled: the Android head also depends on a target of .NET for Android that is not
@@ -55,16 +57,20 @@ and the package builds with no trim or AOT warning and no suppression.
 this.CreateBuilder(args)
     .Configure(host => host
         .UseConfiguration(configure: config => config.EmbeddedSource<App>())
-        .UseServiceDefaults()
+        .UseAspire()
         .UseHttp((context, services) => services.AddKiotaClient<TasksApiClient>(context, name: "TasksApi")));
 ```
 
-`UseServiceDefaults()` is an `IHostBuilder` extension in namespace `Uno.Extensions`, named `Use*`
-like the rest of Uno.Extensions hosting. An overload takes `ServiceDefaultsOptions`: Aspire's own
+`UseAspire()` is an `IHostBuilder` extension in namespace `Uno.Extensions`, the app's counterpart of
+the `AddServiceDefaults()` call in an Aspire service. It is named after its package, as every
+Uno.Extensions host entry point is (`UseHttp`, `UseNavigation`, ...): it does more than Aspire's
+service defaults, and an app that does not call it gets none of it. `Use*` and not `Add*`, because
+it extends `IHostBuilder`; `Add*` is Aspire's convention on `IHostApplicationBuilder`. An optional
+`configure` takes `AspireOptions`: Aspire's own
 service defaults are a project the app edits, which a package cannot be, so the options turn the
 resilience handler or the telemetry off, and change the resilience handler after unsafe methods
 are excluded from retries. Every call changes the same options, in call order, and the parts are
-added when the host is built: a library can call `UseServiceDefaults()` and the app change a choice
+added when the host is built: a library can call `UseAspire()` and the app change a choice
 afterwards. `ConfigureResilience` is a delegate like any other property: assigning it replaces an
 earlier caller's, and `+=` adds to it.
 
@@ -81,17 +87,19 @@ earlier caller's, and `+=` adds to it.
 request from `services:api:http:0`, which Aspire injects as `services__api__http__0`.
 
 **Injected addresses win.** The Uno host adds environment variables first and the app's embedded
-`appsettings*.json` after, and the later source wins. So `UseServiceDefaults` adds one more source
+`appsettings*.json` after, and the later source wins. So `UseAspire` adds one more source
 holding the `services__*` environment variables only, after every other source. It registers that
 source from a host configuration step, which runs before the app configuration steps are walked,
-so the source lands last whatever the order of `UseServiceDefaults` and `UseConfiguration`.
+so the source lands last whatever the order of `UseAspire` and `UseConfiguration`.
 
-- An address Aspire passes wins over the same key in a settings file. Every other key keeps the
-  usual precedence.
+- For a service Aspire passes addresses for, those are its only addresses: the source hides that
+  service's section in every source before it, settings files and command-line arguments
+  included. Other services and other keys keep the usual precedence. A variable with no service
+  name or no address is ignored.
 - A `services` section in a settings file is a fallback: it is used when nothing is injected, as
   when the app runs without the AppHost.
-- The override is per key: a settings file naming `services:api:https:0` while Aspire injects only
-  `services:api:http:0` keeps both, and `https+http` then picks the settings' `https` address.
+- So a settings file naming `services:api:https:0` while Aspire passes only `services:api:http:0`,
+  as on Android, leaves `https+http` with the `http` address Aspire passed.
 - A literal `Url` in a settings file is still used as is, since the resolver never sees it. Apps
   that run under Aspire keep the logical form in every settings file.
 - Names are compared ignoring case: an Android app receives them in upper case.
@@ -117,9 +125,9 @@ failing `POST` is sent four times, because Kiota retries unsafe methods and the 
 governs the outer layer. `RetryHandler` falls back to a `RetryHandlerOption` from the container,
 so:
 
-- `UseServiceDefaults` sets a key in the host builder's `Properties` when it is called with the
+- `UseAspire` sets a key in the host builder's `Properties` when it is called with the
   resilience handler on. With it off, Kiota keeps its own retries.
-- The key means "`UseServiceDefaults` added the resilience handler", not "a resilience handler is
+- The key means "`UseAspire` added the resilience handler", not "a resilience handler is
   present": an app that adds its own standard resilience handler still stacks Kiota's retries.
 - The key is read across separately versioned packages. It is a constant, so its value is compiled
   into `Uno.Extensions.Http.Kiota` and no internal method is called across the two. An older Kiota
@@ -129,9 +137,9 @@ so:
 
 Consequences:
 
-- An app that never calls `UseServiceDefaults` gets no change: no option is registered.
-- The key is written when `UseServiceDefaults` is called and read when the container is built, so
-  the order of `UseServiceDefaults` and `UseHttp` does not matter.
+- An app that never calls `UseAspire` gets no change: no option is registered.
+- The key is written when `UseAspire` is called and read when the container is built, so
+  the order of `UseAspire` and `UseHttp` does not matter.
 - An app that registers its own `RetryHandlerOption` keeps it.
 - A `RetryHandlerOption` passed on a single request still wins inside Kiota and brings the second
   layer back for that request.
@@ -212,15 +220,9 @@ app.AddAndroidEmulator().WithReference(api).WaitFor(api);
 | `AddAndroidEmulator(string? name = null)` | `IResourceBuilder<UnoAndroidEmulatorResource>` |
 | `WithTargetFramework(string tfm)` | the head it was called on |
 | `WithLaunchProfile(string profileName)` | the desktop head it was called on |
-| `WithClientEnvironment(string name)` | the WebAssembly or Android head it was called on |
 
 - `WithLaunchProfile` takes the desktop head only: a profile's `applicationUrl` overrides the port
   the AppHost serves the WebAssembly head on.
-- `WithClientEnvironment` has one overload per head whose environment is written into the app,
-  WebAssembly and Android. It is not on the base type, where it would do nothing for the desktop
-  head, and it is not turned into a generic method later, which would break binary compatibility.
-  Its name does not say how the environment reaches the app: for WebAssembly, delivery at run time
-  can replace build time without another rename (see *Alternatives considered*).
 
 - `AddUnoProject` holds the project path and starts no process. It is not a resource in the model,
   so only heads appear in the dashboard. A project file that does not exist fails the AppHost at
@@ -325,23 +327,25 @@ head's own, and the one an IDE makes while the AppHost runs.
 - **Delivery at run time through a gateway**, as Aspire's Blazor integration does: the page reads
   its configuration from the AppHost before it boots, and APIs and telemetry are proxied from the
   same origin. No CORS, no file left behind, telemetry possible in the browser. It needs a hook in
-  `Uno.Wasm.Bootstrap` that runs before the app boots, which does not exist yet; the public name
-  `WithClientEnvironment` leaves the door open.
+  `Uno.Wasm.Bootstrap` that runs before the app boots, which does not exist yet; no public API names build
+  time, so it can replace it.
 - **A push over the Uno dev server's channel:** no rebuild and nothing in the build output, but
   the addresses arrive after startup, and it requires a running dev server.
 
 A consequence: a WebAssembly or Android app started from the IDE gets the addresses only once its
 head has been started from the dashboard in this AppHost run.
 
-What depends on the head kind is decided by the AppHost, which knows it: the allow-list below,
+What depends on the head kind is decided by the AppHost, which knows it: what is left out below,
 and for Android the names in upper case, the loopback rewrite and leaving out `https`. The build
 logic only maps.
 
 The file is valid while the AppHost runs:
 
-- It is written at every start of the head, before its build, never in publish mode. When the
-  environment fails to resolve, the start fails and the last file stays: a partial environment
-  would overwrite good values. Whether a value changed in the dashboard during a run reaches the
+- It is written at every start of the head, never in publish mode, right before its build and under
+  the app's build lock: two heads of one app with the same target framework share the file, so each
+  build reads its own head's values. When the environment fails to resolve, or a value cannot be
+  written, the start fails before it waits for the lock, and the last file stays: a partial
+  environment would overwrite good values. Whether a value changed in the dashboard during a run reaches the
   next start is not measured.
 - Stopping the head alone leaves it: the services it points to still run.
 - The AppHost removes it when it stops and again when it starts, and renews it every minute in
@@ -350,6 +354,9 @@ The file is valid while the AppHost runs:
   `UNOASPIRE103`, rather than bake addresses nobody serves. Removing it means a build that treats
   warnings as errors fails once, not every time. The age is measured in UTC. The build output lists
   the names it read.
+- An AppHost that is still running, only paused in a debugger or on a machine that slept, writes
+  a removed file again at its next renewal, from what the head last wrote. Its stop waits for a
+  renewal in progress before it removes the file, so none comes back after.
 - The renewal and the lease are part of the file's format: changing either changes the version in
   its name. A test checks that several renewals fit in the lease.
 - A changed value reaches an incremental build. The WebAssembly bootstrapper writes its
@@ -360,39 +367,43 @@ The file is valid while the AppHost runs:
 Consequences:
 
 - The app's csproj names no resource, but the app has to reference `Uno.Extensions.Aspire`.
-  Without it the head runs and the app has no address. When the head starts, the AppHost reads the
-  libraries of the app's `obj/project.assets.json`, with a source-generated serializer, and warns if
-  the package is not among them. Before the app's first restore, or with another intermediate
-  output path, there is no such file and nothing is checked.
+  Without it the head runs and the app has no address. After the head's build, which restores, the
+  AppHost reads the libraries of the app's `obj/project.assets.json`, with a source-generated
+  serializer, and warns if the package is not among them: a reference that depends on a property
+  passed to the head is checked on the start that changes it. With another intermediate output
+  path there is no such file and nothing is checked.
 - The path is the app's project folder, so the projects the app references, which have their own
   folder, read nothing.
 - The AppHost and the client package agree on the path and the format of the file. The format
-  version is in the file name: a client that finds only another version's file warns
-  (`UNOASPIRE101`), naming both packages, and reads nothing. They ship at the same version.
+  version is in the file name: a client that finds only another format's file warns
+  (`UNOASPIRE101`) and reads nothing. Packages of different versions that write and read the same
+  format work together; the warning asks for the same version of both, which always agree.
 - Two heads of the same app for the same target framework share one file.
 - Two AppHosts running the same app remove each other's file. A head whose target framework
   changed after an AppHost was killed leaves the old framework's file until it is deleted.
 
-**What may be baked is an allow-list.** A baked value is readable by anyone who loads the page or
-unpacks the APK.
+**Every variable of the head is baked**, as the desktop head's process gets them all, so an app
+reads the same configuration on every head. A baked value is readable by anyone who loads the page
+or unpacks the APK, but only Debug builds made while the AppHost runs carry one (below).
 
-- Baked: `services__*` variables whose value is an endpoint of a resource in the model.
-- Everything else, including connection strings, parameters, literal values and `OTEL_*`, is left
-  out. It does not stop the head: Aspire itself adds a variable such as `API_HTTP` to every
-  reference, so refusing unknown names would stop every head.
-- The AppHost opts a single variable in by name with `WithClientEnvironment`, whatever its value.
-- The check follows a value into the expressions it is built from, so an endpoint wrapped around a
-  secret parameter is left out.
+- Left out: the variables of the head's own process (`DOTNET_MODIFIABLE_ASSEMBLIES`,
+  `ASPNETCORE_URLS`, `DOTNET_ENVIRONMENT`), and the OpenTelemetry exporter's headers
+  (`OTEL_EXPORTER_OTLP_HEADERS` and the per-signal ones, in any case), which carry the dashboard's
+  key: anyone with the app could write to the dashboard.
+- A value that holds a secret is baked, and the head's log warns with its name. The check follows a
+  value into the expressions it is built from: a secret parameter, or a connection string.
+- *Alternative considered:* bake only service endpoints, with an opt-in per name for anything else.
+  Rejected: the values reach only Debug builds on the developer's machine, and the filter made a
+  baked head see less than the desktop head for little protection.
 
 The head's log says what happened, with names and never values:
 
 - Information: the names written into the app.
 - Information: for Android, the service addresses left out over `https` on the host's loopback.
-- Warning: a `services__*` variable left out, because the app will not reach that service. It
-  names `WithClientEnvironment` as the way to write one anyway.
 - Warning: for Android, a service with no address left once those are out.
-- Warning: a name opted in that the head does not have, or one whose value holds a secret.
-- Debug: the other names left out.
+- Warning: for Android, any other variable left out over `https` on the host's loopback.
+- Warning: a variable left out because the head cannot carry it, with the reason.
+- Warning: the names written whose value holds a secret.
 
 The build logic's warnings have their own codes, `UNOASPIRE101`, `UNOASPIRE102` and `UNOASPIRE103`, so a build that
 treats warnings as errors can silence one without silencing the experimental API's `UNOASPIRE001`.
@@ -406,7 +417,8 @@ treats warnings as errors can silence one without silencing the experimental API
 - A value that changes between two AppHost runs reaches the next build.
 - **Not covered:** `dotnet publish --no-build` after a Debug build copies the bootstrapper
   configuration as built, address included. Nothing runs without a build. The how-to says to
-  publish with a build.
+  publish with a build. Such an app calls only the address it was built with, since that address
+  replaces the service's section of its settings.
 
 **Incremental builds stay incremental.** The file is not imported, so a changed value does not
 compile the app again. It is written only when its content changes, with variables in a fixed order,
@@ -415,8 +427,13 @@ fails stops the head with a message naming it and the path; a temporary file it 
 with the values.
 
 **The files are written, not concatenated.** XML is produced by an XML writer, values are escaped
-for MSBuild, and a value containing a line break or a name outside `[A-Za-z_][A-Za-z0-9_]*` is
-refused. Android names are written in upper case, because the Android runtime drops lowercase ones;
+for MSBuild, and a value containing a line break, or a name outside `[A-Za-z_][A-Za-z0-9_-]*`,
+cannot be written. Such a variable is left out with a warning, so a variable nobody meant for the
+app does not stop the head; a service address that cannot be written stops the start instead,
+since the app would not reach that service. A service address is a `services__*` variable or one
+Aspire set to an endpoint, such as `API_HTTP`. The hyphen is allowed because Aspire resource and endpoint names, part of a service
+address's name, often have one. A WebAssembly value containing a quote or a backslash cannot be
+written either: Uno.Wasm.Bootstrap before 10.0.98 writes it into a JavaScript string without escaping it. Android names are written in upper case, because the Android runtime drops lowercase ones;
 configuration keys are case-insensitive, so the app reads them unchanged.
 
 ### WebAssembly
@@ -439,13 +456,13 @@ another framework, with the address set by hand; a stable package cannot depend 
 
 - The head runs `dotnet run -f net10.0-android --no-build -p:AdbTarget=-e`, which deploys to the
   running emulator and stays attached to the app.
-- An emulator reaches the host machine at `10.0.2.2`. A service address on the host's loopback
-  is written with that host, over **`http` only**: over `https` it would present a development
+- An emulator reaches the host machine at `10.0.2.2`. An address on the host's loopback, whatever
+  the variable's name, is written with that host, over **`http` only**: over `https` it would present a development
   certificate the emulator does not trust, so it is left out and named in the head's log. A
   service left with no address is a warning. An `https` address that is not on the loopback, a
   dev tunnel for example, is written unchanged.
-- Every `services__*` variable is treated as a service address, whether it passed the allow-list
-  or was opted in. Other opted-in variables keep their value. Names are written in upper case; two names that
+- The value decides, not the name: Aspire gives a referenced endpoint both as
+  `services__api__http__0` and as `API_HTTP`. Names are written in upper case; two names that
   differ only by case stop the head.
 - The how-to allows cleartext traffic to `10.0.2.2` only, through a network security
   configuration, and does not set `usesCleartextTraffic` for the app. The configuration is in
@@ -498,7 +515,7 @@ Later lots are one pull request each.
 2. **AppHost package, desktop.** `AddUnoProject`, `AddDesktop`, `WithTargetFramework`,
    `WithLaunchProfile`, the start and stop behavior.
 3. **AppHost package, WebAssembly.** Opens with the baking spike. `AddWebAssembly`, the values
-   file and the client package's build logic that reads it, the allow-list.
+   file and the client package's build logic that reads it.
 4. **AppHost package, Android emulator.** `AddAndroidEmulator`, the `http`-only rewrite.
 5. **Feature and template.** An `Aspire` entry in `UnoFeatures` and a template option. Both live
    in other repositories and follow the packages.
@@ -508,7 +525,7 @@ Lots 1 and 2 are enough to run an app's desktop head with its backend in one ste
 
 ## Tests
 
-- `Uno.Extensions.Aspire.Tests` runs `UseServiceDefaults` on a host with stub handlers and a
+- `Uno.Extensions.Aspire.Tests` runs `UseAspire` on a host with stub handlers and a
   loopback server: which address a request goes to, how many attempts it makes with and without
   Kiota, what is exported, and what `DiagnosticHandler` logs.
 - `Uno.Extensions.Aspire.UI.Tests`, a runtime test, checks that the injected address wins on Uno's

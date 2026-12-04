@@ -42,4 +42,9 @@ public abstract class UnoHeadResource : ExecutableResource
 	/// The launch profile the head runs with, or <c>null</c> to run without one.
 	/// </summary>
 	public string? LaunchProfile { get; internal set; }
+
+	/// <summary>
+	/// What this run last wrote into the app, which the lease renewal writes again if a build removed it.
+	/// </summary>
+	internal string? WrittenClientEnvironment { get; set; }
 }
