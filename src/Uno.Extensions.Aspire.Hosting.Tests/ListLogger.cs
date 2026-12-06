@@ -19,4 +19,15 @@ internal sealed class ListLogger : ILogger
 			Entries.Add((logLevel, formatter(state, exception)));
 		}
 	}
+
+	/// <summary>
+	/// The messages logged so far, one per line, for a failure message.
+	/// </summary>
+	public string Dump()
+	{
+		lock (Entries)
+		{
+			return string.Join(Environment.NewLine, Entries.Select(entry => entry.Message));
+		}
+	}
 }

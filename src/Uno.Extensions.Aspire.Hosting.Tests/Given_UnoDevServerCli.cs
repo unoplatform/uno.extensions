@@ -15,8 +15,8 @@ namespace Uno.Extensions.Aspire.Hosting.Tests;
 [TestClass]
 public class Given_UnoDevServerCli
 {
-	// Run by dotnet run, as dnx runs the CLI: start writes its process id and stays, disco prints disco.json, or fails as
-	// the CLI does when it finds no solution.
+	// Run by dotnet like the CLI under dnx: start writes its process id, starts a child that stands in for the dev server,
+	// and stays; disco prints disco.json, or fails as the CLI does when it finds no solution.
 	private const string FakeCli = """
 		var command = args.Length > 0 ? args[0] : "";
 		if (command == "start")
@@ -54,32 +54,25 @@ public class Given_UnoDevServerCli
 	private static readonly TimeSpan ProcessWait = TimeSpan.FromSeconds(30);
 
 	private static string _cliFolder = "";
+	private static string _cli = "";
 	private string _root = "";
-
-	private static string Cli => Path.Join(_cliFolder, "fake.cs");
 
 	private string Solution => Path.Join(_root, "MyApp.sln");
 
 	[ClassInitialize]
 	public static async Task BuildTheCli(TestContext _)
 	{
-		_cliFolder = Path.Join(Path.GetTempPath(), $"uno-devserver-cli-{Guid.NewGuid():N}");
-		Directory.CreateDirectory(_cliFolder);
-		File.WriteAllText(Cli, FakeCli);
-
-		// The first run builds it, so the runs of a test only start it.
-		var exitCode = await DotnetCommand.RunAsync(["run", Cli], _cliFolder, TimeSpan.FromMinutes(3), _ => { }, _ => { }, CancellationToken.None);
-		exitCode.Should().Be(0);
+		_cliFolder = TestFolder.Create("uno-devserver-cli");
+		_cli = await FileBasedApp.BuildAsync(_cliFolder, "fake", FakeCli);
 	}
 
 	[ClassCleanup]
-	public static void DeleteTheCli() => Directory.Delete(_cliFolder, recursive: true);
+	public static void DeleteTheCli() => TestFolder.Delete(_cliFolder);
 
 	[TestInitialize]
 	public void CreateRoot()
 	{
-		_root = Path.Join(Path.GetTempPath(), $"uno-devserver-{Guid.NewGuid():N}");
-		Directory.CreateDirectory(_root);
+		_root = TestFolder.Create("uno-devserver");
 		File.WriteAllText(Solution, "");
 	}
 
@@ -92,25 +85,12 @@ public class Given_UnoDevServerCli
 			{
 				using (process)
 				{
-					process.Kill();
+					process.Kill(entireProcessTree: true);
 				}
 			}
 		}
 
-		// dotnet run, which started the CLI from this folder, exits right after it.
-		var waited = Stopwatch.StartNew();
-		while (true)
-		{
-			try
-			{
-				Directory.Delete(_root, recursive: true);
-				return;
-			}
-			catch (IOException) when (waited.Elapsed < ProcessWait)
-			{
-				Thread.Sleep(TimeSpan.FromMilliseconds(200));
-			}
-		}
+		TestFolder.Delete(_root);
 	}
 
 	[TestMethod]
@@ -120,13 +100,15 @@ public class Given_UnoDevServerCli
 		var registered = new DevServerActiveServer(42, 5000, Environment.ProcessId, Solution);
 		WriteDiscovery(Solution, registered);
 
-		var (running, problem) = await StartOrReuseAsync(new ListLogger(), CancellationToken.None, TimeSpan.FromMinutes(1));
+		var logger = new ListLogger();
 
-		problem.Should().BeNull();
+		var (running, problem) = await StartOrReuseAsync(logger, CancellationToken.None, TimeSpan.FromMinutes(1));
+
+		problem.Should().BeNull(logger.Dump());
 		running.Should().Be(registered);
 
 		// The CLI stays to relay the dev server's output: the cleanup stops it.
-		await WaitForCliAsync();
+		await WaitForCliAsync(logger);
 	}
 
 	[TestMethod]
@@ -135,11 +117,16 @@ public class Given_UnoDevServerCli
 	{
 		WriteDiscovery(Solution);
 
-		var (running, problem) = await StartOrReuseAsync(new ListLogger(), CancellationToken.None, ShortRegistrationTimeout);
+		var logger = new ListLogger();
+
+		var start = StartOrReuseAsync(logger, CancellationToken.None, ShortRegistrationTimeout);
+		var serverProcessId = await WaitForProcessIdAsync(ServerProcessIdFile, logger);
+		var (running, problem) = await start;
 
 		running.Should().BeNull();
 		problem.Should().Contain("No dev server registered");
 		await ShouldExitAsync(ReadCliProcessId());
+		await ShouldExitAsync(serverProcessId);
 	}
 
 	[TestMethod]
@@ -174,9 +161,11 @@ public class Given_UnoDevServerCli
 		WriteDiscovery(Solution);
 		using var stopping = new CancellationTokenSource();
 
-		var start = StartOrReuseAsync(new ListLogger(), stopping.Token, TimeSpan.FromMinutes(1));
-		var processId = await WaitForCliAsync();
-		await WaitForProcessIdAsync(ServerProcessIdFile);
+		var logger = new ListLogger();
+
+		var start = StartOrReuseAsync(logger, stopping.Token, TimeSpan.FromMinutes(1));
+		var processId = await WaitForCliAsync(logger);
+		await WaitForProcessIdAsync(ServerProcessIdFile, logger);
 		stopping.Cancel();
 
 		await start.Invoking(task => task).Should().ThrowAsync<OperationCanceledException>();
@@ -235,7 +224,7 @@ public class Given_UnoDevServerCli
 	}
 
 	private Task<(DevServerActiveServer? Running, string? Problem)> StartOrReuseAsync(ILogger logger, CancellationToken stopping, TimeSpan registrationTimeout) =>
-		UnoDevServer.StartOrReuseAsync("7.0.29", _root, logger, stopping, command => ["run", Cli, "--", .. command], registrationTimeout);
+		UnoDevServer.StartOrReuseAsync("7.0.29", _root, logger, stopping, command => [_cli, .. command], registrationTimeout);
 
 	private void WriteDiscovery(string selectedSolution, params DevServerActiveServer[] servers) =>
 		File.WriteAllText(
@@ -247,12 +236,20 @@ public class Given_UnoDevServerCli
 	private int? ReadProcessId(string file)
 	{
 		var path = Path.Join(_root, file);
-		return File.Exists(path) && int.TryParse(File.ReadAllText(path), out var processId) ? processId : null;
+		try
+		{
+			return File.Exists(path) && int.TryParse(File.ReadAllText(path), out var processId) ? processId : null;
+		}
+		catch (IOException)
+		{
+			// Still being written.
+			return null;
+		}
 	}
 
-	private Task<int> WaitForCliAsync() => WaitForProcessIdAsync(CliProcessIdFile);
+	private Task<int> WaitForCliAsync(ListLogger logger) => WaitForProcessIdAsync(CliProcessIdFile, logger);
 
-	private async Task<int> WaitForProcessIdAsync(string file)
+	private async Task<int> WaitForProcessIdAsync(string file, ListLogger logger)
 	{
 		var waited = Stopwatch.StartNew();
 		while (waited.Elapsed < ProcessWait)
@@ -265,7 +262,7 @@ public class Given_UnoDevServerCli
 			await Task.Delay(TimeSpan.FromMilliseconds(200));
 		}
 
-		throw new AssertFailedException($"No process wrote {file}.");
+		throw new AssertFailedException($"No process wrote {file}. The log:{Environment.NewLine}{logger.Dump()}");
 	}
 
 	private static async Task ShouldExitAsync(int? processId)

@@ -28,15 +28,24 @@ public class Given_DotnetCommand
 
 	private static readonly TimeSpan ChildLineWait = TimeSpan.FromSeconds(10);
 
+	private static string _appsFolder = "";
+	private static string _app = "";
+	private static string _slowApp = "";
 	private string _folder = "";
 
-	[TestInitialize]
-	public void CreateApp()
+	[ClassInitialize]
+	public static async Task BuildTheApps(TestContext _)
 	{
-		_folder = Path.Join(Path.GetTempPath(), $"dotnet-command-{Guid.NewGuid():N}");
-		Directory.CreateDirectory(_folder);
-		File.WriteAllText(Path.Join(_folder, "app.cs"), App);
+		_appsFolder = TestFolder.Create("dotnet-command-apps");
+		_app = await FileBasedApp.BuildAsync(_appsFolder, "app", App);
+		_slowApp = await FileBasedApp.BuildAsync(_appsFolder, "slow", SlowApp);
 	}
+
+	[ClassCleanup]
+	public static void DeleteTheApps() => TestFolder.Delete(_appsFolder);
+
+	[TestInitialize]
+	public void CreateFolder() => _folder = TestFolder.Create("dotnet-command");
 
 	[TestCleanup]
 	public void StopChild()
@@ -54,7 +63,7 @@ public class Given_DotnetCommand
 			}
 		}
 
-		Directory.Delete(_folder, recursive: true);
+		TestFolder.Delete(_folder);
 	}
 
 	[TestMethod]
@@ -64,7 +73,7 @@ public class Given_DotnetCommand
 		var lines = new ConcurrentQueue<string>();
 		var elapsed = Stopwatch.StartNew();
 
-		var exitCode = await DotnetCommand.RunAsync(["run", "app.cs"], _folder, TimeSpan.FromMinutes(2), lines.Enqueue, _ => { }, CancellationToken.None);
+		var exitCode = await DotnetCommand.RunAsync([_app], _folder, TimeSpan.FromMinutes(2), lines.Enqueue, _ => { }, CancellationToken.None);
 
 		exitCode.Should().Be(0);
 		lines.Should().Contain("started");
@@ -84,10 +93,9 @@ public class Given_DotnetCommand
 	[Timeout(120_000)]
 	public async Task When_TheCommandTakesLongerThanItsTimeout_Then_ItIsStoppedAndNoExitCodeIsReturned()
 	{
-		File.WriteAllText(Path.Join(_folder, "slow.cs"), SlowApp);
 		var elapsed = Stopwatch.StartNew();
 
-		var exitCode = await DotnetCommand.RunAsync(["run", "slow.cs"], _folder, TimeSpan.FromSeconds(3), _ => { }, _ => { }, CancellationToken.None);
+		var exitCode = await DotnetCommand.RunAsync([_slowApp], _folder, TimeSpan.FromSeconds(3), _ => { }, _ => { }, CancellationToken.None);
 
 		exitCode.Should().BeNull();
 		elapsed.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(30));
