@@ -391,7 +391,7 @@ there directly, and its telemetry does not depend on the dev server.
 Verified on the generated sample with a dev server started outside the AppHost and reused by it: the
 browser's logs and the desktop head's metrics reached the dashboard under their resources. The
 desktop head ran with Vulkan rendering off: on the test machine, Uno's Win32 host crashed creating a
-Vulkan swapchain with or without this change. The Android emulator head's logs and metrics reached
+Vulkan swap chain with or without this change. The Android emulator head's logs and metrics reached
 the dashboard too. Not verified: macOS, Linux, and a dev server Visual Studio or Rider started.
 
 **Alternatives considered.**
