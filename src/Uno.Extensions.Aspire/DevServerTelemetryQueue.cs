@@ -9,10 +9,13 @@ namespace Uno.Extensions;
 /// </remarks>
 /// <param name="relayId">The relay id the Aspire AppHost gave the head.</param>
 /// <param name="send">See <see cref="DevServerTelemetry.Send"/>.</param>
-/// <param name="retryDelay">How long to wait before trying again while the dev server is not connected.</param>
+/// <param name="retryDelay">How long to wait before first trying again while the dev server is not connected.</param>
 internal sealed class DevServerTelemetryQueue(string relayId, Func<string, string, byte[], Task<bool>> send, TimeSpan retryDelay)
 {
 	internal const int MaxQueuedBytes = 4 * 1024 * 1024;
+
+	// Each try while the dev server is gone makes its client log an error: wait longer each time, up to this.
+	internal static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(30);
 
 	// OTLP export requests of one signal concatenate into one request: a WebAssembly app's per-log exports go as one frame.
 	internal const int MaxFrameBytes = 256 * 1024;
@@ -51,9 +54,11 @@ internal sealed class DevServerTelemetryQueue(string relayId, Func<string, strin
 		{
 			while (TakeFrame() is { } frame)
 			{
+				var delay = retryDelay;
 				while (!await TrySendAsync(frame.Signal, frame.Payload).ConfigureAwait(false))
 				{
-					await Task.Delay(retryDelay).ConfigureAwait(false);
+					await Task.Delay(delay).ConfigureAwait(false);
+					delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, MaxRetryDelay.Ticks));
 				}
 			}
 		}
