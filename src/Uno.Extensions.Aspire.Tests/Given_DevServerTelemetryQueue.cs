@@ -24,6 +24,21 @@ public class Given_DevServerTelemetryQueue
 	}
 
 	[TestMethod]
+	public async Task When_ASendFails_Then_ItsExportIsDroppedAndTheNextOneGoes()
+	{
+		_devServer.Answer = Task.FromException<bool>(new InvalidOperationException("The send broke."));
+		var queue = CreateQueue();
+		queue.Enqueue("logs", [1]);
+		await _devServer.WaitForFramesAsync(1);
+
+		_devServer.Answer = Task.FromResult(true);
+		queue.Enqueue("logs", [2]);
+
+		var frames = await _devServer.WaitForFramesAsync(2);
+		frames.Select(frame => frame.Payload[0]).Should().Equal(1, 2);
+	}
+
+	[TestMethod]
 	public async Task When_ExportsOfOneSignalWait_Then_TheyGoAsOneFrame()
 	{
 		var release = new TaskCompletionSource<bool>();

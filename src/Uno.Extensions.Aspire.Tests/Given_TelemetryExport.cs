@@ -35,7 +35,7 @@ public class Given_TelemetryExport
 	{
 		var export = JsonSerializer.Deserialize(frame, TelemetryJsonContext.Default.TelemetryExport);
 
-		export?.IsWellFormed.Should().BeFalse();
+		(export?.IsWellFormed ?? false).Should().BeFalse();
 	}
 
 	[TestMethod]

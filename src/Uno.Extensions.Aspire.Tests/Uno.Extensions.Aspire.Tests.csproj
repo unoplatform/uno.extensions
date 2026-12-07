@@ -5,8 +5,6 @@
 		<IsPackable>false</IsPackable>
 		<Nullable>enable</Nullable>
 		<ImplicitUsings>enable</ImplicitUsings>
-		<!-- The tests stand in for the telemetry bridge, which registers through the experimental hook. -->
-		<NoWarn>$(NoWarn);UNOASPIRE001</NoWarn>
 	</PropertyGroup>
 
 	<ItemGroup>

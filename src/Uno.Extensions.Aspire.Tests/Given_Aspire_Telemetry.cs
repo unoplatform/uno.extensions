@@ -14,25 +14,56 @@ public class Given_Aspire_Telemetry
 	private const string OtlpEndpointKey = "OTEL_EXPORTER_OTLP_ENDPOINT";
 	private const string TelemetryRelayKey = "UNO_ASPIRE_TELEMETRY_RELAY";
 
+	private static readonly TimeSpan SendWait = TimeSpan.FromSeconds(30);
+
+	[TestCleanup]
+	public void RemoveTheBridge() => AppContext.SetData(DevServerTelemetry.SendKey, null);
+
 	[TestMethod]
-	public void When_TheDevServerRelaysTheTelemetry_Then_LogsAreSentOverItWithTheRelayId()
+	public async Task When_TheDevServerRelaysTheTelemetry_Then_LogsAreSentOverItWithTheRelayId()
 	{
-		var sent = new System.Collections.Concurrent.ConcurrentQueue<(string RelayId, string Signal)>();
+		var logsRelayId = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+		SetTheBridge((relayId, signal) =>
+		{
+			if (signal == "logs")
+			{
+				logsRelayId.TrySetResult(relayId);
+			}
+		});
+
+		SendALog();
+
+		(await logsRelayId.Task.WaitAsync(SendWait)).Should().Be("relay-1");
+	}
+
+	[TestMethod]
+	public async Task When_TheRelayedExportIsSent_Then_WhatTheSendLogsIsNotExportedAgain()
+	{
+		var suppressed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+		SetTheBridge((_, _) => suppressed.TrySetResult(OpenTelemetry.Sdk.SuppressInstrumentation));
+
+		SendALog();
+
+		(await suppressed.Task.WaitAsync(SendWait)).Should().BeTrue("the dev server client logs every send");
+	}
+
+	// Stands in for the bridge an app's Debug build compiles in.
+	private static void SetTheBridge(Action<string, string> onSend) =>
 		AppContext.SetData(DevServerTelemetry.SendKey, new Func<string, string, byte[], Task<bool>>((relayId, signal, _) =>
 		{
-			sent.Enqueue((relayId, signal));
+			onSend(relayId, signal);
 			return Task.FromResult(true);
 		}));
-		var host = TestHost.CreateBuilder((TelemetryRelayKey, "relay-1"))
+
+	private static void SendALog()
+	{
+		using var host = TestHost.CreateBuilder((TelemetryRelayKey, "relay-1"))
 			.UseEnvironment(Environments.Development)
 			.UseAspire()
 			.Build();
 
 		host.Services.GetRequiredService<ILogger<Given_Aspire_Telemetry>>().LogWarning("Relayed");
-		// Disposing flushes the exporters.
-		host.Dispose();
-
-		sent.Should().Contain(("relay-1", "logs"));
+		// Disposing flushes the exporters into the queue, which sends on its own.
 	}
 
 	[TestMethod]

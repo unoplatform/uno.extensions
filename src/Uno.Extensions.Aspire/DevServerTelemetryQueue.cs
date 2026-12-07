@@ -40,6 +40,8 @@ internal sealed class DevServerTelemetryQueue(string relayId, Func<string, strin
 			_isSending = true;
 		}
 
+		// The sender inherits the exporter's SuppressInstrumentationScope through the ExecutionContext, so what the send logs
+		// (the dev server client logs every send) is not exported again. Never start it with the flow suppressed.
 		_ = Task.Run(SendAllAsync);
 	}
 
