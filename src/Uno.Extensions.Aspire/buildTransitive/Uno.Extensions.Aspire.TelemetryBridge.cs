@@ -16,8 +16,8 @@ namespace Uno.Extensions.Aspire.Generated
 		private static readonly object _discoveryGate = new object();
 		private static string? _processorPath;
 
-		// The request for the add-in on the current connection, which its exports wait for.
-		private static global::System.Threading.Tasks.Task? _discovery;
+		// The request for the add-in on the current connection, which its exports wait for: false when it could not be sent.
+		private static global::System.Threading.Tasks.Task<bool>? _discovery;
 
 		[global::System.Runtime.CompilerServices.ModuleInitializer]
 		internal static void Initialize()
@@ -74,19 +74,24 @@ namespace Uno.Extensions.Aspire.Generated
 			var discovery = Discover(client);
 			try
 			{
-				await discovery;
-				await client.SendMessage(new TelemetryExport(relayId, signal, payload));
-				return true;
+				// The status stays Connected while the client reconnects, and SendMessage returns without sending: only
+				// SendMessageFailed says the export did not go.
+				if (!await discovery || !await TrySendAsync(client, new TelemetryExport(relayId, signal, payload)))
+				{
+					Forget(discovery);
+					return false;
+				}
+
+				// A reconnect during the send asks for the add-in again: the export may have reached the new connection
+				// before the add-in, which drops it.
+				lock (_discoveryGate)
+				{
+					return _discovery == discovery;
+				}
 			}
 			catch (global::System.Exception)
 			{
-				lock (_discoveryGate)
-				{
-					if (_discovery == discovery)
-					{
-						_discovery = null;
-					}
-				}
+				Forget(discovery);
 
 				// Telemetry is best effort, and logging the failure would export it again. Still connected, the export cannot
 				// be sent and is dropped, rather than tried again forever.
@@ -94,12 +99,50 @@ namespace Uno.Extensions.Aspire.Generated
 			}
 		}
 
-		private static global::System.Threading.Tasks.Task Discover(global::Uno.UI.RemoteControl.RemoteControlClient client)
+		private static global::System.Threading.Tasks.Task<bool> Discover(global::Uno.UI.RemoteControl.RemoteControlClient client)
 		{
 			lock (_discoveryGate)
 			{
-				return _discovery ??= client.SendMessage(new global::Uno.UI.RemoteControl.Messages.ProcessorsDiscovery(_processorPath!));
+				return _discovery ??= TrySendAsync(client, new global::Uno.UI.RemoteControl.Messages.ProcessorsDiscovery(_processorPath!));
 			}
+		}
+
+		private static void Forget(global::System.Threading.Tasks.Task<bool> discovery)
+		{
+			lock (_discoveryGate)
+			{
+				if (_discovery == discovery)
+				{
+					_discovery = null;
+				}
+			}
+		}
+
+		// False when the client had no connection to send it on.
+		private static async global::System.Threading.Tasks.Task<bool> TrySendAsync(
+			global::Uno.UI.RemoteControl.RemoteControlClient client,
+			global::Uno.UI.RemoteControl.IMessage message)
+		{
+			var failed = false;
+			void OnFailed(object sender, global::Uno.UI.RemoteControl.SendMessageFailedEventArgs args)
+			{
+				if (global::System.Object.ReferenceEquals(args.Message, message))
+				{
+					failed = true;
+				}
+			}
+
+			client.SendMessageFailed += OnFailed;
+			try
+			{
+				await client.SendMessage(message);
+			}
+			finally
+			{
+				client.SendMessageFailed -= OnFailed;
+			}
+
+			return !failed;
 		}
 
 		// Keep in step with TelemetryExport in Uno.Extensions.Aspire.DevServer.
