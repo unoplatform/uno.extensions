@@ -67,6 +67,8 @@ jobs:
         **/*.Tests.dll
         **/*.AotTests.dll
         !**/*UI.Tests.dll
+        # Compiles the dev server bridges only: it has no tests.
+        !**/Uno.Extensions.Aspire.Bridge.Tests.dll
         !**/obj/**
       vsTestVersion: toolsInstaller
       testSelector: testAssemblies
