@@ -14,13 +14,13 @@ internal static class TelemetryDestinationFile
 {
 	internal const string FormatVersion = "v1";
 
-	internal static string Folder { get; } = Path.Combine(
+	internal static string Folder { get; } = Path.Join(
 		Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify),
 		"Uno Platform",
 		"Aspire",
 		"telemetry");
 
-	internal static string PathOf(string relayId) => Path.Combine(Folder, $"{relayId}.{FormatVersion}.json");
+	internal static string PathOf(string relayId) => Path.Join(Folder, $"{relayId}.{FormatVersion}.json");
 
 	/// <summary>
 	/// The destination of <paramref name="relayId"/>, or <c>null</c> when the id is malformed or the AppHost wrote no file.
