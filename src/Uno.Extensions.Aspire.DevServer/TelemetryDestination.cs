@@ -9,4 +9,12 @@ namespace Uno.Extensions.Aspire.DevServer;
 /// <param name="Endpoint">The value of <c>OTEL_EXPORTER_OTLP_ENDPOINT</c> Aspire gave the head.</param>
 /// <param name="Protocol">The value of <c>OTEL_EXPORTER_OTLP_PROTOCOL</c>: <c>grpc</c> or <c>http/protobuf</c>.</param>
 /// <param name="Headers">The value of <c>OTEL_EXPORTER_OTLP_HEADERS</c>, which carries the dashboard's API key.</param>
-internal sealed record TelemetryDestination(string Endpoint, string Protocol, string? Headers);
+internal sealed record TelemetryDestination(string Endpoint, string Protocol, string? Headers)
+{
+	// Security: Headers holds the dashboard's API key, so ToString leaves it out.
+	private bool PrintMembers(System.Text.StringBuilder builder)
+	{
+		builder.Append("Endpoint = ").Append(Endpoint).Append(", Protocol = ").Append(Protocol);
+		return true;
+	}
+}
