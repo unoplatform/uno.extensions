@@ -84,9 +84,13 @@
 
 	<!--
 		iOS: the variables the bundler compiles into the app, as its setenv option in MtouchExtraArgs adds them. In the app, not in
-		the launch, so an app started by an IDE or by hand gets them too.
+		the launch, so an app started by an IDE or by hand gets them too. Only on a simulator, which shares the host's loopback:
+		on a device, localhost is the device itself.
 	-->
-	<Target Name="_UnoAspireAppleEnvironment" AfterTargets="_ParseBundlerArguments" DependsOnTargets="_UnoAspireReadEnvironment">
+	<Target Name="_UnoAspireAppleEnvironment"
+			AfterTargets="_ParseBundlerArguments"
+			DependsOnTargets="_UnoAspireReadEnvironment"
+			Condition="'$(_SdkIsSimulator)' != 'false'">
 		<ItemGroup>
 			<!-- The bundler fails on a name given twice, for example by a setenv option of the project: the AppHost's value wins. -->
 			<_BundlerEnvironmentVariables Remove="@(_UnoAspireEnvironment)" />
@@ -97,11 +101,13 @@
 	<!--
 		The hook above depends on a target and an item of .NET for iOS that are not public. When an SDK does not honour them, the
 		values never reach the bundler's options: say so instead of leaving the app without its addresses.
+		Only where this build writes the options file itself: not in the outer build of several runtime identifiers, whose inner
+		builds write it, not in one paired to a Mac, which writes it there, and not in one that makes no app bundle.
 	-->
 	<Target Name="_UnoAspireCheckAppleEnvironment"
 			AfterTargets="Build"
 			DependsOnTargets="_UnoAspireReadEnvironment"
-			Condition="'$(TargetPlatformIdentifier)' == 'ios' and '$(IsMacEnabled)' != 'false'">
+			Condition="'$(TargetPlatformIdentifier)' == 'ios' and '$(IsMacEnabled)' != 'false' and '$(_SdkIsSimulator)' != 'false' and ('$(RuntimeIdentifiers)' == '' or '$(RuntimeIdentifier)' != '') and '$(BuildSessionId)' == '' and '$(_CanOutputAppBundle)' != 'false'">
 		<PropertyGroup>
 			<_UnoAspireAppleOptionsText Condition="'$(_CustomLinkerOptionsFile)' != '' and Exists('$(_CustomLinkerOptionsFile)')">$([System.IO.File]::ReadAllText('$(_CustomLinkerOptionsFile)'))</_UnoAspireAppleOptionsText>
 		</PropertyGroup>

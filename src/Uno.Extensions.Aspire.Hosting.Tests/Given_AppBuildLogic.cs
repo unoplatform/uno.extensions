@@ -235,6 +235,36 @@ public class Given_AppBuildLogic
 	}
 
 	[TestMethod]
+	public async Task When_iOSAppIsBuiltForADevice_Then_TheBundlerGetsNothingMore()
+	{
+		var builder = _solution.CreateBuilder();
+		var api = TestSolution.AddApi(builder);
+		var ios = _solution.AddiOSSimulator(builder).WithReference(api.GetEndpoint("http"));
+		await TestSolution.WriteClientEnvironmentAsync(builder, ios.Resource);
+
+		var (environment, log) = await BuildAppAsync($"TargetFramework={TestSolution.IOSTargetFramework};_SdkIsSimulator=false", PlatformTarget);
+
+		environment.Should().Equal(["MONO_COMPRESSED_INTERFACE_BITMAP=1|"], "on a device, localhost is the device itself");
+		log.Should().NotContain("warning").And.NotContain("gets these values");
+	}
+
+	[TestMethod]
+	[DataRow("RuntimeIdentifiers=iossimulator-arm64", DisplayName = "The outer build of a multi-RID build")]
+	[DataRow("BuildSessionId=paired", DisplayName = "A build paired to a Mac, which writes the options there")]
+	[DataRow("_CanOutputAppBundle=false", DisplayName = "A build that makes no app bundle")]
+	public async Task When_iOSBuildWritesNoOptionsHere_Then_TheBuildDoesNotWarn(string property)
+	{
+		var builder = _solution.CreateBuilder();
+		var api = TestSolution.AddApi(builder);
+		var ios = _solution.AddiOSSimulator(builder).WithReference(api.GetEndpoint("http"));
+		await TestSolution.WriteClientEnvironmentAsync(builder, ios.Resource);
+
+		var (_, log) = await BuildAppAsync($"TargetFramework={TestSolution.IOSTargetFramework};SdkWritesNoOptions=true;{property}", PlatformTarget);
+
+		log.Should().NotContain("UNOASPIRE104");
+	}
+
+	[TestMethod]
 	[DataRow("", true, "true", DisplayName = "An app")]
 	[DataRow(";OutputType=Library;AndroidApplication=true", true, "true", DisplayName = "An Android app, which .NET for Android builds as a library")]
 	[DataRow(";OutputType=Library", false, null, DisplayName = "A library")]
