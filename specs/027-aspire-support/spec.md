@@ -620,15 +620,18 @@ simulator launcher with the iOS 27.1 workload pack only; the 26.0 pack ignored i
   compares it.
 - The head takes the one booted iOS simulator, found with `xcrun simctl list devices --json` when
   it starts, and logs its UDID; an unavailable one, left by a runtime Xcode no longer has, is left
-  out, since its build would succeed and its launch fail; none, or several, stop the start with a message naming them.
+  out, since its build would succeed and its launch fail; none, or several, stop the start with a
+  message naming them.
   `WithDevice` names one instead, by name, such as `iPhone 17`, which works on every Mac, or by
   UDID, which only works on the Mac that created the simulator. The name or UDID is checked against
   that list before the build, and the start fails when no simulator has it; a name on several
   runtimes takes the booted one, else asks for a UDID. Booting it is out of scope.
 - When the head stops, or the AppHost does, the AppHost closes the app with `xcrun simctl
   terminate <udid> <bundle id>`: stopping `dotnet run` and mlaunch leaves it running. The bundle id
-  is the one .NET for iOS reads after each build of the head, with the head's build options, from
-  `ApplicationId` or else the Info.plist; when it cannot be read, the head warns that the app stays.
+  is the app's `ApplicationId`, evaluated after each build of the head with its build options. When
+  it cannot be read, the head warns that the app stays, saying why. An app that sets its bundle id
+  only in its Info.plist is one of those: reading that would mean running a target of .NET for iOS
+  that is not public, and that recompiles the app's manifest.
   Only the app the head launched is closed, once: a head whose build failed closes nothing, and
   after the head's stop, the AppHost's stop leaves alone an app started since, from an IDE for
   example.

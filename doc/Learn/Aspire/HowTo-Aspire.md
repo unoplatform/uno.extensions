@@ -260,6 +260,7 @@ What to know:
 * **The head's log warns that the app gets no address for a service:** the API offers only `https` on your machine. Give it an `http` endpoint.
 * **The API answers with a redirect to `https`:** it calls `UseHttpsRedirection()`. Skip that call in Development, or the simulator ends on the untrusted certificate.
 * **The build output has no `Uno.Extensions.Aspire: the app's build gets these values from the running Aspire AppHost` line:** the app does not reference `Uno.Extensions.Aspire`; the head's log warns about it too.
+* **The head's log warns that stopping it will leave the app running:** the warning says why. Most often the project sets no `ApplicationId`, for example when the bundle identifier is only in `Info.plist`: set `ApplicationId` in the project.
 * **The app's log says App Transport Security blocked the request:** allow local networking in `Info.plist` with `NSAppTransportSecurity` / `NSAllowsLocalNetworking`.
 
 ## Debugging the app
