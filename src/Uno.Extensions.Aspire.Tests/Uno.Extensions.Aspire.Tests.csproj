@@ -21,6 +21,8 @@
 		<PackageReference Include="Microsoft.NET.Test.Sdk" />
 		<PackageReference Include="FluentAssertions" />
 		<PackageReference Include="OpenTelemetry.Exporter.InMemory" />
+		<!-- The dev server host provides it to the add-in; the add-in's tests run without a host. -->
+		<PackageReference Include="Uno.WinUI.DevServer.Messaging" VersionOverride="6.3.27" />
 	</ItemGroup>
 
 </Project>

@@ -31,6 +31,14 @@ internal sealed class TelemetryRelayProcessor(ILoggerFactory loggerFactory) : IS
 			return Task.CompletedTask;
 		}
 
+		// The dev server listens on every interface, so anyone on the network can send frames: drop them quietly, and an
+		// oversized one before it is read.
+		if (frame.Content.Length > TelemetryExport.MaxContentLength)
+		{
+			_logger.LogDebug("Dropped a telemetry export longer than {MaxLength} characters.", TelemetryExport.MaxContentLength);
+			return Task.CompletedTask;
+		}
+
 		TelemetryExport? export;
 		try
 		{
@@ -38,7 +46,7 @@ internal sealed class TelemetryRelayProcessor(ILoggerFactory loggerFactory) : IS
 		}
 		catch (JsonException exception)
 		{
-			_logger.LogWarning(exception, "Dropped a malformed telemetry export.");
+			_logger.LogDebug(exception, "Dropped a malformed telemetry export.");
 			return Task.CompletedTask;
 		}
 
