@@ -358,10 +358,15 @@ there directly, and its telemetry does not depend on the dev server.
   written, since it has no background thread, and no metrics.
 - **Queue.** One sender passes the exports to the send function one at a time, in order, so the
   add-in is requested before the first export of each connection. Exports wait while the dev server
-  is not connected, up to 4 MB, and the oldest are dropped past that. Consecutive exports of one
-  signal go as one frame, up to 256 KB: OTLP export requests concatenate into one. An export that
-  fails while the dev server stays connected is dropped, not tried again. Exports still queued when
-  the process exits are lost.
+  is not connected, up to 4 MB, and the oldest are dropped past that. The client reports itself
+  connected while it reconnects, so the bridge takes a send the client could not make, or a socket
+  that closed under the send, as not connected. The sender tries again after a second, then waits
+  twice as long each time, up to 30 seconds, since each try makes the client log an error. An export
+  sent while the client reconnected is sent again, since it may have reached the new connection
+  before the add-in: a duplicate rather than a loss. Consecutive exports of one signal go as one
+  frame, up to 256 KB: OTLP export requests concatenate into one. An export that fails otherwise
+  while the dev server stays connected is dropped, not tried again. Exports still queued when the
+  process exits are lost.
 - **Dev server.** The add-in, `tools/devserver/Uno.Extensions.Aspire.DevServer.dll` in the client
   package, receives each export and posts it to the dashboard, framed for gRPC or as HTTP protobuf,
   as the head's `OTEL_EXPORTER_OTLP_PROTOCOL` says, with the dashboard's API key. It drops a frame
@@ -370,7 +375,9 @@ there directly, and its telemetry does not depend on the dev server.
   redirect, since the request carries the key. It does not wait for the dashboard before handling the
   connection's next frame; with 16 exports already on their way it drops the next one, so a stalled
   dashboard does not pile them up. It logs the first failure of each kind as a warning, the rest at
-  Debug, whatever relay id the frame names, since the sender chooses it.
+  Debug, whatever relay id the frame names, since the sender chooses it. Anyone on the network can
+  send frames, so it drops a malformed one at Debug, and one longer than any export makes before
+  reading it.
 - **AppHost.** Each WebAssembly or Android head gets a relay id, new for every run. Before the head
   builds, the AppHost
   writes the OTLP endpoint, protocol and headers Aspire resolves for a resource that is never added
