@@ -205,24 +205,39 @@ public static class UnoProjectBuilderExtensions
 			ClientEnvironment.RemoveOutsideTheRun(builder, head);
 		}
 
+		// The dev server relays the telemetry of a head whose environment is written into the app: a browser or an emulator
+		// cannot reach the dashboard. A desktop app exports to it directly.
+		TelemetryProbeResource? telemetryProbe = null;
+		if (head.Project.DevServer is not null && clientEnvironment is not null)
+		{
+			telemetryProbe = TelemetryRelay.CreateProbe(builder, head);
+			TelemetryRelay.RemoveOutsideTheRun(builder, head);
+		}
+
 		resource.OnBeforeResourceStarted(async (head, @event, cancellationToken) =>
 		{
 			var logger = @event.Services.GetRequiredService<ResourceLoggerService>().GetLogger(head);
 			var executionContext = @event.Services.GetRequiredService<DistributedApplicationExecutionContext>();
-			// Written right before the build, under its lock: the head runs with --no-build.
-			Action? writeClientEnvironment = null;
-			if (clientEnvironment is not null)
-			{
-				var resolved = await ClientEnvironment.ResolveAsync(head, clientEnvironment, executionContext, logger, cancellationToken).ConfigureAwait(false);
-				writeClientEnvironment = () => ClientEnvironment.Write(head, resolved, logger);
-			}
-
+			var notifications = @event.Services.GetRequiredService<ResourceNotificationService>();
 			if (head.Project.DevServer is { } devServer)
 			{
 				UnoDevServer.EnsureStarted(devServer, @event.Services);
 			}
 
-			var notifications = @event.Services.GetRequiredService<ResourceNotificationService>();
+			var relaysTelemetry = telemetryProbe is not null
+				&& await TelemetryRelay.WriteAsync(head, telemetryProbe, executionContext, logger, cancellationToken).ConfigureAwait(false);
+
+			// Written right before the build, under its lock: the head runs with --no-build.
+			Action? writeClientEnvironment = null;
+			if (clientEnvironment is not null)
+			{
+				IReadOnlyCollection<KeyValuePair<string, string>> telemetryVariables = !relaysTelemetry
+					? []
+					: [.. TelemetryRelay.ClientVariables(head, await TelemetryRelay.ResourceIdAsync(head, notifications, cancellationToken).ConfigureAwait(false))];
+				var resolved = await ClientEnvironment.ResolveAsync(head, clientEnvironment, telemetryVariables, executionContext, logger, cancellationToken).ConfigureAwait(false);
+				writeClientEnvironment = () => ClientEnvironment.Write(head, resolved, logger);
+			}
+
 			await HeadBuild.RunAsync(head, notifications, executionContext, logger, writeClientEnvironment, cancellationToken).ConfigureAwait(false);
 
 			if (clientEnvironment is not null)

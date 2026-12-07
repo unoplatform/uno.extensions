@@ -1,9 +1,11 @@
+using System.Text.Json;
 using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
 using Aspire.Hosting.Eventing;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Uno.Extensions.Aspire.DevServer;
 
 namespace Uno.Extensions.Aspire.Hosting.Tests;
 
@@ -16,9 +18,19 @@ public class Given_HeadBuild
 	private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(30);
 
 	private TestSolution? _solution;
+	private UnoHeadResource? _headWithDevServer;
 
 	[TestCleanup]
-	public void DeleteSolution() => _solution?.Dispose();
+	public void DeleteSolution()
+	{
+		_solution?.Dispose();
+		// Written in the user's profile, which a stop that the tests never reach would clear.
+		if (_headWithDevServer is not null && File.Exists(TelemetryRelay.DestinationPath(_headWithDevServer)))
+		{
+			// No file and no folder when the head exported to the dashboard itself: File.Delete throws on a missing folder.
+			File.Delete(TelemetryRelay.DestinationPath(_headWithDevServer));
+		}
+	}
 
 	private (DistributedApplication App, UnoDesktopResource Head) CreateApp(string projectContent = TestSolution.BuildTargets)
 	{
@@ -48,8 +60,12 @@ public class Given_HeadBuild
 		builder.Configuration["DcpPublisher:DashboardPath"] = "dashboard";
 		var head = builder.AddUnoProject("app", _solution.ProjectPath).AddDesktop();
 		configure?.Invoke(head);
+		_headWithDevServer = head.Resource;
+		_builder = builder;
 		return (builder.Build(), head.Resource);
 	}
+
+	private IDistributedApplicationBuilder? _builder;
 
 	private string ReadMarker() => File.ReadAllText(Path.Join(_solution!.AppFolder, "marker.txt")).Trim();
 
@@ -211,6 +227,42 @@ public class Given_HeadBuild
 		await StartAsync(app, head);
 
 		ReadMarker().Should().Be("port=5000");
+	}
+
+	[TestMethod]
+	public async Task When_AWebAssemblyHeadStartsWithADevServer_Then_TheDevServerCanFindTheDashboard()
+	{
+		_solution = new TestSolution(RecordsThePort);
+		var builder = _solution.CreateBuilder();
+		builder.Configuration[UnoDevServer.EnabledSetting] = "true";
+		builder.Configuration["DcpPublisher:CliPath"] = "dcp";
+		builder.Configuration["DcpPublisher:DashboardPath"] = "dashboard";
+		var head = _solution.AddWebAssembly(builder).Resource;
+		_headWithDevServer = head;
+		await using var app = builder.Build();
+		head.Project.DevServer!.MarkStarted();
+		head.Project.DevServer.SetPort(5000);
+
+		await StartAsync(app, head);
+
+		var destination = JsonSerializer.Deserialize(File.ReadAllText(TelemetryRelay.DestinationPath(head)), TelemetryDestinationJsonContext.Default.TelemetryDestination);
+		destination!.Endpoint.Should().StartWith("http");
+		destination.Headers.Should().StartWith("x-otlp-api-key=");
+	}
+
+	[TestMethod]
+	public async Task When_TheDesktopHeadStartsWithADevServer_Then_ItExportsToTheDashboardItself()
+	{
+		var (app, head) = CreateAppWithDevServer();
+		await using var _ = app;
+		head.Project.DevServer!.MarkStarted();
+		head.Project.DevServer.SetPort(5000);
+
+		await StartAsync(app, head);
+		var result = await ExecutionConfiguration.ResolveAsync(_builder!, head);
+
+		File.Exists(TelemetryRelay.DestinationPath(head)).Should().BeFalse();
+		result.EnvironmentVariables.Should().NotContain(variable => variable.Key == TelemetryRelay.RelayIdVariable);
 	}
 
 	[TestMethod]
