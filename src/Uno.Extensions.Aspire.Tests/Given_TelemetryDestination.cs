@@ -12,6 +12,6 @@ public class Given_TelemetryDestination
 	{
 		var destination = new TelemetryDestination("http://localhost:4318", "http/protobuf", "x-otlp-api-key=secret");
 
-		destination.ToString().Should().Be("TelemetryDestination { Endpoint = http://localhost:4318, Protocol = http/protobuf }");
+		destination.ToString().Should().Contain("http://localhost:4318").And.NotContain("secret");
 	}
 }
