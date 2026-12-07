@@ -603,8 +603,9 @@ another framework, with the address set by hand; a stable package cannot depend 
 
 ## Open questions
 
-1. **WebAssembly metrics.** A browser exports logs and traces, not metrics: a periodic metric
-   reader has not been tried without a background thread.
+1. **WebAssembly traces and metrics.** A browser's logs reach the dashboard; its traces have not
+   been verified, and it exports no metrics: a periodic metric reader has not been tried without a
+   background thread.
 
 ## Lots
 

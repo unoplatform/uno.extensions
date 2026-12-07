@@ -167,7 +167,7 @@ What to know:
 
 * Every variable set on the head reaches the app: the addresses of referenced services, and anything added with `.WithEnvironment`. Anyone who opens the page can read them, so give the head no secret; its log warns when a value holds one. The dashboard's key is never passed. A variable with a quote (`"`) or a backslash (`\`) in its value cannot be passed: it is left out, and the log warns. A service address that cannot be passed stops the head instead.
 * If the API exposes `https`, the app uses it, and the browser has to trust the API's development certificate.
-* The app's logs and traces reach the dashboard through the dev server, in Debug builds. Metrics are not exported from the browser.
+* The app's logs reach the dashboard through the dev server, in Debug builds. Traces from the browser have not been verified, and metrics are not exported.
 * The address is in every Debug build of the WebAssembly target made while the AppHost runs, including the ones your IDE makes. Release builds and publishes never carry it.
 * The AppHost keeps the address in the app's `obj/uno-aspire` folder and removes it when it stops. A build that uses it lists the names in its output.
 
@@ -332,7 +332,7 @@ An app started any other way registers no exporter and no instrumentation.
 A released app exports nothing, even when an OTLP endpoint appears in its configuration. To export from every environment, set `options.ExportTelemetryInAllEnvironments = true`; the app then sends its logs, traces and metrics to whatever endpoint that variable or a settings file names.
 
 * Traces and metrics cover `HttpClient` calls; logs come from `ILogger`.
-* A WebAssembly app exports logs and traces, not metrics, and only in Debug builds.
+* A WebAssembly app exports logs, only in Debug builds. Its traces have not been verified, and it exports no metrics.
 * `UseAspire()` owns the OTLP exporter. Do not register a second one.
 * Batches are sent every few seconds. The last one is sent only if the app stops its host, so closing the window usually loses it.
 
