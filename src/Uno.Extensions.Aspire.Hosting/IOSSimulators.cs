@@ -128,7 +128,8 @@ internal static class IOSSimulators
 		return (list?.Devices ?? [])
 			.Where(runtime => runtime.Key.Contains(IOSRuntimeMarker, StringComparison.Ordinal))
 			.SelectMany(runtime => runtime.Value)
-			.Where(simulator => !string.IsNullOrEmpty(simulator.Udid))
+			// An unavailable one is left by a runtime Xcode no longer has: its build succeeds and its launch fails.
+			.Where(simulator => !string.IsNullOrEmpty(simulator.Udid) && simulator.IsAvailable != false)
 			.ToList();
 	}
 
@@ -161,7 +162,7 @@ internal static class IOSSimulators
 		{
 			[{ Udid: { } udid }] => udid,
 			[] => throw new DistributedApplicationException(
-				$"'{headName}' found no iOS simulator '{device}' on this Mac: xcrun simctl list devices lists them."),
+				$"'{headName}' found no iOS simulator '{device}' on this Mac: xcrun simctl list devices available lists them."),
 			_ => throw new DistributedApplicationException(
 				$"'{headName}' found several iOS simulators named '{device}' ({Describe(named)}). Name one by its UDID, or boot one of them."),
 		};

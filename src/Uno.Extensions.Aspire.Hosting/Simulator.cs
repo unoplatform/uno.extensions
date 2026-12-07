@@ -8,4 +8,5 @@ namespace Aspire.Hosting;
 internal sealed record Simulator(
 	[property: JsonPropertyName("udid")] string? Udid,
 	[property: JsonPropertyName("name")] string? Name,
-	[property: JsonPropertyName("state")] string? State);
+	[property: JsonPropertyName("state")] string? State,
+	[property: JsonPropertyName("isAvailable")] bool? IsAvailable = null);

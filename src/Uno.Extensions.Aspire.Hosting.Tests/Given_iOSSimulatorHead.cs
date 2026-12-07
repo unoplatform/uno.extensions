@@ -181,6 +181,24 @@ public class Given_iOSSimulatorHead
 		planned.Variables.Should().Equal(new Dictionary<string, string> { ["services__api__http__0"] = expected });
 	}
 
+	[TestMethod]
+	public void When_ASimulatorIsUnavailable_Then_ItIsLeftOut()
+	{
+		// Left by a runtime Xcode no longer has: the build would succeed and the launch fail.
+		var json = $$"""
+			{
+			  "devices": {
+			    "com.apple.CoreSimulator.SimRuntime.iOS-26-5": [ { "udid": "{{OtherUdid}}", "name": "iPhone 17 Pro", "state": "Shutdown", "isAvailable": false } ],
+			    "com.apple.CoreSimulator.SimRuntime.iOS-27-1": [ { "udid": "{{Udid}}", "name": "iPhone 17 Pro", "state": "Shutdown", "isAvailable": true } ]
+			  }
+			}
+			""";
+
+		IOSSimulators.Select(json, "app-ios", "iPhone 17 Pro").Should().Be(Udid);
+		var selectTheUnavailable = () => IOSSimulators.Select(json, "app-ios", OtherUdid);
+		selectTheUnavailable.Should().Throw<DistributedApplicationException>().WithMessage("*no iOS simulator*");
+	}
+
 	// As .NET for iOS does after a build: the bundle identifier is the ApplicationId, else the Info.plist's CFBundleIdentifier.
 	private const string ReadsTheAppManifest = """
 		<Target Name="_ReadAppManifest">
