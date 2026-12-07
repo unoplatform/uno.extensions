@@ -13,10 +13,11 @@ namespace Uno.Extensions.Aspire.Generated
 		// Read by Uno.Extensions.Aspire.
 		private const string SendKey = "Uno.Extensions.Aspire.DevServerTelemetry.Send";
 
-		private static readonly object _discoveryGate = new object();
 		private static string? _processorPath;
 
 		// The request for the add-in on the current connection, which its exports wait for: false when it could not be sent.
+		// Read and written without a lock: the client raises StatusChanged under its own lock, and the bridge sends from
+		// inside the client, so a lock here would deadlock against it.
 		private static global::System.Threading.Tasks.Task<bool>? _discovery;
 
 		[global::System.Runtime.CompilerServices.ModuleInitializer]
@@ -53,10 +54,7 @@ namespace Uno.Extensions.Aspire.Generated
 				{
 					if (status.State != global::Uno.UI.RemoteControl.RemoteControlStatus.ConnectionState.Connected)
 					{
-						lock (_discoveryGate)
-						{
-							_discovery = null;
-						}
+						global::System.Threading.Volatile.Write(ref _discovery, null);
 					}
 				});
 
@@ -83,40 +81,60 @@ namespace Uno.Extensions.Aspire.Generated
 				}
 
 				// A reconnect during the send asks for the add-in again: the export may have reached the new connection
-				// before the add-in, which drops it.
-				lock (_discoveryGate)
-				{
-					return _discovery == discovery;
-				}
+				// before the add-in, which drops it. Sending it again risks a duplicate rather than a loss.
+				return global::System.Threading.Volatile.Read(ref _discovery) == discovery;
+			}
+			catch (global::System.Exception exception) when (exception is global::System.Net.WebSockets.WebSocketException
+				or global::System.ObjectDisposedException
+				or global::System.InvalidOperationException)
+			{
+				// The socket closed under the send, and the status still reads Connected: the export waits for the reconnect.
+				Forget(discovery);
+				return false;
 			}
 			catch (global::System.Exception)
 			{
 				Forget(discovery);
 
-				// Telemetry is best effort, and logging the failure would export it again. Still connected, the export cannot
-				// be sent and is dropped, rather than tried again forever.
+				// The bridge has no logger, and telemetry is best effort: while connected, an export that fails otherwise is
+				// dropped rather than tried again forever.
 				return client.Status.State == global::Uno.UI.RemoteControl.RemoteControlStatus.ConnectionState.Connected;
 			}
 		}
 
 		private static global::System.Threading.Tasks.Task<bool> Discover(global::Uno.UI.RemoteControl.RemoteControlClient client)
 		{
-			lock (_discoveryGate)
+			if (global::System.Threading.Volatile.Read(ref _discovery) is { } current)
 			{
-				return _discovery ??= TrySendAsync(client, new global::Uno.UI.RemoteControl.Messages.ProcessorsDiscovery(_processorPath!));
+				return current;
+			}
+
+			var request = new global::System.Threading.Tasks.TaskCompletionSource<bool>(global::System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+			if (global::System.Threading.Interlocked.CompareExchange(ref _discovery, request.Task, null) is { } raced)
+			{
+				return raced;
+			}
+
+			_ = RequestTheAddInAsync(client, request);
+			return request.Task;
+		}
+
+		private static async global::System.Threading.Tasks.Task RequestTheAddInAsync(
+			global::Uno.UI.RemoteControl.RemoteControlClient client,
+			global::System.Threading.Tasks.TaskCompletionSource<bool> request)
+		{
+			try
+			{
+				request.TrySetResult(await TrySendAsync(client, new global::Uno.UI.RemoteControl.Messages.ProcessorsDiscovery(_processorPath!)));
+			}
+			catch (global::System.Exception exception)
+			{
+				request.TrySetException(exception);
 			}
 		}
 
-		private static void Forget(global::System.Threading.Tasks.Task<bool> discovery)
-		{
-			lock (_discoveryGate)
-			{
-				if (_discovery == discovery)
-				{
-					_discovery = null;
-				}
-			}
-		}
+		private static void Forget(global::System.Threading.Tasks.Task<bool> discovery) =>
+			global::System.Threading.Interlocked.CompareExchange(ref _discovery, null, discovery);
 
 		// False when the client had no connection to send it on.
 		private static async global::System.Threading.Tasks.Task<bool> TrySendAsync(
