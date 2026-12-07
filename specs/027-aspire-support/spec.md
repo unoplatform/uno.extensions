@@ -619,26 +619,32 @@ simulator launcher with the iOS 27.1 workload pack only; the 26.0 pack ignored i
   and later; `_DeviceName` is the one every SDK reads. The UDID is in upper case, as .NET for iOS
   compares it.
 - The head takes the one booted iOS simulator, found with `xcrun simctl list devices --json` when
-  it starts, and logs its UDID; none, or several, stop the start with a message naming them.
+  it starts, and logs its UDID; an unavailable one, left by a runtime Xcode no longer has, is left
+  out, since its build would succeed and its launch fail; none, or several, stop the start with a message naming them.
   `WithDevice` names one instead, by name, such as `iPhone 17`, which works on every Mac, or by
   UDID, which only works on the Mac that created the simulator. The name or UDID is checked against
   that list before the build, and the start fails when no simulator has it; a name on several
   runtimes takes the booted one, else asks for a UDID. Booting it is out of scope.
 - When the head stops, or the AppHost does, the AppHost closes the app with `xcrun simctl
   terminate <udid> <bundle id>`: stopping `dotnet run` and mlaunch leaves it running. The bundle id
-  is the app's `ApplicationId`, read when the head first starts; without one, the head warns that
-  the app stays.
+  is the one .NET for iOS reads after each build of the head, with the head's build options, from
+  `ApplicationId` or else the Info.plist; when it cannot be read, the head warns that the app stays.
+  Only the app the head launched is closed, once: a head whose build failed closes nothing, and
+  after the head's stop, the AppHost's stop leaves alone an app started since, from an IDE for
+  example.
 - The simulator shares the host's loopback, so an address there is written unchanged, over
   **`http` only**: the simulator does not trust the development certificate either. What is left
   out is logged as for Android. Names keep their case. A value with a backslash cannot be written:
   the bundler writes values into C source without escaping it.
 - The build logic adds the values to the environment variables .NET for iOS compiles into the app,
   the ones `--setenv` in `MtouchExtraArgs` adds, after its `_ParseBundlerArguments` target. They
-  are in the app, not in its launch, so an app an IDE starts gets them too. A variable of the same
+  are in the app, not in its launch, so an app an IDE starts gets them too. A build for a device
+  gets none: there, `localhost` is the device itself. A variable of the same
   name set by the project is replaced, since the bundler refuses a name given twice. Neither the
   target nor the item is public: after the build, the build logic checks that the bundler's options
   carry every value, in the format of .NET 10 or of .NET 9, and warns (`UNOASPIRE104`) naming the
-  ones they do not.
+  ones they do not. It checks only a build that writes those options itself: not the outer build of
+  several runtime identifiers, not a build paired to a Mac, and not one that makes no app bundle.
 - A changed value changes the bundler's options, whose hash makes .NET for iOS run the trimmer
   again, so an incremental build carries it. Each AppHost run changes the telemetry relay id, so
   the first build of a run does that work once.
