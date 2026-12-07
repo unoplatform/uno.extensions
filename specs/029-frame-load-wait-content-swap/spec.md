@@ -115,6 +115,6 @@ Not tested:
 ## Verification
 
 Skia desktop runtime tests head, Debug: the swap test is red with the two source files from
-`main` and green with the fix. The neighbouring navigation classes (`Given_FrameContentRehook`,
+`main` and green with the fix. The neighboring navigation classes (`Given_FrameContentRehook`,
 `Given_TabNavigation`, `Given_NestedNavReloadRecovery`, `Given_UnmaterializedFrameContent`) pass.
 Red without the fix was checked on that head only.
