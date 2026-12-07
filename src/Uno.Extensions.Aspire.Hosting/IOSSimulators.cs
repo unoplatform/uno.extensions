@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
-using System.Text;
 using System.Text.Json;
 using Aspire.Hosting.ApplicationModel;
 using Microsoft.Extensions.Logging;
@@ -175,8 +174,8 @@ internal static class IOSSimulators
 
 	private static async Task<string> ListAsync(string headName, CancellationToken cancellationToken)
 	{
-		var output = new StringBuilder();
-		var error = new StringBuilder();
+		var output = new OutputLines();
+		var error = new OutputLines();
 		int? exitCode;
 		try
 		{
@@ -185,8 +184,8 @@ internal static class IOSSimulators
 				["simctl", "list", "devices", "--json"],
 				Environment.CurrentDirectory,
 				ListTimeout,
-				line => output.AppendLine(line),
-				line => error.AppendLine(line),
+				output.Add,
+				error.Add,
 				cancellationToken).ConfigureAwait(false);
 		}
 		catch (Win32Exception exception)
@@ -199,8 +198,8 @@ internal static class IOSSimulators
 		return exitCode switch
 		{
 			null => throw new DistributedApplicationException($"xcrun simctl did not list the simulators for '{headName}' in {ListTimeout.TotalSeconds} seconds."),
-			0 => output.ToString(),
-			_ => throw new DistributedApplicationException($"xcrun simctl could not list the simulators for '{headName}' (exit code {exitCode}): {error.ToString().Trim()}"),
+			0 => string.Join('\n', output.ToArray()),
+			_ => throw new DistributedApplicationException($"xcrun simctl could not list the simulators for '{headName}' (exit code {exitCode}): {string.Join(' ', error.ToArray()).Trim()}"),
 		};
 	}
 }
