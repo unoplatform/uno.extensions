@@ -8,7 +8,7 @@ namespace Aspire.Hosting.ApplicationModel;
 [Experimental(UnoAppDiagnostics.ExperimentalId)]
 public sealed class UnoiOSSimulatorResource : UnoHeadResource
 {
-	private string? _runningDevice;
+	private LaunchedApp? _launchedApp;
 
 	internal UnoiOSSimulatorResource(string name, UnoProjectResource project)
 		: base(name, project, "ios")
@@ -26,18 +26,18 @@ public sealed class UnoiOSSimulatorResource : UnoHeadResource
 	internal string? SelectedDevice { get; set; }
 
 	/// <summary>
-	/// The app's bundle identifier, read after each build of the head; <c>null</c> when it could not be read.
+	/// Records the app the head's run is about to launch, once its build succeeded.
 	/// </summary>
-	internal string? ApplicationId { get; set; }
+	internal void SetLaunchedApp(LaunchedApp app) => Volatile.Write(ref _launchedApp, app);
 
 	/// <summary>
-	/// Records the simulator the head's build was just made for, where its run launches the app.
+	/// The app the head launched, and forgets it: the head's stop and the AppHost's stop close it once between them, and
+	/// never an app launched since, from an IDE for example.
 	/// </summary>
-	internal void SetRunningDevice(string udid) => Volatile.Write(ref _runningDevice, udid);
+	internal LaunchedApp? TakeLaunchedApp() => Interlocked.Exchange(ref _launchedApp, null);
 
 	/// <summary>
-	/// The simulator the head's app was launched on, and forgets it: the head's stop and the AppHost's stop close the app
-	/// once between them, and never one launched since, from an IDE for example.
+	/// An app a head launched: where, and its bundle identifier, which closes it.
 	/// </summary>
-	internal string? TakeRunningDevice() => Interlocked.Exchange(ref _runningDevice, null);
+	internal sealed record LaunchedApp(string Udid, string BundleIdentifier);
 }

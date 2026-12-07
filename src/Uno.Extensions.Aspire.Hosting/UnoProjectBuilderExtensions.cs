@@ -340,10 +340,11 @@ public static class UnoProjectBuilderExtensions
 				writeClientEnvironment = () => ClientEnvironment.Write(head, resolved, logger);
 			}
 
-			Func<IReadOnlyList<string>, CancellationToken, Task>? afterHeadBuild = afterBuild is null
-				? null
-				: (buildArguments, buildCancellation) => afterBuild(head, buildArguments, logger, buildCancellation);
-			await HeadBuild.RunAsync(head, notifications, executionContext, logger, writeClientEnvironment, afterHeadBuild, cancellationToken).ConfigureAwait(false);
+			var buildArguments = await HeadBuild.RunAsync(head, notifications, executionContext, logger, writeClientEnvironment, cancellationToken).ConfigureAwait(false);
+			if (afterBuild is not null)
+			{
+				await afterBuild(head, buildArguments, logger, cancellationToken).ConfigureAwait(false);
+			}
 
 			if (clientEnvironment is not null)
 			{
@@ -366,14 +367,11 @@ public static class UnoProjectBuilderExtensions
 	// What closes the app when the head or the AppHost stops: the run that follows launches it there.
 	private static async Task RecordTheAppAsync(UnoiOSSimulatorResource head, IReadOnlyList<string> buildArguments, ILogger logger, CancellationToken cancellationToken)
 	{
-		head.ApplicationId = await IOSSimulators.ApplicationIdAsync(head, buildArguments, cancellationToken).ConfigureAwait(false);
-		if (head is not { ApplicationId: not null, SelectedDevice: { } udid })
+		if (head.SelectedDevice is { } udid
+			&& await IOSSimulators.ApplicationIdAsync(head, buildArguments, logger, cancellationToken).ConfigureAwait(false) is { } bundleIdentifier)
 		{
-			logger.LogWarning("The bundle identifier of {Project} could not be read: stopping the head leaves the app running on the simulator.", head.Project.Name);
-			return;
+			head.SetLaunchedApp(new(udid, bundleIdentifier));
 		}
-
-		head.SetRunningDevice(udid);
 	}
 
 	private static void AddRunArguments(UnoHeadResource head, IList<object> args)

@@ -32,6 +32,9 @@ internal sealed class TestSolution : IDisposable
 			<Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
 			<TargetPlatformIdentifier Condition="$(TargetFramework.EndsWith('-android'))">android</TargetPlatformIdentifier>
 			<TargetPlatformIdentifier Condition="$(TargetFramework.EndsWith('-ios'))">ios</TargetPlatformIdentifier>
+			<!-- As .NET for iOS sets it from the runtime identifier. -->
+			<_SdkIsSimulator Condition="'$(TargetPlatformIdentifier)' == 'ios'">$(RuntimeIdentifier.Contains('simulator'))</_SdkIsSimulator>
+			<_SdkIsSimulator Condition="'$(TargetPlatformIdentifier)' == 'ios' and '$(RuntimeIdentifier)' == ''">true</_SdkIsSimulator>
 			<IntermediateOutputPath>obj\$(Configuration)\$(TargetFramework)\</IntermediateOutputPath>
 			<_PlatformBuild Condition="'$(TargetPlatformIdentifier)' == 'android'">_GenerateEnvironmentFiles</_PlatformBuild>
 			<_PlatformBuild Condition="'$(TargetPlatformIdentifier)' == 'ios'">_ComputeLinkerArguments</_PlatformBuild>

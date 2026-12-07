@@ -209,6 +209,7 @@ public class Given_AppBuildLogic
 	[TestMethod]
 	[DataRow("SdkWritesNoOverwrite=true", false, DisplayName = "The .NET 9 options format")]
 	[DataRow("SdkWritesNoOptions=true", true, DisplayName = "No options file")]
+	[DataRow("SdkWritesNoOptions=true;RuntimeIdentifiers=iossimulator-arm64;RuntimeIdentifier=iossimulator-arm64", true, DisplayName = "No options file in a build of one of several runtime identifiers")]
 	public async Task When_iOSSdkWritesItsOptionsOtherwise_Then_TheBuildWarnsOnlyWhenTheValuesAreMissing(string property, bool warns)
 	{
 		var builder = _solution.CreateBuilder();
@@ -242,7 +243,7 @@ public class Given_AppBuildLogic
 		var ios = _solution.AddiOSSimulator(builder).WithReference(api.GetEndpoint("http"));
 		await TestSolution.WriteClientEnvironmentAsync(builder, ios.Resource);
 
-		var (environment, log) = await BuildAppAsync($"TargetFramework={TestSolution.IOSTargetFramework};_SdkIsSimulator=false", PlatformTarget);
+		var (environment, log) = await BuildAppAsync($"TargetFramework={TestSolution.IOSTargetFramework};RuntimeIdentifier=ios-arm64", PlatformTarget);
 
 		environment.Should().Equal(["MONO_COMPRESSED_INTERFACE_BITMAP=1|"], "on a device, localhost is the device itself");
 		log.Should().NotContain("warning").And.NotContain("gets these values");

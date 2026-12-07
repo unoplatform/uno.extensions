@@ -199,12 +199,9 @@ public class Given_iOSSimulatorHead
 		selectTheUnavailable.Should().Throw<DistributedApplicationException>().WithMessage("*no iOS simulator*");
 	}
 
-	// As .NET for iOS does after a build: the bundle identifier is the ApplicationId, else the Info.plist's CFBundleIdentifier.
-	private const string ReadsTheAppManifest = """
-		<Target Name="_ReadAppManifest">
-			<PropertyGroup>
-				<_BundleIdentifier>$(ApplicationId)</_BundleIdentifier>
-			</PropertyGroup>
+	private const string RecordsABuild = """
+		<Target Name="Build">
+			<WriteLinesToFile File="built.txt" Lines="built" Overwrite="true" />
 		</Target>
 		""";
 
@@ -213,26 +210,45 @@ public class Given_iOSSimulatorHead
 	[DataRow("<ApplicationId>com.example.app</ApplicationId>", "com.example.app", DisplayName = "Set")]
 	[DataRow("<ApplicationId Condition=\"'$(Configuration)' == 'Release'\">com.example.release</ApplicationId>", "com.example.release", DisplayName = "Set for the configuration the head is built in")]
 	[DataRow("", null, DisplayName = "Not set")]
+	[DataRow("<ApplicationId>com.example.app;rm</ApplicationId>", null, DisplayName = "Not a bundle identifier")]
 	public async Task When_TheAppIsBuilt_Then_ItsBundleIdentifierIsReadToCloseItLater(string property, string? expected)
 	{
-		using var solution = new TestSolution($"<PropertyGroup><TargetFrameworks>{TestSolution.IOSTargetFramework}</TargetFrameworks>{property}</PropertyGroup>{ReadsTheAppManifest}");
+		using var solution = new TestSolution($"<PropertyGroup><TargetFrameworks>{TestSolution.IOSTargetFramework}</TargetFrameworks>{property}</PropertyGroup>{RecordsABuild}");
 		var ios = solution.AddiOSSimulator(solution.CreateBuilder());
+		var logger = new ListLogger();
 
-		var applicationId = await IOSSimulators.ApplicationIdAsync(ios.Resource, ["-c", "Release"], CancellationToken.None);
+		var applicationId = await IOSSimulators.ApplicationIdAsync(ios.Resource, ["-c", "Release"], logger, CancellationToken.None);
 
 		applicationId.Should().Be(expected);
+		logger.Entries.Count(entry => entry.Level == LogLevel.Warning).Should().Be(expected is null ? 1 : 0);
+		File.Exists(Path.Join(solution.AppFolder, "built.txt")).Should().BeFalse("the project is only evaluated");
 	}
 
 	[TestMethod]
+	[OSCondition(ConditionMode.Exclude, OperatingSystems.OSX)]
 	public async Task When_TheAppIsClosed_Then_ALaterStopDoesNotCloseItAgain()
 	{
-		// The app the head launched; one started later, from an IDE for example, is not the head's to close.
+		// Off macOS there is no xcrun: each attempt to close the app logs a warning.
 		var ios = _solution.AddiOSSimulator(_solution.CreateBuilder()).Resource;
-		ios.ApplicationId = "com.example.app";
-		ios.SetRunningDevice(Udid);
+		ios.SetLaunchedApp(new(Udid, "com.example.app"));
+		var logger = new ListLogger();
 
-		await IOSSimulators.TerminateAsync(ios, new ListLogger(), CancellationToken.None);
+		await IOSSimulators.TerminateAsync(ios, logger, CancellationToken.None);
+		await IOSSimulators.TerminateAsync(ios, logger, CancellationToken.None);
 
-		ios.TakeRunningDevice().Should().BeNull();
+		logger.Entries.Should().ContainSingle(entry => entry.Level == LogLevel.Warning, "an app started since, from an IDE for example, is not the head's to close");
+	}
+
+	[TestMethod]
+	[OSCondition(ConditionMode.Exclude, OperatingSystems.OSX)]
+	public async Task When_NoAppWasLaunched_Then_TheStopClosesNothing()
+	{
+		// A head whose build failed launched nothing.
+		var ios = _solution.AddiOSSimulator(_solution.CreateBuilder()).Resource;
+		var logger = new ListLogger();
+
+		await IOSSimulators.TerminateAsync(ios, logger, CancellationToken.None);
+
+		logger.Entries.Should().BeEmpty();
 	}
 }

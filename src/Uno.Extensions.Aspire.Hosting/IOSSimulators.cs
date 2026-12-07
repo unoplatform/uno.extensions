@@ -7,8 +7,8 @@ using Microsoft.Extensions.Logging;
 namespace Aspire.Hosting;
 
 /// <summary>
-/// Finds the iOS simulator a head runs on. <c>dotnet run</c> lists every simulator installed, and without a terminal to ask
-/// in, it stops unless it is given one.
+/// Finds the iOS simulator a head runs on, and closes the head's app there. <c>dotnet run</c> lists every simulator installed,
+/// and without a terminal to ask in, it stops unless it is given one.
 /// </summary>
 [Experimental(UnoAppDiagnostics.ExperimentalId)]
 internal static class IOSSimulators
@@ -26,12 +26,8 @@ internal static class IOSSimulators
 
 	private static readonly TimeSpan TerminateTimeout = TimeSpan.FromSeconds(10);
 
-	// Reads what the build just wrote, without building again.
-	private static readonly TimeSpan BundleIdentifierTimeout = TimeSpan.FromMinutes(1);
-
-	// .NET for iOS reads the bundle identifier from ApplicationId, else from the Info.plist, into this property of this target.
-	private const string ReadAppManifestTarget = "_ReadAppManifest";
-	private const string BundleIdentifierProperty = "_BundleIdentifier";
+	// An evaluation, without a restore or a build.
+	private static readonly TimeSpan ApplicationIdTimeout = TimeSpan.FromMinutes(1);
 
 	/// <summary>
 	/// Fails the start of a head unless the AppHost runs on macOS, where the simulators are.
@@ -68,31 +64,61 @@ internal static class IOSSimulators
 	}
 
 	/// <summary>
-	/// The bundle identifier of the app the head just built, or <c>null</c> when it cannot be read.
+	/// The app's bundle identifier, its <c>ApplicationId</c> as the head's build options set it, or <c>null</c>, with a
+	/// warning saying why, when it cannot be read.
 	/// </summary>
 	/// <param name="head">The head.</param>
-	/// <param name="buildArguments">The options the head was built with, its configuration among them.</param>
+	/// <param name="buildArguments">The options the head is built with, its configuration among them.</param>
+	/// <param name="logger">The head's log.</param>
 	/// <param name="cancellationToken">Stops the read.</param>
-	internal static async Task<string?> ApplicationIdAsync(UnoHeadResource head, IReadOnlyList<string> buildArguments, CancellationToken cancellationToken)
+	internal static async Task<string?> ApplicationIdAsync(UnoHeadResource head, IReadOnlyList<string> buildArguments, ILogger logger, CancellationToken cancellationToken)
 	{
 		var output = new OutputLines();
-		var exitCode = await ChildProcess.RunAsync(
-			["build", head.Project.ProjectPath, "-f", head.TargetFramework, "--no-restore", $"-t:{ReadAppManifestTarget}", $"-getProperty:{BundleIdentifierProperty}", "-nologo", .. buildArguments],
-			head.Project.ProjectDirectory,
-			BundleIdentifierTimeout,
-			output.Add,
-			_ => { },
-			cancellationToken).ConfigureAwait(false);
+		var error = new OutputLines();
+		var applicationId = "";
+		string? problem;
+		try
+		{
+			// dotnet build, not msbuild: the options keep their meaning (-r is the runtime, not a restore), and with
+			// -getProperty and no target it only evaluates the project.
+			var exitCode = await ChildProcess.RunAsync(
+				["build", head.Project.ProjectPath, "-f", head.TargetFramework, "--no-restore", "-getProperty:ApplicationId", "-nologo", .. buildArguments],
+				head.Project.ProjectDirectory,
+				ApplicationIdTimeout,
+				output.Add,
+				error.Add,
+				cancellationToken).ConfigureAwait(false);
+			applicationId = output.LastLine();
+			problem = exitCode switch
+			{
+				null => $"reading its ApplicationId took over {ApplicationIdTimeout.TotalSeconds} seconds",
+				not 0 => $"reading its ApplicationId failed (exit code {exitCode}): {error.LastLine()} {applicationId}",
+				_ when applicationId.Length == 0 => "the project sets no ApplicationId",
+				_ when !IsBundleIdentifier(applicationId) => $"its ApplicationId '{applicationId}' is not a bundle identifier",
+				_ => null,
+			};
+		}
+		catch (Exception exception) when (exception is Win32Exception or DistributedApplicationException)
+		{
+			problem = exception.Message;
+		}
 
-		return exitCode is 0 && output.LastLine() is { Length: > 0 } applicationId ? applicationId : null;
+		if (problem is null)
+		{
+			return applicationId;
+		}
+
+		logger.LogWarning("Stopping '{Head}' will leave its app running on the simulator: {Problem}.", head.Name, problem.Trim());
+		return null;
 	}
 
 	/// <summary>
-	/// Closes the head's app on its simulator: stopping <c>dotnet run</c> and mlaunch leaves it running.
+	/// Closes the app the head launched on its simulator, if it has not been closed yet: stopping <c>dotnet run</c> and
+	/// mlaunch leaves it running.
 	/// </summary>
 	internal static async Task TerminateAsync(UnoiOSSimulatorResource head, ILogger logger, CancellationToken cancellationToken)
 	{
-		if (head.TakeRunningDevice() is not { } udid || head.ApplicationId is not { } applicationId)
+		if (head.TakeLaunchedApp() is not { } app)
 		{
 			return;
 		}
@@ -100,17 +126,21 @@ internal static class IOSSimulators
 		try
 		{
 			// Fails when the app is not running, closed on the simulator for example.
-			var exitCode = await ChildProcess.RunAsync(Xcrun, ["simctl", "terminate", udid, applicationId], Environment.CurrentDirectory, TerminateTimeout, _ => { }, _ => { }, cancellationToken).ConfigureAwait(false);
+			var exitCode = await ChildProcess.RunAsync(Xcrun, ["simctl", "terminate", app.Udid, app.BundleIdentifier], Environment.CurrentDirectory, TerminateTimeout, _ => { }, _ => { }, cancellationToken).ConfigureAwait(false);
 			if (exitCode is 0)
 			{
-				logger.LogInformation("Closed {ApplicationId} on the iOS simulator {Udid}.", applicationId, udid);
+				logger.LogInformation("Closed {BundleIdentifier} on the iOS simulator {Udid}.", app.BundleIdentifier, app.Udid);
 			}
 		}
 		catch (Exception exception) when (exception is Win32Exception or DistributedApplicationException)
 		{
-			logger.LogWarning(exception, "{ApplicationId} could not be closed on the iOS simulator {Udid}.", applicationId, udid);
+			logger.LogWarning(exception, "{BundleIdentifier} could not be closed on the iOS simulator {Udid}.", app.BundleIdentifier, app.Udid);
 		}
 	}
+
+	// Letters, digits, hyphens and periods: also keeps a stray output line from reaching simctl's command line.
+	private static bool IsBundleIdentifier(string value) =>
+		value.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '.');
 
 	private static List<Simulator> Read(string json, string headName)
 	{
