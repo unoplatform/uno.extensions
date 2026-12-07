@@ -25,8 +25,9 @@ public class Given_HeadBuild
 	{
 		_solution?.Dispose();
 		// Written in the user's profile, which a stop that the tests never reach would clear.
-		if (_headWithDevServer is not null)
+		if (_headWithDevServer is not null && File.Exists(TelemetryRelay.DestinationPath(_headWithDevServer)))
 		{
+			// No file and no folder when the head exported to the dashboard itself: File.Delete throws on a missing folder.
 			File.Delete(TelemetryRelay.DestinationPath(_headWithDevServer));
 		}
 	}
