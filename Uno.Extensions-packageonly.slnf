@@ -2,7 +2,7 @@
   "solution": {
     "path": "Uno.Extensions.sln",
     "projects": [
-      "src\\Uno.Extensions.Aspire.Bridge.Tests\\Uno.Extensions.Aspire.Bridge.Tests.csproj",
+      "src\\Uno.Extensions.Aspire.Bridge.CompileCheck\\Uno.Extensions.Aspire.Bridge.CompileCheck.csproj",
       "src\\Uno.Extensions.Aspire.DevServer\\Uno.Extensions.Aspire.DevServer.csproj",
       "src\\Uno.Extensions.Aspire.Hosting.Tests\\Uno.Extensions.Aspire.Hosting.Tests.csproj",
       "src\\Uno.Extensions.Aspire.Hosting\\Uno.Extensions.Aspire.Hosting.csproj",

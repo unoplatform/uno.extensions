@@ -185,7 +185,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Uno.Extensions.Aspire.Hosti
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Uno.Extensions.Aspire.DevServer", "src\Uno.Extensions.Aspire.DevServer\Uno.Extensions.Aspire.DevServer.csproj", "{09870243-49FA-4B46-BDB4-0DD2FADB5092}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Uno.Extensions.Aspire.Bridge.Tests", "src\Uno.Extensions.Aspire.Bridge.Tests\Uno.Extensions.Aspire.Bridge.Tests.csproj", "{63379FE0-28F1-47BA-879A-43768A2BBE8F}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Uno.Extensions.Aspire.Bridge.CompileCheck", "src\Uno.Extensions.Aspire.Bridge.CompileCheck\Uno.Extensions.Aspire.Bridge.CompileCheck.csproj", "{63379FE0-28F1-47BA-879A-43768A2BBE8F}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
