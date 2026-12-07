@@ -27,8 +27,12 @@ internal static class IOSSimulators
 
 	private static readonly TimeSpan TerminateTimeout = TimeSpan.FromSeconds(10);
 
-	// An evaluation, without a restore or a build.
-	private static readonly TimeSpan PropertyTimeout = TimeSpan.FromMinutes(1);
+	// Reads what the build just wrote, without building again.
+	private static readonly TimeSpan BundleIdentifierTimeout = TimeSpan.FromMinutes(1);
+
+	// .NET for iOS reads the bundle identifier from ApplicationId, else from the Info.plist, into this property of this target.
+	private const string ReadAppManifestTarget = "_ReadAppManifest";
+	private const string BundleIdentifierProperty = "_BundleIdentifier";
 
 	/// <summary>
 	/// Fails the start of a head unless the AppHost runs on macOS, where the simulators are.
@@ -65,15 +69,18 @@ internal static class IOSSimulators
 	}
 
 	/// <summary>
-	/// The app's bundle identifier, its <c>ApplicationId</c>, or <c>null</c> when the project sets none or cannot be read.
+	/// The bundle identifier of the app the head just built, or <c>null</c> when it cannot be read.
 	/// </summary>
-	internal static async Task<string?> ApplicationIdAsync(UnoHeadResource head, CancellationToken cancellationToken)
+	/// <param name="head">The head.</param>
+	/// <param name="buildArguments">The options the head was built with, its configuration among them.</param>
+	/// <param name="cancellationToken">Stops the read.</param>
+	internal static async Task<string?> ApplicationIdAsync(UnoHeadResource head, IReadOnlyList<string> buildArguments, CancellationToken cancellationToken)
 	{
 		var output = new OutputLines();
 		var exitCode = await ChildProcess.RunAsync(
-			["msbuild", head.Project.ProjectPath, "-getProperty:ApplicationId", $"-p:TargetFramework={head.TargetFramework}", "-nologo"],
+			["build", head.Project.ProjectPath, "-f", head.TargetFramework, "--no-restore", $"-t:{ReadAppManifestTarget}", $"-getProperty:{BundleIdentifierProperty}", "-nologo", .. buildArguments],
 			head.Project.ProjectDirectory,
-			PropertyTimeout,
+			BundleIdentifierTimeout,
 			output.Add,
 			_ => { },
 			cancellationToken).ConfigureAwait(false);
@@ -86,7 +93,7 @@ internal static class IOSSimulators
 	/// </summary>
 	internal static async Task TerminateAsync(UnoiOSSimulatorResource head, ILogger logger, CancellationToken cancellationToken)
 	{
-		if (head is not { SelectedDevice: { } udid, ApplicationId: { } applicationId })
+		if (head.TakeRunningDevice() is not { } udid || head.ApplicationId is not { } applicationId)
 		{
 			return;
 		}
@@ -100,9 +107,9 @@ internal static class IOSSimulators
 				logger.LogInformation("Closed {ApplicationId} on the iOS simulator {Udid}.", applicationId, udid);
 			}
 		}
-		catch (Win32Exception)
+		catch (Exception exception) when (exception is Win32Exception or DistributedApplicationException)
 		{
-			// No xcrun: the head could not have run.
+			logger.LogWarning(exception, "{ApplicationId} could not be closed on the iOS simulator {Udid}.", applicationId, udid);
 		}
 	}
 

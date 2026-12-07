@@ -181,17 +181,40 @@ public class Given_iOSSimulatorHead
 		planned.Variables.Should().Equal(new Dictionary<string, string> { ["services__api__http__0"] = expected });
 	}
 
+	// As .NET for iOS does after a build: the bundle identifier is the ApplicationId, else the Info.plist's CFBundleIdentifier.
+	private const string ReadsTheAppManifest = """
+		<Target Name="_ReadAppManifest">
+			<PropertyGroup>
+				<_BundleIdentifier>$(ApplicationId)</_BundleIdentifier>
+			</PropertyGroup>
+		</Target>
+		""";
+
 	[TestMethod]
 	[Timeout(120_000)]
 	[DataRow("<ApplicationId>com.example.app</ApplicationId>", "com.example.app", DisplayName = "Set")]
+	[DataRow("<ApplicationId Condition=\"'$(Configuration)' == 'Release'\">com.example.release</ApplicationId>", "com.example.release", DisplayName = "Set for the configuration the head is built in")]
 	[DataRow("", null, DisplayName = "Not set")]
-	public async Task When_TheHeadStarts_Then_TheAppsApplicationIdIsReadToCloseItLater(string property, string? expected)
+	public async Task When_TheAppIsBuilt_Then_ItsBundleIdentifierIsReadToCloseItLater(string property, string? expected)
 	{
-		using var solution = new TestSolution($"<PropertyGroup><TargetFrameworks>{TestSolution.IOSTargetFramework}</TargetFrameworks>{property}</PropertyGroup>");
+		using var solution = new TestSolution($"<PropertyGroup><TargetFrameworks>{TestSolution.IOSTargetFramework}</TargetFrameworks>{property}</PropertyGroup>{ReadsTheAppManifest}");
 		var ios = solution.AddiOSSimulator(solution.CreateBuilder());
 
-		var applicationId = await IOSSimulators.ApplicationIdAsync(ios.Resource, CancellationToken.None);
+		var applicationId = await IOSSimulators.ApplicationIdAsync(ios.Resource, ["-c", "Release"], CancellationToken.None);
 
 		applicationId.Should().Be(expected);
+	}
+
+	[TestMethod]
+	public async Task When_TheAppIsClosed_Then_ALaterStopDoesNotCloseItAgain()
+	{
+		// The app the head launched; one started later, from an IDE for example, is not the head's to close.
+		var ios = _solution.AddiOSSimulator(_solution.CreateBuilder()).Resource;
+		ios.ApplicationId = "com.example.app";
+		ios.SetRunningDevice(Udid);
+
+		await IOSSimulators.TerminateAsync(ios, new ListLogger(), CancellationToken.None);
+
+		ios.TakeRunningDevice().Should().BeNull();
 	}
 }

@@ -24,6 +24,7 @@ internal static class HeadBuild
 		DistributedApplicationExecutionContext executionContext,
 		ILogger logger,
 		Action? beforeBuild,
+		Func<IReadOnlyList<string>, CancellationToken, Task>? afterBuild,
 		CancellationToken cancellationToken)
 	{
 		EnsureTheProjectTargetsIt(head);
@@ -44,6 +45,11 @@ internal static class HeadBuild
 			beforeBuild?.Invoke();
 			await PublishStateAsync(notifications, head, BuildingState).ConfigureAwait(false);
 			await BuildAsync(head, forwarded, logger, cancellationToken).ConfigureAwait(false);
+			if (afterBuild is not null)
+			{
+				// Still under the lock: what it reads is in the obj folder another head's build would write.
+				await afterBuild(forwarded, cancellationToken).ConfigureAwait(false);
+			}
 		}
 		finally
 		{

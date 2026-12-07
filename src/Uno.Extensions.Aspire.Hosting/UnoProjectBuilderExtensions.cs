@@ -178,7 +178,7 @@ public static class UnoProjectBuilderExtensions
 			CloseTheAppWithTheAppHost(builder.ApplicationBuilder, head);
 		}
 
-		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForIOSSimulator, PrepareSimulatorAsync)
+		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForIOSSimulator, PrepareSimulatorAsync, RecordTheAppAsync)
 			.WithArgs(context =>
 			{
 				AddRunArguments(head, context.Args);
@@ -199,10 +199,21 @@ public static class UnoProjectBuilderExtensions
 	private static void CloseTheAppWithTheAppHost(IDistributedApplicationBuilder builder, UnoiOSSimulatorResource head) =>
 		builder.Eventing.Subscribe<BeforeStartEvent>((@event, _) =>
 		{
-			var logger = @event.Services.GetRequiredService<ResourceLoggerService>().GetLogger(head);
-			// A sync bridge: the stopping callbacks run synchronously, and TerminateAsync ends within its own timeout.
+			// The AppHost's own log: at stop, the dashboard that shows a head's log is going away.
+			var logger = @event.Services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(UnoProjectBuilderExtensions));
 			@event.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.Register(() =>
-				IOSSimulators.TerminateAsync(head, logger, CancellationToken.None).GetAwaiter().GetResult());
+			{
+				try
+				{
+					// A sync bridge: the stopping callbacks run synchronously, and TerminateAsync ends within its own timeout.
+					IOSSimulators.TerminateAsync(head, logger, CancellationToken.None).GetAwaiter().GetResult();
+				}
+				catch (Exception exception)
+				{
+					// The AppHost's stop goes on: the app is only left running.
+					logger.LogWarning(exception, "The app of '{Head}' could not be closed on its simulator.", head.Name);
+				}
+			});
 			return Task.CompletedTask;
 		});
 
@@ -265,11 +276,13 @@ public static class UnoProjectBuilderExtensions
 	/// For a head without a process environment, what of its environment is written into the app before it is built.
 	/// </param>
 	/// <param name="prepare">What the head does first when it starts, before its run arguments are read.</param>
+	/// <param name="afterBuild">What the head does once it is built, with the options of its build, before it runs.</param>
 	private static IResourceBuilder<T> AddHead<T>(
 		this IDistributedApplicationBuilder builder,
 		T head,
 		Func<BakePlan, BakePlan>? clientEnvironment = null,
-		Func<T, ILogger, CancellationToken, Task>? prepare = null)
+		Func<T, ILogger, CancellationToken, Task>? prepare = null,
+		Func<T, IReadOnlyList<string>, ILogger, CancellationToken, Task>? afterBuild = null)
 		where T : UnoHeadResource
 	{
 		var resource = builder.AddResource(head)
@@ -327,7 +340,10 @@ public static class UnoProjectBuilderExtensions
 				writeClientEnvironment = () => ClientEnvironment.Write(head, resolved, logger);
 			}
 
-			await HeadBuild.RunAsync(head, notifications, executionContext, logger, writeClientEnvironment, cancellationToken).ConfigureAwait(false);
+			Func<IReadOnlyList<string>, CancellationToken, Task>? afterHeadBuild = afterBuild is null
+				? null
+				: (buildArguments, buildCancellation) => afterBuild(head, buildArguments, logger, buildCancellation);
+			await HeadBuild.RunAsync(head, notifications, executionContext, logger, writeClientEnvironment, afterHeadBuild, cancellationToken).ConfigureAwait(false);
 
 			if (clientEnvironment is not null)
 			{
@@ -341,15 +357,23 @@ public static class UnoProjectBuilderExtensions
 	private static async Task PrepareSimulatorAsync(UnoiOSSimulatorResource head, ILogger logger, CancellationToken cancellationToken)
 	{
 		IOSSimulators.EnsureHost(head.Name);
+		// Cleared first: a selection that fails leaves none from the last run.
+		head.SelectedDevice = null;
 		head.SelectedDevice = await IOSSimulators.SelectAsync(head.Name, head.Device, cancellationToken).ConfigureAwait(false);
 		logger.LogInformation("Running on the iOS simulator {Udid}.", head.SelectedDevice);
+	}
 
-		// Used to close the app when the head stops.
-		head.ApplicationId ??= await IOSSimulators.ApplicationIdAsync(head, cancellationToken).ConfigureAwait(false);
-		if (head.ApplicationId is null)
+	// What closes the app when the head or the AppHost stops: the run that follows launches it there.
+	private static async Task RecordTheAppAsync(UnoiOSSimulatorResource head, IReadOnlyList<string> buildArguments, ILogger logger, CancellationToken cancellationToken)
+	{
+		head.ApplicationId = await IOSSimulators.ApplicationIdAsync(head, buildArguments, cancellationToken).ConfigureAwait(false);
+		if (head is not { ApplicationId: not null, SelectedDevice: { } udid })
 		{
-			logger.LogWarning("{Project} sets no ApplicationId: stopping the head leaves the app running on the simulator.", head.Project.Name);
+			logger.LogWarning("The bundle identifier of {Project} could not be read: stopping the head leaves the app running on the simulator.", head.Project.Name);
+			return;
 		}
+
+		head.SetRunningDevice(udid);
 	}
 
 	private static void AddRunArguments(UnoHeadResource head, IList<object> args)
