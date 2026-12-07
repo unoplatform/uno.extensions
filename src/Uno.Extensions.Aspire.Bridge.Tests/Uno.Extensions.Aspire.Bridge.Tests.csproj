@@ -6,6 +6,8 @@
 		<Nullable>enable</Nullable>
 		<IsPackable>false</IsPackable>
 		<OutputType>Library</OutputType>
+		<!-- The dev server package refuses optimized builds, and apps compile these bridges in Debug only. -->
+		<Optimize>false</Optimize>
 	</PropertyGroup>
 
 	<ItemGroup>
