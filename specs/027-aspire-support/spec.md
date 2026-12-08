@@ -882,9 +882,21 @@ real head pre-start event, executed the resolved SDK run command and read back t
 environment value from the running app. Android selected the phone while an emulator was also
 online; iOS signed for hardware with an existing development profile. The iOS smoke used a
 one-run `ValidateXcodeVersion=false` override because Xcode 27.2 did not match the installed
-workload; this is not a product setting or a supported-toolchain claim. Neither smoke drove the
-dashboard or made a service request. GET/POST, OTLP, and Wi-Fi through these new heads remain
-separate end-to-end checks; lot 7's manual relay evidence is not a substitute.
+workload; this is not a product setting or a supported-toolchain claim. These initial smokes did not drive the dashboard or make a service request.
+
+**Dashboard and relay verification (#3337):** In a separate run, the Aspire 13.6.5 dashboard's
+Start button for each named head deployed a disposable Uno app to the USB-connected Pixel and
+iPhone. Both builds had `uno-relay.invalid` service addresses. A backend bound exclusively to
+`127.0.0.1` received each phone's unique GET and POST, including its matching POST body. The
+live dashboard's **Structured logs** displayed each resource's `GET_POST_OK` marker; **Traces**
+displayed GET and POST under each resource. No host-side probe request or fake OTLP receiver was
+used. The app used Uno 7.0.29; the DevServer selected by the CLI on this Mac was 7.1.0-dev.671.
+The iOS toolchain caveat above applies. USB was used for deployment; this is not a Wi-Fi-only
+deployment test or proof that the phones' DevServer connections traveled over USB.
+
+The dashboard's Stop button ended each SDK launcher. Aspire described each exit (143/SIGTERM)
+as unexpected, and both phone apps continued sending requests until cleanup. Stopping a head
+is therefore not a substitute for closing the app on the phone. Both test apps were uninstalled.
 
 **Acceptance checklist:** API/default-name and multiple-named-head
 coverage; explicit-start/run-only metadata; exact Android serial selection including paired Wi-Fi

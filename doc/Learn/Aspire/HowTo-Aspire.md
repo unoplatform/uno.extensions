@@ -296,7 +296,7 @@ The phone must be able to reach the Uno dev server over the selected network or 
 Stopping the head or AppHost ends its launch tooling. It does **not** guarantee termination of the app on the physical phone; close it on the device when needed. Do not log secrets, tokens or environment values, and never put backend secrets into the inspectable client environment.
 
 > [!NOTE]
-> These APIs describe the physical-device contract in spec lot 8. The earlier manual Android/iOS phone runs establish relay transport evidence, not verification of the complete head lifecycle.
+> On a USB-connected Pixel and iPhone, starting these heads from the dashboard delivered both GET and POST to a loopback-only backend and displayed each phone’s logs and traces. Stopping the heads ended their SDK launchers (reported as exit code 143 on macOS); both apps continued sending requests until removed.
 
 ## Debugging the app
 
