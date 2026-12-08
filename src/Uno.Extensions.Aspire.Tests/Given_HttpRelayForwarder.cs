@@ -61,6 +61,19 @@ public class Given_HttpRelayForwarder
 	}
 
 	[TestMethod]
+	public async Task When_TheServiceTransfersAResponse_Then_TheForwarderDisposesItsContent()
+	{
+		_file.Write((Placeholder, Target));
+		var content = new DisposalRecordingContent();
+		_service.Answer = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+		using var forwarder = CreateForwarder();
+
+		await forwarder.ForwardAsync(Request());
+
+		content.WasDisposed.Should().BeTrue();
+	}
+
+	[TestMethod]
 	public async Task When_ThePlaceholderIsNotListed_Then_NothingIsSentAndTheAppIsToldWhy()
 	{
 		_file.Write((Placeholder, Target));
@@ -70,7 +83,7 @@ public class Given_HttpRelayForwarder
 
 		_service.Requests.Should().BeEmpty();
 		response!.Status.Should().Be(0);
-		response.Error.Should().Contain("other.uno-relay.invalid");
+		response.Error.Should().Contain("does not list");
 		_logger.Warnings.Should().ContainSingle();
 	}
 
@@ -96,6 +109,43 @@ public class Given_HttpRelayForwarder
 
 		_service.Requests.Should().BeEmpty();
 		response!.Error.Should().Contain("AppHost");
+	}
+
+	[TestMethod]
+	[DataRow(false)]
+	[DataRow(true)]
+	public async Task When_TheRelayFileIsRemovedOrExpires_Then_APreviouslyListedServiceIsNotCalled(bool expired)
+	{
+		_file.Write((Placeholder, Target));
+		using var forwarder = CreateForwarder();
+		(await forwarder.ForwardAsync(Request()))!.Status.Should().Be(200);
+		if (expired)
+		{
+			File.SetLastWriteTimeUtc(ServiceRelayFile.PathOf(_file.RelayId), DateTime.UtcNow.AddHours(-1));
+		}
+		else
+		{
+			File.Delete(ServiceRelayFile.PathOf(_file.RelayId));
+		}
+
+		var answer = await forwarder.ForwardAsync(Request());
+
+		answer!.Error.Should().Contain("lease is missing or expired");
+		_service.Requests.Should().ContainSingle();
+	}
+
+	[TestMethod]
+	public async Task When_TheHeadReplacesAnExistingEndpoint_Then_TheNewAddressIsUsed()
+	{
+		_file.Write((Placeholder, Target));
+		using var forwarder = CreateForwarder();
+		await forwarder.ForwardAsync(Request());
+		_file.Write((Placeholder, "https://localhost:7124"));
+
+		var answer = await forwarder.ForwardAsync(Request());
+
+		answer!.Status.Should().Be(200);
+		_service.Requests[^1].Address.Should().Be(new Uri("https://localhost:7124/"));
 	}
 
 	[TestMethod]
@@ -127,6 +177,38 @@ public class Given_HttpRelayForwarder
 		}));
 
 		_service.Requests.Should().ContainSingle().Which.Headers.Keys.Should().Equal("Accept");
+	}
+
+	[TestMethod]
+	[DataRow("line one\nline two")]
+	[DataRow("line one\rline two")]
+	public async Task When_AHeaderValueHasALineBreak_Then_TheInvalidRequestIsRejected(string value)
+	{
+		_file.Write((Placeholder, Target));
+		using var forwarder = CreateForwarder();
+
+		var answer = await forwarder.ForwardAsync(Request(headers: new() { ["X-Label"] = [value] }));
+
+		answer!.Error.Should().Contain("invalid header");
+		_service.Requests.Should().BeEmpty();
+	}
+
+	[TestMethod]
+	public async Task When_HeadHasAContentLength_Then_ItDescribesTheRepresentation()
+	{
+		_file.Write((Placeholder, Target));
+		_service.Answer = (_, _) =>
+		{
+			var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([]) };
+			response.Content.Headers.ContentLength = 1234;
+			return Task.FromResult(response);
+		};
+		using var forwarder = CreateForwarder();
+
+		var answer = await forwarder.ForwardAsync(Request(method: "HEAD"));
+
+		answer!.Headers.Should().ContainKey("Content-Length").WhoseValue.Should().Equal("1234");
+		answer.Body.Should().BeEmpty();
 	}
 
 	[TestMethod]
@@ -233,16 +315,17 @@ public class Given_HttpRelayForwarder
 	}
 
 	[TestMethod]
-	public async Task When_TheServiceCannotBeReached_Then_TheAppGetsTheReason()
+	public async Task When_TheServiceCannotBeReached_Then_TheErrorOmitsSensitiveDetails()
 	{
 		_file.Write((Placeholder, Target));
-		_service.Answer = (_, _) => throw new HttpRequestException("Connection refused (localhost:7123)");
+		_service.Answer = (_, _) => throw new HttpRequestException("Private endpoint details");
 		using var forwarder = CreateForwarder();
 
 		var response = await forwarder.ForwardAsync(Request());
 
 		response!.Status.Should().Be(0);
-		response.Error.Should().Contain("Connection refused");
+		response.Error.Should().Contain("could not reach").And.NotContain("Private endpoint details");
+		_logger.Messages.Should().NotBeEmpty().And.NotContain(message => message.Contains("Private endpoint details") || message.Contains(_file.RelayId));
 	}
 
 	[TestMethod]
@@ -250,8 +333,15 @@ public class Given_HttpRelayForwarder
 	{
 		_file.Write((Placeholder, Target));
 		var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var allReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var reached = 0;
 		_service.Answer = async (_, _) =>
 		{
+			if (Interlocked.Increment(ref reached) == HttpRelayForwarder.MaxInFlight)
+			{
+				allReached.SetResult();
+			}
+
 			await release.Task;
 			return new HttpResponseMessage(HttpStatusCode.OK);
 		};
@@ -260,9 +350,16 @@ public class Given_HttpRelayForwarder
 
 		var refused = await forwarder.ForwardAsync(Request());
 
-		refused!.Error.Should().Contain("already relays");
-		_service.Requests.Should().HaveCount(HttpRelayForwarder.MaxInFlight);
-		release.SetResult();
+		try
+		{
+			refused!.Error.Should().Contain("already relays");
+			await allReached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+			_service.Requests.Should().HaveCount(HttpRelayForwarder.MaxInFlight);
+		}
+		finally
+		{
+			release.SetResult();
+		}
 		(await Task.WhenAll(stalled)).Should().OnlyContain(response => response!.Status == 200);
 	}
 
@@ -297,5 +394,16 @@ public class Given_HttpRelayForwarder
 			Encoding.UTF8.GetBytes("body-secret")));
 
 		_logger.Messages.Should().NotBeEmpty().And.NotContain(message => message.Contains("secret"));
+	}
+
+	private sealed class DisposalRecordingContent() : ByteArrayContent([])
+	{
+		internal bool WasDisposed { get; private set; }
+
+		protected override void Dispose(bool disposing)
+		{
+			WasDisposed |= disposing;
+			base.Dispose(disposing);
+		}
 	}
 }

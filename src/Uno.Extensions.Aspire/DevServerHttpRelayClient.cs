@@ -9,9 +9,11 @@ namespace Uno.Extensions;
 /// </summary>
 /// <param name="sendRequest">See <see cref="DevServerHttpRelay.Register"/>.</param>
 /// <param name="sendCancel">See <see cref="DevServerHttpRelay.Register"/>.</param>
+/// <param name="requestTimeout">Bounds how long to wait for the transport and its answer.</param>
 internal sealed class DevServerHttpRelayClient(
 	Func<string, string, string, string, IReadOnlyDictionary<string, string[]>, byte[]?, Task<bool>> sendRequest,
-	Func<string, Task> sendCancel)
+	Func<string, Task> sendCancel,
+	TimeSpan? requestTimeout = null)
 {
 	private const string NotConnected =
 		"The dev server that relays this app's calls to the services of its Aspire AppHost is not connected. Check that the AppHost and its dev server are running.";
@@ -19,9 +21,12 @@ internal sealed class DevServerHttpRelayClient(
 	private const string ConnectionLost =
 		"The dev server connection that carried the request closed before its answer arrived.";
 
+	// Slightly longer than the add-in's 100-second forwarding timeout so its answer can arrive.
+	private static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(105);
+
 	private readonly ConcurrentDictionary<string, Pending> _pending = new(StringComparer.Ordinal);
 
-	// The connection takes one frame at a time.
+	// Serialize HTTP relay writes (including late cancels). Other DevServer scopes have their own send path.
 	private readonly SemaphoreSlim _sending = new(1, 1);
 
 	/// <summary>
@@ -46,32 +51,48 @@ internal sealed class DevServerHttpRelayClient(
 		TimeSpan retryDelay,
 		CancellationToken cancellationToken)
 	{
+		using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+		deadline.CancelAfter(requestTimeout ?? DefaultRequestTimeout);
+		var callToken = deadline.Token;
 		var requestId = Guid.NewGuid().ToString("N");
 		var pending = new Pending();
 		_pending[requestId] = pending;
+		Task<bool>? sending = null;
 		try
 		{
 			var waited = Stopwatch.StartNew();
-			while (!await TrySendAsync(pending, () => sendRequest(relayId, requestId, method, url, headers, body), cancellationToken).ConfigureAwait(false))
+			while (true)
 			{
+				sending = SendFrameAsync(pending, () => sendRequest(relayId, requestId, method, url, headers, body), callToken);
+				if (await sending.WaitAsync(callToken).ConfigureAwait(false))
+				{
+					break;
+				}
+
 				if (waited.Elapsed >= connectionWait)
 				{
 					throw new HttpRequestException(NotConnected);
 				}
 
-				await Task.Delay(retryDelay, cancellationToken).ConfigureAwait(false);
+				await Task.Delay(retryDelay, callToken).ConfigureAwait(false);
 			}
 
-			return await pending.Answer.WaitAsync(cancellationToken).ConfigureAwait(false);
+			return await pending.Answer.WaitAsync(callToken).ConfigureAwait(false);
 		}
-		catch (OperationCanceledException) when (pending.IsSent)
+		catch (OperationCanceledException) when (callToken.IsCancellationRequested)
 		{
-			_ = CancelAsync(requestId);
-			throw;
+			if (sending is not null)
+			{
+				_ = CancelIfSentAsync(requestId, sending);
+			}
+
+			cancellationToken.ThrowIfCancellationRequested();
+			throw new HttpRequestException("Timed out waiting for the dev server HTTP relay to send or answer the request.");
 		}
 		finally
 		{
 			_pending.TryRemove(requestId, out _);
+			pending.Stop();
 		}
 	}
 
@@ -110,12 +131,14 @@ internal sealed class DevServerHttpRelayClient(
 	}
 
 	// False when the dev server is not connected.
-	private async Task<bool> TrySendAsync(Pending pending, Func<Task<bool>> send, CancellationToken cancellationToken)
+	private async Task<bool> SendFrameAsync(Pending pending, Func<Task<bool>> send, CancellationToken cancellationToken)
 	{
 		await _sending.WaitAsync(cancellationToken).ConfigureAwait(false);
 		try
 		{
-			// Before the send: the answer, or the end of the connection, may arrive before the send returns.
+			cancellationToken.ThrowIfCancellationRequested();
+			// Keep the gate until the write finishes, even if the caller has stopped waiting.
+			// The answer or disconnect may arrive before the write returns.
 			pending.MarkSent();
 			if (await send().ConfigureAwait(false))
 			{
@@ -132,24 +155,27 @@ internal sealed class DevServerHttpRelayClient(
 		}
 	}
 
-	// Never throws: nothing awaits it.
-	private async Task CancelAsync(string requestId)
+	private async Task CancelIfSentAsync(string requestId, Task<bool> sending)
 	{
+		// The caller has already stopped waiting. Observe any late transport failure and cancel only a sent request.
+		await ((Task)sending).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+		if (sending.IsCompletedSuccessfully && await sending.ConfigureAwait(false))
+		{
+			// Cancellation is best effort; a closed connection can't carry the frame.
+			await SendCancelAsync(requestId).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+		}
+	}
+
+	private async Task SendCancelAsync(string requestId)
+	{
+		await _sending.WaitAsync().ConfigureAwait(false);
 		try
 		{
-			await _sending.WaitAsync().ConfigureAwait(false);
-			try
-			{
-				await sendCancel(requestId).ConfigureAwait(false);
-			}
-			finally
-			{
-				_sending.Release();
-			}
+			await sendCancel(requestId).ConfigureAwait(false);
 		}
-		catch (Exception)
+		finally
 		{
-			// The connection closed: the dev server abandoned the request with it.
+			_sending.Release();
 		}
 	}
 
@@ -159,17 +185,8 @@ internal sealed class DevServerHttpRelayClient(
 		private readonly object _gate = new();
 		private TaskCompletionSource<HttpRelayResponseFrame> _answer = NewAnswer();
 		private bool _isSent;
+		private bool _stopped;
 
-		internal bool IsSent
-		{
-			get
-			{
-				lock (_gate)
-				{
-					return _isSent;
-				}
-			}
-		}
 
 		internal Task<HttpRelayResponseFrame> Answer
 		{
@@ -186,7 +203,7 @@ internal sealed class DevServerHttpRelayClient(
 		{
 			lock (_gate)
 			{
-				_isSent = true;
+				_isSent = !_stopped;
 			}
 		}
 
@@ -198,8 +215,19 @@ internal sealed class DevServerHttpRelayClient(
 				_isSent = false;
 				if (_answer.Task.IsCompleted)
 				{
+					_ = _answer.Task.Exception; // A disconnect from an unsent attempt is not this request's error.
 					_answer = NewAnswer();
 				}
+			}
+		}
+
+		internal void Stop()
+		{
+			lock (_gate)
+			{
+				_stopped = true;
+				_isSent = false;
+				_ = _answer.Task.Exception;
 			}
 		}
 

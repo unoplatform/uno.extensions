@@ -146,6 +146,61 @@ public class Given_DevServerHttpHandler
 	}
 
 	[TestMethod]
+	public async Task When_TheSendIsStalled_Then_TheCallerCancelsBeforeTheTransportReleases()
+	{
+		var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+		var abandoned = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+		string? sentId = null;
+		var relay = new DevServerHttpRelayClient((_, id, _, _, _, _) =>
+		{
+			sentId = id;
+			entered.TrySetResult();
+			return release.Task;
+		}, id =>
+		{
+			abandoned.TrySetResult(id);
+			return Task.CompletedTask;
+		});
+		using var invoker = new HttpMessageInvoker(new DevServerHttpHandler(relay, RelayId, TimeSpan.FromSeconds(1), TimeSpan.Zero) { InnerHandler = _network });
+		using var request = new HttpRequestMessage(HttpMethod.Get, Placeholder);
+		using var cancellation = new CancellationTokenSource();
+		var sending = invoker.SendAsync(request, cancellation.Token);
+		try
+		{
+			await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+			cancellation.Cancel();
+
+			await FluentActions.Awaiting(() => sending.WaitAsync(TimeSpan.FromSeconds(2))).Should().ThrowAsync<OperationCanceledException>();
+			abandoned.Task.IsCompleted.Should().BeFalse("the cancel frame cannot overtake the request write");
+		}
+		finally
+		{
+			release.TrySetResult(true);
+		}
+
+		(await abandoned.Task.WaitAsync(TimeSpan.FromSeconds(5))).Should().Be(sentId);
+	}
+
+	[TestMethod]
+	public async Task When_NoAnswerArrives_Then_TheRelayHasItsOwnDeadline()
+	{
+		var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var relay = new DevServerHttpRelayClient((_, _, _, _, _, _) => Task.FromResult(true), _ =>
+		{
+			cancelled.TrySetResult();
+			return Task.CompletedTask;
+		}, requestTimeout: TimeSpan.FromMilliseconds(50));
+		using var invoker = new HttpMessageInvoker(new DevServerHttpHandler(relay, RelayId, TimeSpan.FromSeconds(1), TimeSpan.Zero) { InnerHandler = _network });
+		using var request = new HttpRequestMessage(HttpMethod.Get, Placeholder);
+
+		var sending = () => invoker.SendAsync(request, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+		(await sending.Should().ThrowAsync<HttpRequestException>()).WithMessage("*Timed out*dev server HTTP relay*");
+		await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+	}
+
+	[TestMethod]
 	public async Task When_TheConnectionClosesBeforeTheAnswer_Then_TheRequestFails()
 	{
 		_devServer.Answer = null;
@@ -221,6 +276,44 @@ public class Given_DevServerHttpHandler
 
 		(await sending.Should().ThrowAsync<HttpRequestException>()).WithMessage("*16 MB*");
 		_devServer.Requests.Should().BeEmpty();
+	}
+
+	[TestMethod]
+	public async Task When_TheBodyLengthIsUnknown_Then_BufferingStopsBeforeReadingTheWholeBody()
+	{
+		using var invoker = CreateInvoker();
+		var body = new RepeatedContent();
+		using var request = new HttpRequestMessage(HttpMethod.Put, Placeholder + "/upload") { Content = body };
+
+		var sending = () => invoker.SendAsync(request, CancellationToken.None);
+
+		(await sending.Should().ThrowAsync<HttpRequestException>()).WithMessage("*16 MB*");
+		body.BytesWritten.Should().Be(DevServerHttpHandler.MaxBodyBytes);
+		_devServer.Requests.Should().BeEmpty();
+	}
+
+	private sealed class RepeatedContent : HttpContent
+	{
+		internal int BytesWritten { get; private set; }
+
+		protected override bool TryComputeLength(out long length)
+		{
+			length = 0;
+			return false;
+		}
+
+		protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+			SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+		protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+		{
+			var chunk = new byte[64 * 1024];
+			while (BytesWritten <= DevServerHttpHandler.MaxBodyBytes + chunk.Length)
+			{
+				await stream.WriteAsync(chunk, cancellationToken);
+				BytesWritten += chunk.Length;
+			}
+		}
 	}
 
 	// The primary handler, which a relayed request never reaches, is what starts the client span and passes the trace on.

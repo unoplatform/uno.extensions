@@ -9,9 +9,6 @@ namespace Uno.Extensions.Aspire.Generated
 {
 	internal static partial class TelemetryBridge
 	{
-		private const string HttpScope = "UnoAspireHttp";
-		private const string HttpResponseName = "HttpRelayResponse";
-
 #pragma warning disable UNOASPIRE001 // Experimental: the bridge and the package ship together.
 		static partial void OnClientAvailable(global::Uno.UI.RemoteControl.RemoteControlClient client)
 		{
@@ -26,7 +23,8 @@ namespace Uno.Extensions.Aspire.Generated
 			// Raised for every frame, on the connection's receive loop.
 			client.FrameReceived += (_, received) =>
 			{
-				if (received.Frame is { Scope: HttpScope, Name: HttpResponseName } frame)
+				if (received.Frame is { Scope: global::Uno.Extensions.Aspire.DevServer.HttpRelayRequest.FrameScope,
+					Name: global::Uno.Extensions.Aspire.DevServer.HttpRelayRequest.ResponseName } frame)
 				{
 					global::Uno.Extensions.DevServerHttpRelay.OnResponse(frame.Content);
 				}
@@ -44,60 +42,10 @@ namespace Uno.Extensions.Aspire.Generated
 			string url,
 			global::System.Collections.Generic.IReadOnlyDictionary<string, string[]> headers,
 			byte[]? body) =>
-			TrySendAsync(new HttpRelayRequest(relayId, requestId, method, url, headers, body));
+			TrySendAsync(new global::Uno.Extensions.Aspire.DevServer.HttpRelayRequest(relayId, requestId, method, url, headers, body));
 
 		private static global::System.Threading.Tasks.Task SendCancelAsync(string requestId) =>
-			TrySendAsync(new HttpRelayCancel(requestId));
+			TrySendAsync(new global::Uno.Extensions.Aspire.DevServer.HttpRelayCancel(requestId));
 
-		// Keep in step with HttpRelayRequest in Uno.Extensions.Aspire.DevServer.
-		private sealed class HttpRelayRequest : global::Uno.UI.RemoteControl.IMessage
-		{
-			public HttpRelayRequest(
-				string relayId,
-				string requestId,
-				string method,
-				string url,
-				global::System.Collections.Generic.IReadOnlyDictionary<string, string[]> headers,
-				byte[]? body)
-			{
-				RelayId = relayId;
-				RequestId = requestId;
-				Method = method;
-				Url = url;
-				Headers = headers;
-				Body = body;
-			}
-
-			public string Scope => HttpScope;
-
-			public string Name => "HttpRelayRequest";
-
-			public string RelayId { get; }
-
-			public string RequestId { get; }
-
-			public string Method { get; }
-
-			public string Url { get; }
-
-			public global::System.Collections.Generic.IReadOnlyDictionary<string, string[]> Headers { get; }
-
-			public byte[]? Body { get; }
-		}
-
-		// Keep in step with HttpRelayCancel in Uno.Extensions.Aspire.DevServer.
-		private sealed class HttpRelayCancel : global::Uno.UI.RemoteControl.IMessage
-		{
-			public HttpRelayCancel(string requestId)
-			{
-				RequestId = requestId;
-			}
-
-			public string Scope => HttpScope;
-
-			public string Name => "HttpRelayCancel";
-
-			public string RequestId { get; }
-		}
 	}
 }

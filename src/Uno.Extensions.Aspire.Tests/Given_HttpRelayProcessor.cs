@@ -57,7 +57,7 @@ public class Given_HttpRelayProcessor
 	private string RequestFrame(string requestId = RequestId, string? relayId = null, string url = "https://api-https-0.uno-relay.invalid/items") =>
 		$$"""{"Scope":"UnoAspireHttp","Name":"HttpRelayRequest","RelayId":"{{relayId ?? _file.RelayId}}","RequestId":"{{requestId}}","Method":"POST","Url":"{{url}}","Headers":{"Accept":["application/json"],"Content-Type":["text/plain"]},"Body":"AQID"}""";
 
-	private static Frame Frame(string name, string content) => new(1, HttpRelayRequest.Scope, name, content);
+	private static Frame Frame(string name, string content) => new(1, HttpRelayRequest.FrameScope, name, content);
 
 	[TestMethod]
 	public async Task When_TheBridgeSendsARequest_Then_ItIsForwardedAndAnsweredWithItsId()
@@ -66,7 +66,9 @@ public class Given_HttpRelayProcessor
 		_service.Answer = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Accepted) { Content = new StringContent("done") });
 		using var processor = CreateProcessor();
 
-		await processor.ProcessFrame(Frame(HttpRelayRequest.FrameName, RequestFrame()));
+		var request = new HttpRelayRequest(_file.RelayId, RequestId, "POST", "https://api-https-0.uno-relay.invalid/items",
+			new Dictionary<string, string[]> { ["Accept"] = ["application/json"], ["Content-Type"] = ["text/plain"] }, [1, 2, 3]);
+		await processor.ProcessFrame(global::Uno.UI.RemoteControl.HotReload.Messages.Frame.Create<IMessage>(1, request.Scope, request.Name, request));
 
 		var answer = (await WaitForAnswersAsync(1)).Should().ContainSingle().Subject;
 		answer.Should().BeEquivalentTo(new { RequestId, Status = 202, Scope = "UnoAspireHttp", Name = "HttpRelayResponse" });
@@ -136,11 +138,13 @@ public class Given_HttpRelayProcessor
 	public async Task When_TheAppCancels_Then_TheRequestIsNotAnswered()
 	{
 		_file.Write(("https://api-https-0.uno-relay.invalid", "https://localhost:7123"));
+		var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 		var abandoned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 		_service.Answer = async (_, cancellationToken) =>
 		{
 			try
 			{
+				reached.TrySetResult();
 				await Task.Delay(Timeout.Infinite, cancellationToken);
 			}
 			finally
@@ -153,6 +157,7 @@ public class Given_HttpRelayProcessor
 		using var processor = CreateProcessor();
 		await processor.ProcessFrame(Frame(HttpRelayRequest.FrameName, RequestFrame()));
 
+		await reached.Task.WaitAsync(Wait);
 		await processor.ProcessFrame(Frame(HttpRelayCancel.FrameName, $$"""{"Scope":"UnoAspireHttp","Name":"HttpRelayCancel","RequestId":"{{RequestId}}"}"""));
 
 		await abandoned.Task.WaitAsync(Wait);
@@ -189,6 +194,20 @@ public class Given_HttpRelayProcessor
 
 		(await WaitForAnswersAsync(ids.Count)).Select(answer => answer.RequestId).Should().BeEquivalentTo(ids);
 		overlapped.Should().BeFalse();
+	}
+
+	[TestMethod]
+	public async Task When_ForwardingFailsUnexpectedly_Then_TheAppGetsASanitizedError()
+	{
+		_file.Write(("https://api-https-0.uno-relay.invalid", "https://localhost:7123"));
+		_service.Answer = (_, _) => throw new InvalidOperationException("Private service details");
+		using var processor = CreateProcessor();
+
+		await processor.ProcessFrame(Frame(HttpRelayRequest.FrameName, RequestFrame()));
+
+		var answer = (await WaitForAnswersAsync(1)).Should().ContainSingle().Subject;
+		answer.Error.Should().Be("The dev server failed to relay the request.");
+		_logger.Messages.Should().NotBeEmpty().And.NotContain(message => message.Contains("Private service details"));
 	}
 
 	[TestMethod]

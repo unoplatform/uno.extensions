@@ -111,7 +111,7 @@ public class Given_AndroidEmulatorHead
 				["UNO_ASPIRE_RELAYED_SERVICES__API__HTTPS__0"] = "https://api-https-0.uno-relay.invalid",
 				["UNO_ASPIRE_RELAYED_SERVICES__API__HTTP__0"] = "http://api-http-0.uno-relay.invalid",
 			});
-			ServiceRelayFile.Read(android.Resource.TelemetryRelayId)!.Services.Should().Equal(new Dictionary<string, string>
+			(await ServiceRelayFile.ReadAsync(android.Resource.TelemetryRelayId, CancellationToken.None))!.Services.Should().Equal(new Dictionary<string, string>
 			{
 				["http://api-http-0.uno-relay.invalid"] = "http://localhost:5171",
 				["https://api-https-0.uno-relay.invalid"] = "https://localhost:7171",
@@ -164,7 +164,7 @@ public class Given_AndroidEmulatorHead
 
 			_solution.BakedVariables(TestSolution.AndroidTargetFramework).Should()
 				.Equal(new Dictionary<string, string> { ["SERVICES__TUNNEL__HTTPS__0"] = "https://example.devtunnels.ms" });
-			ServiceRelayFile.Read(android.Resource.TelemetryRelayId)!.Services.Should().BeEmpty();
+			(await ServiceRelayFile.ReadAsync(android.Resource.TelemetryRelayId, CancellationToken.None))!.Services.Should().BeEmpty();
 		}
 		finally
 		{

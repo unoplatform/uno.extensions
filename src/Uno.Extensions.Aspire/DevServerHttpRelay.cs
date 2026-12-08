@@ -26,10 +26,14 @@ public static class DevServerHttpRelay
 	[FeatureSwitchDefinition(IsSupportedSwitch)]
 	internal static bool IsSupported => !AppContext.TryGetSwitch(IsSupportedSwitch, out var isSupported) || isSupported;
 
-	internal static DevServerHttpRelayClient? Current => Volatile.Read(ref _current);
+	internal static DevServerHttpRelayClient? Current
+	{
+		get => Volatile.Read(ref _current);
+		set => Volatile.Write(ref _current, value);
+	}
 
 	/// <summary>
-	/// Sets how a request and its cancellation are sent over the dev server connection.
+	/// Sets how a request and its cancellation are sent over the dev server connection. The first registration wins.
 	/// </summary>
 	/// <param name="sendRequest">
 	/// Sends the relay id the Aspire AppHost gave the head, the id of the request, its method, the placeholder address it was
@@ -43,7 +47,7 @@ public static class DevServerHttpRelay
 	{
 		ArgumentNullException.ThrowIfNull(sendRequest);
 		ArgumentNullException.ThrowIfNull(sendCancel);
-		Volatile.Write(ref _current, new DevServerHttpRelayClient(sendRequest, sendCancel));
+		Interlocked.CompareExchange(ref _current, new DevServerHttpRelayClient(sendRequest, sendCancel), null);
 	}
 
 	/// <summary>

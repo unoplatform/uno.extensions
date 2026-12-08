@@ -229,8 +229,9 @@ The app can call the services on your machine over its dev server connection, th
 * Turn it on for a run with `Uno__DevServer__RelayServices=true` in the AppHost's environment, or `"Uno": { "DevServer": { "RelayServices": true } }` in its `appsettings.json`. It is off by default for now: an emulator can take minutes to connect to the dev server, and a call waits for that connection.
 * Nothing changes in the app: `https+http://api` resolves to an address that ends with `.uno-relay.invalid`, which stands for the service. The dev server makes the call on your machine and sends the answer back.
 * It applies to Debug builds of an app that uses the dev server. Any other build keeps calling `10.0.2.2` over `http`.
-* When the app is not connected to the dev server, each attempt of a call fails after 5 seconds with a message that names the dev server. A `GET` is retried by the resilience handler, so it takes longer to fail.
-* It carries requests and responses of up to 16 MB, whole. Streamed responses, server-sent events, WebSockets, SignalR and gRPC streaming do not go through it.
+* When the app is not connected to the dev server, each attempt of a call fails after 5 seconds with a message that names the dev server. A `GET` is retried by the resilience handler, so it takes longer to fail. Even when the app disables its HTTP timeouts, the relay stops waiting after 105 seconds.
+* It carries requests and responses of up to 16 MB, whole. Streamed responses, server-sent events, WebSockets and SignalR do not go through it. gRPC (including unary calls) and HTTP/2-only endpoints are not supported.
+* Relayed requests bypass the platform cookie container. Explicit `Cookie` and `Set-Cookie` headers pass through, but authentication that relies on the container does not work through the relay.
 * Only clients from `IHttpClientFactory` use it, which the clients of `UseHttp` are. A WebView, the browser of a sign-in or a client created with `new HttpClient()` cannot resolve the address.
 * A redirect is not followed for the app: the app gets the `3xx` response. Kiota clients follow it themselves.
 * The calls cross the dev server connection unencrypted until the dev server supports TLS. For an emulator they never leave your machine.

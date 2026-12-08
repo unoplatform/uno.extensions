@@ -15,6 +15,7 @@ namespace Uno.Extensions.Aspire.Tests;
 /// What <c>UseAspire</c> does for a head the Aspire AppHost gave placeholder addresses, with and without the relay.
 /// </summary>
 [TestClass]
+[DoNotParallelize]
 public class Given_Aspire_HttpRelay
 {
 	private const string RelayIdVariable = "UNO_ASPIRE_HTTP_RELAY";
@@ -25,12 +26,15 @@ public class Given_Aspire_HttpRelay
 	// The build logic writes the same name.
 	private const string RelaySupportSwitch = "Uno.Extensions.Aspire.DevServerHttpRelay.IsSupported";
 
+	private DevServerHttpRelayClient? _previousRelay;
 	private readonly FakeRelayConnection _devServer = new();
 	private readonly StubHttpHandler _network = new(HttpStatusCode.OK);
 
 	[TestInitialize]
 	public void SetTheEnvironmentOfARelayedHead()
 	{
+		_previousRelay = DevServerHttpRelay.Current;
+		DevServerHttpRelay.Current = null;
 		Environment.SetEnvironmentVariable(DirectVariable, "http://10.0.2.2:5123");
 		Environment.SetEnvironmentVariable(RelayedVariable, Placeholder);
 	}
@@ -38,6 +42,7 @@ public class Given_Aspire_HttpRelay
 	[TestCleanup]
 	public void ClearTheEnvironment()
 	{
+		DevServerHttpRelay.Current = _previousRelay;
 		Environment.SetEnvironmentVariable(DirectVariable, null);
 		Environment.SetEnvironmentVariable(RelayedVariable, null);
 		Environment.SetEnvironmentVariable(RelayIdVariable, null);
@@ -73,6 +78,23 @@ public class Given_Aspire_HttpRelay
 		host.Services.GetServices<IHttpMessageHandlerBuilderFilter>().Should().ContainSingle(filter => filter is DevServerHttpHandlerFilter);
 		var configuration = host.Services.GetRequiredService<IConfiguration>();
 		configuration["services:relaytest:http:0"].Should().BeNull("the address the app cannot reach is hidden by the relayed one");
+	}
+
+	[TestMethod]
+	public async Task When_TheBridgeRegistersTwice_Then_ExistingHandlersKeepReceivingAnswers()
+	{
+		Environment.SetEnvironmentVariable(RelayIdVariable, "0123456789abcdef0123456789abcdef");
+		_devServer.RegisterAsTheBridge();
+		using var host = BuildHost();
+		using var client = host.CreateTestClient();
+		var other = new FakeRelayConnection();
+
+		other.RegisterAsTheBridge();
+		using var response = await client.GetAsync("items").WaitAsync(TimeSpan.FromSeconds(5));
+
+		response.StatusCode.Should().Be(HttpStatusCode.OK);
+		_devServer.Requests.Should().ContainSingle();
+		other.Requests.Should().BeEmpty();
 	}
 
 	// A service on another machine has no placeholder: the app reaches it by itself.

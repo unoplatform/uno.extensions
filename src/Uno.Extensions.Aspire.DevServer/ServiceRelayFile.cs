@@ -14,6 +14,8 @@ internal static class ServiceRelayFile
 {
 	internal const string FormatVersion = "v1";
 
+	internal static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(5);
+
 	/// <summary>
 	/// What every placeholder host ends with. Uno.Extensions.Aspire recognizes the same suffix: keep the two in step.
 	/// </summary>
@@ -38,7 +40,7 @@ internal static class ServiceRelayFile
 	/// </summary>
 	/// <exception cref="IOException">The file could not be read.</exception>
 	/// <exception cref="JsonException">The file does not hold targets.</exception>
-	internal static ServiceRelayTargets? Read(string relayId)
+	internal static async Task<ServiceRelayTargets?> ReadAsync(string relayId, CancellationToken cancellationToken)
 	{
 		// The id comes from the app: only a bare GUID may become part of a path.
 		if (!Guid.TryParseExact(relayId, "N", out _))
@@ -46,12 +48,26 @@ internal static class ServiceRelayFile
 			return null;
 		}
 
-		var path = PathOf(relayId);
-		if (!File.Exists(path))
+		try
+		{
+			using var file = new FileStream(PathOf(relayId), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, bufferSize: 4096, useAsync: true);
+			// Check the exact file we opened: a concurrent atomic replacement must not mix contents and lease timestamps.
+			var written = File.GetLastWriteTimeUtc(file.SafeFileHandle);
+			var age = DateTime.UtcNow - written;
+			if (age < TimeSpan.Zero || age > StaleAfter)
+			{
+				return null;
+			}
+
+			return await JsonSerializer.DeserializeAsync(file, ServiceRelayTargetsJsonContext.Default.ServiceRelayTargets, cancellationToken).ConfigureAwait(false);
+		}
+		catch (FileNotFoundException)
 		{
 			return null;
 		}
-
-		return JsonSerializer.Deserialize(File.ReadAllText(path), ServiceRelayTargetsJsonContext.Default.ServiceRelayTargets);
+		catch (DirectoryNotFoundException)
+		{
+			return null;
+		}
 	}
 }

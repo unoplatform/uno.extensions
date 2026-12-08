@@ -81,3 +81,34 @@ Open, outside this lot
 The relay builds on the base's shared DevServer discovery and keeps the iOS simulator lifecycle and
 environment rules. The HTTP relay id is baked independently of the dashboard's telemetry destination.
 The bridge compile check compiles the mobile relay along with the telemetry bridge.
+
+## PR #3326 review follow-up
+
+- [x] Inventory open GitHub threads against the current head and group by root cause.
+- [x] Lock down header forwarding, lease expiry and removal, and diagnostic redaction.
+- [x] Bound caller waits and verify cancellation during an in-progress send; document the limits of per-relay serialization.
+- [x] Consolidate wire contracts; validate `HEAD`, bounded request buffering, and one-time bridge registration.
+- [x] Document cookie and HTTP version limits; verify response disposal before dismissing bot threads.
+- [x] Run Release Aspire suites, the bridge compile check and a package-backed build matrix.
+- Reply to each reviewed thread and resolve it after pushing the fixes.
+
+### Decisions
+
+Keep HTTP relay correctness and the allow-list lifetime in this PR. Cookie-container emulation is
+out of scope: a relayed request bypasses the platform transport, and copying cookies requires a
+platform-specific design with origin and redirect coverage. Keep the per-relay gates only where
+the DevServer transport requires serialized WebSocket writes; they don't serialize other scopes.
+
+
+### Review and validation
+
+- Eight regression cases failed before the fixes. Final Release suites: 126 client tests and 191
+  hosting tests passed; four hosting tests skipped. The bridge compile check and a generated app's
+  Debug/Release compilation using the packaged targets passed on Android, iOS and desktop. No
+  on-device run was performed.
+- The package-only solution restore with all platform heads disabled fails in the MAUI Skia
+  runtime project with `MSB4181` on the prior head as well. The Aspire package itself packed and
+  compiled in the generated app.
+- The review panel flagged normal disconnect noise and unclear stale-lease diagnostics; both were
+  addressed. The first registration wins, unrelated scopes do not share the HTTP send gates, and
+  missing relay files stay revoked until the head starts again.

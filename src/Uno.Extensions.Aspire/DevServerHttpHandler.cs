@@ -53,10 +53,29 @@ internal sealed class DevServerHttpHandler(DevServerHttpRelayClient relay, strin
 		using var activity = StartActivity(request, address);
 		try
 		{
-			var body = request.Content is null ? null : await request.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-			if (body is { Length: > MaxBodyBytes })
+			byte[]? body = null;
+			if (request.Content is { } content)
 			{
-				throw new HttpRequestException($"The request body is larger than the {MaxBodyBytes / (1024 * 1024)} MB the dev server relays to '{address.Host}'.");
+				if (content.Headers.ContentLength > MaxBodyBytes)
+				{
+					throw BodyTooLarge();
+				}
+
+				try
+				{
+					await content.LoadIntoBufferAsync(MaxBodyBytes, cancellationToken).ConfigureAwait(false);
+				}
+				catch (HttpRequestException exception) when (exception.HttpRequestError == HttpRequestError.ConfigurationLimitExceeded)
+				{
+					throw BodyTooLarge(exception);
+				}
+
+				body = await content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+				// LoadIntoBufferAsync skips the limit if another handler already buffered the content.
+				if (body.Length > MaxBodyBytes)
+				{
+					throw BodyTooLarge();
+				}
 			}
 
 			var answer = await relay.SendAsync(relayId, request.Method.Method, address.AbsoluteUri, HeadersOf(request), body, connectionWait, retryDelay, cancellationToken).ConfigureAwait(false);
@@ -78,10 +97,13 @@ internal sealed class DevServerHttpHandler(DevServerHttpRelayClient relay, strin
 		catch (Exception exception) when (activity is not null)
 		{
 			activity.SetTag("error.type", exception.GetType().FullName);
-			activity.SetStatus(ActivityStatusCode.Error, exception.Message);
+			activity.SetStatus(ActivityStatusCode.Error);
 			throw;
 		}
 	}
+
+	private static HttpRequestException BodyTooLarge(HttpRequestException? inner = null) =>
+		new($"The request body is larger than the {MaxBodyBytes / (1024 * 1024)} MB limit of the dev server relay.", inner);
 
 	// As the primary handler does: a client span named after the method, and the trace context in the request headers. The
 	// address is recorded without its query string, which may carry a credential.

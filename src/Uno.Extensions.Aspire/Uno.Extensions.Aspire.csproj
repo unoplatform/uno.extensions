@@ -28,6 +28,7 @@
 		<None Include="buildTransitive\Uno.Extensions.Aspire.targets" Pack="true" PackagePath="buildTransitive" />
 		<None Include="buildTransitive\Uno.Extensions.Aspire.TelemetryBridge.cs" Pack="true" PackagePath="buildTransitive" />
 		<None Include="buildTransitive\Uno.Extensions.Aspire.HttpRelayBridge.cs" Pack="true" PackagePath="buildTransitive" />
+		<None Include="buildTransitive\Uno.Extensions.Aspire.HttpRelayRequests.cs" Pack="true" PackagePath="buildTransitive" />
 	</ItemGroup>
 
 	<ItemGroup>

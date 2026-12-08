@@ -44,11 +44,10 @@ internal sealed class HttpRelayForwarder : IDisposable
 	private readonly ILogger _logger;
 	private readonly HttpClient _client;
 	private readonly TimeSpan _timeout;
-	private readonly ConcurrentDictionary<string, Dictionary<string, string>> _targets = new(StringComparer.Ordinal);
 	private readonly ConcurrentDictionary<string, Pending> _pending = new(StringComparer.Ordinal);
 
-	// One warning per head and reason: a failing service fails every request.
-	private readonly ConcurrentDictionary<(string RelayId, string Message), bool> _warned = new();
+	// One warning per reason per connection; untrusted input cannot grow this set.
+	private readonly ConcurrentDictionary<string, byte> _warned = new(StringComparer.Ordinal);
 
 	private int _inFlight;
 
@@ -75,7 +74,7 @@ internal sealed class HttpRelayForwarder : IDisposable
 	};
 
 	/// <summary>
-	/// Sends <paramref name="request"/> to the service its placeholder stands for. Never throws.
+	/// Sends <paramref name="request"/> to the service its placeholder stands for.
 	/// </summary>
 	/// <returns>The answer for the app, or <c>null</c> when the app cancelled the request.</returns>
 	internal async Task<HttpRelayResponse?> ForwardAsync(HttpRelayRequest request)
@@ -83,7 +82,7 @@ internal sealed class HttpRelayForwarder : IDisposable
 		if (Interlocked.Increment(ref _inFlight) > MaxInFlight)
 		{
 			Interlocked.Decrement(ref _inFlight);
-			Warn(request.RelayId, "The services of relay {RelayId} are not keeping up: a request is refused.", request.RelayId);
+			Warn("The HTTP relay is not keeping up: a request is refused.");
 			return HttpRelayResponse.Failed(request.RequestId, $"The dev server already relays {MaxInFlight} requests of this app.");
 		}
 
@@ -96,7 +95,8 @@ internal sealed class HttpRelayForwarder : IDisposable
 
 		try
 		{
-			return await SendAsync(request, pending.Cancellation).ConfigureAwait(false);
+			pending.Cancellation.CancelAfter(_timeout);
+			return await SendAsync(request, pending.Cancellation.Token).ConfigureAwait(false);
 		}
 		catch (OperationCanceledException) when (pending.IsAbandoned)
 		{
@@ -104,23 +104,14 @@ internal sealed class HttpRelayForwarder : IDisposable
 		}
 		catch (OperationCanceledException)
 		{
-			Warn(request.RelayId, "A service of relay {RelayId} did not answer in {Timeout}.", request.RelayId, _timeout);
+			Warn("An HTTP relay service did not answer in {Timeout}.", _timeout);
 			return HttpRelayResponse.Failed(request.RequestId, $"The service did not answer the dev server in {_timeout.TotalSeconds:0} seconds.");
 		}
 		catch (Exception exception) when (exception is HttpRequestException or IOException or UnauthorizedAccessException or JsonException or UriFormatException)
 		{
-			Warn(request.RelayId, "A request of relay {RelayId} could not reach its service: {Reason}", request.RelayId, exception.Message);
-			return HttpRelayResponse.Failed(request.RequestId, $"The dev server could not reach the service: {exception.Message}");
-		}
-		catch (ObjectDisposedException)
-		{
-			// The connection closed while the request was on its way.
-			return null;
-		}
-		catch (Exception exception)
-		{
-			_logger.LogError(exception, "Relaying a request of relay {RelayId} failed.", request.RelayId);
-			return HttpRelayResponse.Failed(request.RequestId, $"The dev server failed to relay the request: {exception.Message}");
+			// An exception may include a profile path, endpoint or other private data.
+			Warn("The dev server could not reach an HTTP relay service ({ErrorType}).", exception.GetType().Name);
+			return HttpRelayResponse.Failed(request.RequestId, "The dev server could not reach the service. Check that the Aspire AppHost and the service are running.");
 		}
 		finally
 		{
@@ -150,61 +141,50 @@ internal sealed class HttpRelayForwarder : IDisposable
 		_client.Dispose();
 	}
 
-	private async Task<HttpRelayResponse> SendAsync(HttpRelayRequest request, CancellationTokenSource cancellation)
+	private async Task<HttpRelayResponse> SendAsync(HttpRelayRequest request, CancellationToken cancellationToken)
 	{
 		if (request.Body is { Length: > MaxBodyBytes })
 		{
 			return HttpRelayResponse.Failed(request.RequestId, $"The request body is larger than the {MaxBodyBytes / (1024 * 1024)} MB the dev server relays.");
 		}
 
-		var placeholder = new Uri(request.Url);
-		if (FindTargets(request.RelayId, placeholder) is not var (target, targets))
+		// Re-read the leased allow-list so revocation and replacement take effect on an open connection.
+		if (await ServiceRelayFile.ReadAsync(request.RelayId, cancellationToken).ConfigureAwait(false) is not { Services: { } services })
 		{
-			Warn(
-				request.RelayId,
-				"No Aspire AppHost lists '{Service}' for the head with relay {RelayId}: its requests are refused. Start the head from the AppHost again.",
-				placeholder.Host,
-				request.RelayId);
-			return HttpRelayResponse.Failed(request.RequestId, $"The dev server has no service '{placeholder.Host}' for this app. Start the head from the Aspire AppHost again.");
+			Warn("The HTTP relay has no current Aspire AppHost lease.");
+			return HttpRelayResponse.Failed(request.RequestId, "The Aspire AppHost HTTP relay lease is missing or expired. Start the head from the Aspire AppHost again.");
+		}
+
+		var placeholder = new Uri(request.Url);
+		var targets = new Dictionary<string, string>(services, StringComparer.OrdinalIgnoreCase);
+		if (!targets.TryGetValue(ServiceRelayFile.OriginOf(placeholder), out var target))
+		{
+			Warn("The Aspire AppHost does not list the requested HTTP relay service.");
+			return HttpRelayResponse.Failed(request.RequestId, "The Aspire AppHost does not list the requested service. Start the head from the Aspire AppHost again.");
+		}
+
+		if (request.Headers is { } headers && headers.Values.Any(values =>
+			values is not null && values.Any(value => value is not null && (value.Contains('\r') || value.Contains('\n')))))
+		{
+			return HttpRelayResponse.Failed(request.RequestId, "The request contains an invalid header value.");
 		}
 
 		using var message = CreateMessage(request, target, placeholder);
 		if (message is null)
 		{
-			return HttpRelayResponse.Failed(request.RequestId, $"'{request.Method}' is not an HTTP method.");
+			return HttpRelayResponse.Failed(request.RequestId, "The request method is not an HTTP method.");
 		}
 
-		cancellation.CancelAfter(_timeout);
-		using var response = await _client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellation.Token).ConfigureAwait(false);
-		var body = await ReadBodyAsync(response.Content, cancellation.Token).ConfigureAwait(false);
+		using var response = await _client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+		var body = await ReadBodyAsync(response.Content, cancellationToken).ConfigureAwait(false);
 		if (_logger.IsEnabled(LogLevel.Debug))
 		{
-			_logger.LogDebug("Relayed {Method} to {Service}: {Status}.", request.Method, placeholder.Host, (int)response.StatusCode);
+			_logger.LogDebug("Relayed an HTTP request: {Status}.", (int)response.StatusCode);
 		}
 
 		return body is null
 			? HttpRelayResponse.Failed(request.RequestId, $"The response body is larger than the {MaxBodyBytes / (1024 * 1024)} MB the dev server relays.")
-			: new HttpRelayResponse(request.RequestId, (int)response.StatusCode, HeadersOf(response, targets), body, null);
-	}
-
-	// Only a listed placeholder has a target. The file is read again for an unknown one: the head may have been started again
-	// with other endpoints, or the AppHost may write the file after the app's first request.
-	private (string Target, Dictionary<string, string> Targets)? FindTargets(string relayId, Uri placeholder)
-	{
-		var origin = ServiceRelayFile.OriginOf(placeholder);
-		if (_targets.TryGetValue(relayId, out var known) && known.TryGetValue(origin, out var target))
-		{
-			return (target, known);
-		}
-
-		if (ServiceRelayFile.Read(relayId) is not { Services: { } services })
-		{
-			return null;
-		}
-
-		var read = new Dictionary<string, string>(services, StringComparer.OrdinalIgnoreCase);
-		_targets[relayId] = read;
-		return read.TryGetValue(origin, out target) ? (target, read) : null;
+			: new HttpRelayResponse(request.RequestId, (int)response.StatusCode, HeadersOf(response, targets, message.Method == HttpMethod.Head), body, null);
 	}
 
 	private static HttpRequestMessage? CreateMessage(HttpRelayRequest request, string target, Uri placeholder)
@@ -225,7 +205,12 @@ internal sealed class HttpRelayForwarder : IDisposable
 			message.Content = new ByteArrayContent(body);
 		}
 
-		foreach (var (name, values) in request.Headers ?? [])
+		if (request.Headers is null)
+		{
+			return message;
+		}
+
+		foreach (var (name, values) in request.Headers)
 		{
 			if (NotForwarded.Contains(name) || values is null)
 			{
@@ -243,7 +228,7 @@ internal sealed class HttpRelayForwarder : IDisposable
 		return message;
 	}
 
-	private static Dictionary<string, string[]> HeadersOf(HttpResponseMessage response, Dictionary<string, string> targets)
+	private static Dictionary<string, string[]> HeadersOf(HttpResponseMessage response, Dictionary<string, string> targets, bool isHead)
 	{
 		var headers = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
 		foreach (var (name, values) in response.Headers.NonValidated)
@@ -256,7 +241,7 @@ internal sealed class HttpRelayForwarder : IDisposable
 
 		foreach (var (name, values) in response.Content.Headers.NonValidated)
 		{
-			if (!NotReturned.Contains(name))
+			if (!NotReturned.Contains(name) || (isHead && name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)))
 			{
 				headers[name] = [.. values];
 			}
@@ -323,9 +308,9 @@ internal sealed class HttpRelayForwarder : IDisposable
 		}
 	}
 
-	private void Warn(string relayId, string message, params object?[] arguments)
+	private void Warn(string message, params object?[] arguments)
 	{
-		var level = _warned.TryAdd((relayId, message), true) ? LogLevel.Warning : LogLevel.Debug;
+		var level = _warned.TryAdd(message, 0) ? LogLevel.Warning : LogLevel.Debug;
 		if (_logger.IsEnabled(level))
 		{
 #pragma warning disable CA2254 // The template is one of the constants above.

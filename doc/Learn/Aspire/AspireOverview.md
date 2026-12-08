@@ -222,7 +222,7 @@ sequenceDiagram
 - **Placeholders.** The AppHost writes a placeholder address for each service endpoint, such as `https://api-https-0.uno-relay.invalid`, next to the direct `10.0.2.2` addresses. A placeholder never resolves on the network, so an app without the relay fails on the name instead of calling another machine.
 - **Allow-list.** The add-in calls only the addresses the AppHost listed for that relay id, in a file in your user profile. The app never names the real address.
 - **Only Android and iOS apps have it.** Only those apps can run where your machine's loopback is not theirs. Their Debug builds compile the relay. Every other app, and every optimized build, leaves it out. Today only the Android emulator head gets placeholders.
-- **Limits.** Off by default, because an emulator can take minutes to connect to the dev server, and a call waits for that connection. Bodies of up to 16 MB, sent whole: streams, server-sent events, WebSockets, SignalR and gRPC streaming do not go through. Only clients from `IHttpClientFactory` use it: a WebView, the browser of a sign-in or a `new HttpClient()` cannot resolve a placeholder.
+- **Limits.** Off by default, because an emulator can take minutes to connect to the dev server, and a call waits for that connection. Bodies of up to 16 MB, sent whole: streams, server-sent events, WebSockets and SignalR do not go through. The relay does not support gRPC (including unary calls) or HTTP/2-only endpoints. It bypasses the platform's cookie container; only explicit cookie headers are carried. Only clients from `IHttpClientFactory` use it: a WebView, the browser of a sign-in or a `new HttpClient()` cannot resolve a placeholder.
 
 ## Platforms
 

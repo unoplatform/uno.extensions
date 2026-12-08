@@ -64,7 +64,7 @@ internal static class ServiceRelay
 		}
 		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
 		{
-			throw new DistributedApplicationException($"The services of '{head.Name}' could not be written to '{TargetsPath(head)}': {exception.Message}", exception);
+			throw new DistributedApplicationException($"The services of '{head.Name}' could not be written to the HTTP relay file ({exception.GetType().Name}).");
 		}
 	}
 }

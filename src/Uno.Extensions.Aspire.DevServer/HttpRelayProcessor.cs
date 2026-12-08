@@ -24,8 +24,11 @@ internal sealed class HttpRelayProcessor : IServerProcessor
 	private readonly ILogger _logger;
 	private readonly HttpRelayForwarder _forwarder;
 
-	// The connection takes one frame at a time.
+	// Serialize only this processor's HTTP answers, not sends in other DevServer scopes.
 	private readonly SemaphoreSlim _answering = new(1, 1);
+	private readonly CancellationTokenSource _closed = new();
+	private readonly CancellationToken _connectionClosed;
+	private int _disposed;
 
 	/// <param name="server">The connection of the app: its answers go back through it.</param>
 	/// <param name="loggerFactory">The dev server's logging.</param>
@@ -37,14 +40,20 @@ internal sealed class HttpRelayProcessor : IServerProcessor
 	internal HttpRelayProcessor(Func<IMessage, Task> answer, ILogger logger, HttpMessageHandler handler, TimeSpan? timeout = null)
 	{
 		_answer = answer;
+		_connectionClosed = _closed.Token;
 		_logger = logger;
 		_forwarder = new HttpRelayForwarder(logger, handler, timeout);
 	}
 
-	public string Scope => HttpRelayRequest.Scope;
+	public string Scope => HttpRelayRequest.FrameScope;
 
 	public Task ProcessFrame(Frame frame)
 	{
+		if (_connectionClosed.IsCancellationRequested)
+		{
+			return Task.CompletedTask;
+		}
+
 		try
 		{
 			switch (frame.Name)
@@ -61,9 +70,9 @@ internal sealed class HttpRelayProcessor : IServerProcessor
 					break;
 			}
 		}
-		catch (JsonException exception)
+		catch (JsonException)
 		{
-			_logger.LogWarning(exception, "Dropped a malformed {Frame} frame.", frame.Name);
+			_logger.LogDebug("Dropped a malformed HTTP relay frame.");
 		}
 
 		return Task.CompletedTask;
@@ -73,8 +82,12 @@ internal sealed class HttpRelayProcessor : IServerProcessor
 
 	public void Dispose()
 	{
-		_forwarder.Dispose();
-		_answering.Dispose();
+		if (Interlocked.Exchange(ref _disposed, 1) == 0)
+		{
+			_closed.Cancel();
+			_forwarder.Dispose();
+			_closed.Dispose();
+		}
 	}
 
 	private void Forward(HttpRelayRequest? request)
@@ -93,34 +106,46 @@ internal sealed class HttpRelayProcessor : IServerProcessor
 
 	private async Task ForwardAndAnswerAsync(HttpRelayRequest request)
 	{
-		if (await _forwarder.ForwardAsync(request).ConfigureAwait(false) is { } response)
+		var forwarding = _forwarder.ForwardAsync(request);
+		await ((Task)forwarding).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+		if (_connectionClosed.IsCancellationRequested)
+		{
+			return;
+		}
+
+		if (!forwarding.IsCompletedSuccessfully)
+		{
+			// This runs outside the read loop. Observe unexpected faults and send a generic answer without private details.
+			_logger.LogError("An unexpected error occurred while forwarding an HTTP relay request.");
+			await AnswerAsync(HttpRelayResponse.Failed(request.RequestId, "The dev server failed to relay the request.")).ConfigureAwait(false);
+		}
+		else if (await forwarding.ConfigureAwait(false) is { } response)
 		{
 			await AnswerAsync(response).ConfigureAwait(false);
 		}
 	}
 
-	// Never throws: nothing awaits it.
 	private async Task AnswerAsync(HttpRelayResponse response)
 	{
+		var sending = SendAnswerAsync(response);
+		await sending.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+		if (sending.IsFaulted && !_connectionClosed.IsCancellationRequested)
+		{
+			_logger.LogDebug("An HTTP relay answer could not be sent over the dev server connection.");
+		}
+	}
+
+	private async Task SendAnswerAsync(HttpRelayResponse response)
+	{
+		await _answering.WaitAsync(_connectionClosed).ConfigureAwait(false);
 		try
 		{
-			await _answering.WaitAsync().ConfigureAwait(false);
-			try
-			{
-				await _answer(response).ConfigureAwait(false);
-			}
-			finally
-			{
-				_answering.Release();
-			}
+			_connectionClosed.ThrowIfCancellationRequested();
+			await _answer(response).ConfigureAwait(false);
 		}
-		catch (ObjectDisposedException)
+		finally
 		{
-			// The connection closed while the request was on its way.
-		}
-		catch (Exception exception)
-		{
-			_logger.LogDebug(exception, "The answer to a request could not be sent: the app's connection closed.");
+			_answering.Release();
 		}
 	}
 }

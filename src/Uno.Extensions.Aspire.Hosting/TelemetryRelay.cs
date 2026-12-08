@@ -53,7 +53,7 @@ internal static class TelemetryRelay
 		{
 			var logger = @event.Services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(UnoProjectBuilderExtensions));
 			RemoveStale(TelemetryDestinationFile.Folder, DateTime.UtcNow, logger);
-			RemoveStale(ServiceRelayFile.Folder, DateTime.UtcNow, logger);
+			RemoveStale(ServiceRelayFile.Folder, DateTime.UtcNow, logger, ServiceRelayFile.StaleAfter);
 			var lease = new Timer(_ => RenewLease(head, logger), null, LeaseRenewal, LeaseRenewal);
 			@event.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.Register(() =>
 			{
@@ -66,7 +66,7 @@ internal static class TelemetryRelay
 	/// <summary>
 	/// Removes the destinations and half-written files in <paramref name="folder"/> not renewed for <see cref="StaleAfter"/>.
 	/// </summary>
-	internal static void RemoveStale(string folder, DateTime now, ILogger logger)
+	internal static void RemoveStale(string folder, DateTime now, ILogger logger, TimeSpan? staleAfter = null)
 	{
 		if (!Directory.Exists(folder))
 		{
@@ -77,14 +77,14 @@ internal static class TelemetryRelay
 		{
 			try
 			{
-				if (now - File.GetLastWriteTimeUtc(path) > StaleAfter)
+				if (now - File.GetLastWriteTimeUtc(path) > (staleAfter ?? StaleAfter))
 				{
 					File.Delete(path);
 				}
 			}
 			catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
 			{
-				logger.LogWarning(exception, "The dev server relay file '{Path}' left by a stopped AppHost could not be removed.", path);
+				logger.LogWarning("A dev server relay file left by a stopped AppHost could not be removed ({ErrorType}).", exception.GetType().Name);
 			}
 		}
 	}
@@ -242,7 +242,7 @@ internal static class TelemetryRelay
 			catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
 			{
 				// The next renewal tries again; the file counts as stale only after several failures in a row.
-				logger.LogWarning(exception, "The dev server relay file of '{Head}' at '{Path}' could not be renewed.", head.Name, path);
+				logger.LogWarning("A dev server relay file for '{Head}' could not be renewed ({ErrorType}).", head.Name, exception.GetType().Name);
 			}
 		}
 	}
@@ -251,14 +251,24 @@ internal static class TelemetryRelay
 	{
 		foreach (var path in RelayFiles(head))
 		{
-			try
-			{
-				File.Delete(path);
-			}
-			catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-			{
-				logger.LogWarning(exception, "The dev server relay file of '{Head}' could not be removed from '{Path}'.", head.Name, path);
-			}
+			DeleteRelayFile(path, head.Name, logger);
+		}
+	}
+
+	internal static void DeleteRelayFile(string path, string headName, ILogger logger)
+	{
+		try
+		{
+			File.Delete(path);
+		}
+		catch (DirectoryNotFoundException)
+		{
+			// Nothing was written for this relay, or its directory was already removed.
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+		{
+			// The file name includes the relay id. Do not put it (or the exception text) in the log.
+			logger.LogWarning("A dev server relay file for '{Head}' could not be removed ({ErrorType}).", headName, exception.GetType().Name);
 		}
 	}
 }

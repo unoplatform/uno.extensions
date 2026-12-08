@@ -157,7 +157,7 @@
 
 		<ItemGroup Condition="'@(_UnoAspireDevServerClient)' != ''">
 			<Compile Include="$(MSBuildThisFileDirectory)Uno.Extensions.Aspire.TelemetryBridge.cs" Visible="false" />
-			<Compile Include="$(MSBuildThisFileDirectory)Uno.Extensions.Aspire.HttpRelayBridge.cs" Visible="false" Condition="'$(_UnoAspireHttpRelayPlatform)' == 'true'" />
+			<Compile Include="$(MSBuildThisFileDirectory)Uno.Extensions.Aspire.HttpRelayBridge.cs;$(MSBuildThisFileDirectory)Uno.Extensions.Aspire.HttpRelayRequests.cs" Visible="false" Condition="'$(_UnoAspireHttpRelayPlatform)' == 'true'" />
 			<AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
 				<_Parameter1>UnoAspireTelemetryProcessorPath</_Parameter1>
 				<_Parameter2>$(_UnoAspireTelemetryProcessorPath)</_Parameter2>

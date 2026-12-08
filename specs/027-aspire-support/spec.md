@@ -472,9 +472,11 @@ dev server: HttpRelayProcessor ─► allow-list of the head's relay file ─►
   `%LOCALAPPDATA%\Uno Platform\Aspire\services\<relay id>.v1.json` (the user's local application
   data folder elsewhere): each placeholder origin with the real address it stands for. Same relay
   id, lease, removal and user-only access as the telemetry file. The app gets the id in
-  `UNO_ASPIRE_HTTP_RELAY`, independently of whether telemetry is available. The add-in reads only a file named
-  by a well-formed relay id, and reads it again when a placeholder is not in the copy it holds,
-  since the head may have been started again with other endpoints.
+  `UNO_ASPIRE_HTTP_RELAY`, independently of whether telemetry is available. The add-in reads the file
+  named by a well-formed relay id for each request and refuses it if it is missing, expired or
+  dated in the future. Changes to the allow-list therefore take effect on an existing connection.
+  A stopped or expired lease is never honored; after a long pause, the AppHost has to renew it
+  before requests resume. A deleted file is written again only when the head starts.
 - **App.** `UseAspire` adds `DevServerHttpHandler` to every `HttpClient` of the factory as
   the innermost delegating handler, through an `IHttpMessageHandlerBuilderFilter` that runs after
   every other configuration of the client. It goes directly above the handler that reaches the
@@ -486,7 +488,10 @@ dev server: HttpRelayProcessor ─► allow-list of the head's relay file ─►
   - It completes when the response frame with its id arrives. The bridge passes every frame of the
     relay's scope from `RemoteControlClient.FrameReceived`, which runs on the connection's receive
     loop: a pending request completes on another thread.
-  - Cancelling the request sends a cancel frame and fails it as cancelled.
+  - Cancellation releases the caller even if the transport is still writing a frame. The app
+    cancels a request on the DevServer only once that write succeeds, and does not overlap its
+    own HTTP relay writes. An overall 105-second relay deadline applies even when the caller
+    supplies no timeout.
   - While the dev server is not connected, the request waits up to 5 seconds, under the resilience
     handler's 10-second attempt, then fails with an `HttpRequestException` that names the dev
     server. It is not queued as telemetry is.
@@ -508,7 +513,8 @@ dev server: HttpRelayProcessor ─► allow-list of the head's relay file ─►
   - *Redirects*: not followed. The app gets the `3xx`, with a `Location` that points at a listed
     address written back as its placeholder, so a handler that follows it (Kiota's) stays on the
     relay. A `Location` to any other host is passed as it is and reaches the app's primary handler.
-  - *Cookies*: no cookie container. `Cookie` and `Set-Cookie` pass as headers.
+  - *Cookies*: explicit `Cookie` and `Set-Cookie` headers pass through. The relay bypasses the
+    platform cookie container, so authentication that relies on the container is not supported.
   - *Tracing*: the handler starts the client span itself, on the activity source
     `Uno.Extensions.Aspire.Http`, and writes the trace context into the request headers, so the
     API's span is its child. `UseAspire` adds the source to the traces it exports.
@@ -516,8 +522,8 @@ dev server: HttpRelayProcessor ─► allow-list of the head's relay file ─►
 - **Limits of a request.**
   - 16 MB for a request body and for a response body. A larger request fails in the app before it
     is sent; a larger response is answered with an error.
-  - No streaming: the response arrives whole. Server-sent events, WebSockets, SignalR and gRPC
-    streaming do not go through.
+  - No streaming: the response arrives whole. Server-sent events, WebSockets and SignalR do not
+    go through. Neither gRPC (including unary calls) nor HTTP/2-only endpoints are supported.
   - 100 seconds in the add-in, then an error. 32 requests of a connection on their way at once; the
     next one is answered with an error.
   - Hop-by-hop headers (`Connection`, `Transfer-Encoding`, `Upgrade` …) and `Host` are not
@@ -536,8 +542,8 @@ dev server: HttpRelayProcessor ─► allow-list of the head's relay file ─►
   header and body are readable on the local network, as Hot Reload traffic is. An emulator's
   connection stays on the machine. The connection uses `wss://` when the dev server serves TLS, with
   no change here.
-- Neither side logs a header or a body. The add-in logs the method, the placeholder host and the
-  status at Debug, and the first failure of each kind for a head as a warning.
+- The relay does not log headers, bodies, relay ids, or exception text. The add-in logs the
+  status at Debug and warns once per reason per connection.
 
 **Proven and unproven.**
 
@@ -590,10 +596,9 @@ dev server: HttpRelayProcessor ─► allow-list of the head's relay file ─►
 - An Android emulator took about three minutes to connect to its dev server (lot 6). Until that is
   quick, the setting stays off by default. Not tried: `-p:UnoRemoteControlHost=10.0.2.2` on the
   emulator head's build.
-- A dev server sends each frame with one WebSocket send and has no lock of its own around it: two
-  sends at once rely on .NET's WebSocket, which serializes them. The add-in and the app each send
-  their relay frames one at a time; a relay frame can still overlap a Hot Reload or keep-alive
-  frame, as a telemetry frame already can.
+- The HTTP relay serializes its own writes on the app and add-in. In particular an abandoned
+  request's cancel cannot overtake its frame. These gates are not connection-wide: Hot Reload,
+  keep-alive, and telemetry still follow the DevServer transport's own write behavior.
 
 **Alternatives considered.**
 
