@@ -20,7 +20,7 @@ public class Given_Aspire_HttpRelay
 {
 	private const string RelayIdVariable = "UNO_ASPIRE_HTTP_RELAY";
 	private const string DirectVariable = "SERVICES__RELAYTEST__HTTP__0";
-	private const string RelayedVariable = "UNO_ASPIRE_RELAYED_SERVICES__RELAYTEST__HTTPS__0";
+	private const string RelayedVariable = "SERVICES__RELAYTEST__HTTPS__0";
 	private const string Placeholder = "https://relaytest-https-0.uno-relay.invalid";
 
 	// The build logic writes the same name.
@@ -35,7 +35,6 @@ public class Given_Aspire_HttpRelay
 	{
 		_previousRelay = DevServerHttpRelay.Current;
 		DevServerHttpRelay.Current = null;
-		Environment.SetEnvironmentVariable(DirectVariable, "http://10.0.2.2:5123");
 		Environment.SetEnvironmentVariable(RelayedVariable, Placeholder);
 	}
 
@@ -77,7 +76,7 @@ public class Given_Aspire_HttpRelay
 		sent.RelayId.Should().Be("0123456789abcdef0123456789abcdef");
 		host.Services.GetServices<IHttpMessageHandlerBuilderFilter>().Should().ContainSingle(filter => filter is DevServerHttpHandlerFilter);
 		var configuration = host.Services.GetRequiredService<IConfiguration>();
-		configuration["services:relaytest:http:0"].Should().BeNull("the address the app cannot reach is hidden by the relayed one");
+		configuration["services:relaytest:http:0"].Should().BeNull("no cleartext fallback is supplied");
 	}
 
 	[TestMethod]
@@ -121,38 +120,37 @@ public class Given_Aspire_HttpRelay
 
 	// Without a relay id the head was not started by an AppHost that relays, whatever was left in its environment.
 	[TestMethod]
-	public async Task When_TheHeadHasNoRelayId_Then_TheDirectAddressIsUsed()
+	public async Task When_TheHeadHasNoRelayId_Then_NoDirectFallbackIsUsed()
 	{
 		_devServer.RegisterAsTheBridge();
 		using var host = BuildHost();
 
 		using var response = await host.CreateTestClient().GetAsync("items");
 
-		_network.RequestUris.Should().Equal(new Uri("http://10.0.2.2:5123/items"));
+		_network.RequestUris.Should().Equal(new Uri(Placeholder + "/items"));
 		_devServer.Requests.Should().BeEmpty();
 		host.Services.GetServices<IHttpMessageHandlerBuilderFilter>().Should().NotContain(filter => filter is DevServerHttpHandlerFilter);
 	}
 
-	// The relay is off in the AppHost by default: a head with a relay id and the bridge, as every head has for its
-	// telemetry, keeps its clients as they are.
+	// A head with only externally reachable services has no HTTP relay id.
 	[TestMethod]
 	public async Task When_TheAppHostGaveNoPlaceholder_Then_TheClientsAreLeftAsTheyAre()
 	{
-		Environment.SetEnvironmentVariable(RelayIdVariable, "0123456789abcdef0123456789abcdef");
 		Environment.SetEnvironmentVariable(RelayedVariable, null);
+		Environment.SetEnvironmentVariable(DirectVariable, "https://api.example.com");
 		_devServer.RegisterAsTheBridge();
 		using var host = BuildHost();
 
 		using var response = await host.CreateTestClient().GetAsync("items");
 
 		host.Services.GetServices<IHttpMessageHandlerBuilderFilter>().Should().NotContain(filter => filter is DevServerHttpHandlerFilter);
-		_network.RequestUris.Should().Equal(new Uri("http://10.0.2.2:5123/items"));
+		_network.RequestUris.Should().Equal(new Uri("https://api.example.com/items"));
 	}
 
 	// Only the Android and iOS builds of an app can relay: the build logic turns the switch off for every other one, a
-	// WebAssembly or desktop app's included, so a head with a relay id, the placeholders and the relay keeps its direct addresses.
+	// WebAssembly or desktop app's included, so a head with a relay id, the placeholders and the relay must not acquire a cleartext fallback.
 	[TestMethod]
-	public async Task When_TheBuildDoesNotSupportTheRelay_Then_TheDirectAddressIsUsed()
+	public async Task When_TheBuildDoesNotSupportTheRelay_Then_NoDirectFallbackIsUsed()
 	{
 		Environment.SetEnvironmentVariable(RelayIdVariable, "0123456789abcdef0123456789abcdef");
 		_devServer.RegisterAsTheBridge();
@@ -163,7 +161,7 @@ public class Given_Aspire_HttpRelay
 
 			using var response = await host.CreateTestClient().GetAsync("items");
 
-			_network.RequestUris.Should().Equal(new Uri("http://10.0.2.2:5123/items"));
+			_network.RequestUris.Should().Equal(new Uri(Placeholder + "/items"));
 			_devServer.Requests.Should().BeEmpty();
 			host.Services.GetServices<IHttpMessageHandlerBuilderFilter>().Should().NotContain(filter => filter is DevServerHttpHandlerFilter);
 		}

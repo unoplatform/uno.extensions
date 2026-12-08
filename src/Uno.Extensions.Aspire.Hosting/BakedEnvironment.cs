@@ -26,9 +26,6 @@ internal static partial class BakedEnvironment
 	// The format includes LeaseRenewal and the build's lease: changing either changes the version.
 	internal const string FormatVersion = "v1";
 
-	// The emulator's address for the host machine's loopback interface.
-	internal const string EmulatorHostAddress = "10.0.2.2";
-
 	private const string ServicePrefix = "services__";
 	private const string OtlpExporterPrefix = "OTEL_EXPORTER_OTLP_";
 	private const string HeadersSuffix = "HEADERS";
@@ -80,12 +77,47 @@ internal static partial class BakedEnvironment
 	internal static BakePlan ForWebAssembly(BakePlan plan) => plan with { UnwritableValueCharacters = "\"\\" };
 
 	/// <summary>
-	/// What an Android emulator can use. An address on the host's loopback, a service's or any other, gets the emulator's address
-	/// for the host instead, and is left out over <c>https</c>, whose development certificate the emulator does not trust. Names are in upper case,
-	/// because the Android runtime drops lowercase ones; configuration keys are case-insensitive.
+	/// Replaces local service addresses with DevServer placeholders. The emulator never gets a direct loopback route.
 	/// </summary>
-	internal static BakePlan ForAndroidEmulator(BakePlan plan) =>
-		WithoutUntrustedLoopback(plan, ToEmulatorHost, static name => name.ToUpperInvariant(), "Android");
+	internal static BakePlan ForAndroidEmulator(BakePlan plan)
+	{
+		var relay = ForTheDevServer(plan);
+		var variables = new SortedDictionary<string, string>(StringComparer.Ordinal);
+		var omitted = new List<string>();
+		// An endpoint alias such as API_HTTPS must resolve to the same destination as its services__ entry.
+		var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+		foreach (var (placeholder, origin) in relay.Targets)
+		{
+			aliases.TryAdd(origin, placeholder);
+		}
+
+		foreach (var (name, value) in plan.Variables)
+		{
+			var baked = value;
+			if (IsLoopbackAddress(value, out var uri))
+			{
+				if (!relay.Variables.TryGetValue(name, out var placeholder)
+					&& !aliases.TryGetValue(uri.GetLeftPart(UriPartial.Authority), out placeholder))
+				{
+					// Arbitrary environment variables cannot authorize another destination.
+					omitted.Add($"{name} (loopback URL without a referenced service)");
+					continue;
+				}
+
+				// Preserve the alias's escaped path and query rather than treating it as a new origin.
+				baked = uri.PathAndQuery == "/" && uri.Fragment.Length == 0 && !value.EndsWith('/')
+					? placeholder
+					: placeholder + uri.PathAndQuery + uri.Fragment;
+			}
+
+			if (!variables.TryAdd(name.ToUpperInvariant(), baked))
+			{
+				throw new DistributedApplicationException($"The environment variable '{name}' cannot be written into the Android app: another one differs from it only by case.");
+			}
+		}
+
+		return plan with { Variables = variables, RelayTargets = relay.Targets, LeftOutUnwritable = omitted };
+	}
 
 	/// <summary>
 	/// What an iOS simulator can use. It shares the host's loopback, so an address there stays as it is, but is left
@@ -94,37 +126,25 @@ internal static partial class BakedEnvironment
 	/// <remarks>
 	/// The bundler writes a value into C source without escaping its backslashes, so a value with one cannot be written.
 	/// </remarks>
-	internal static BakePlan ForIOSSimulator(BakePlan plan) =>
-		WithoutUntrustedLoopback(plan, static (_, value) => value, static name => name, "iOS") with { UnwritableValueCharacters = "\\" };
-
-	private static BakePlan WithoutUntrustedLoopback(BakePlan plan, Func<Uri, string, string> toHost, Func<string, string> toName, string platform)
+	internal static BakePlan ForIOSSimulator(BakePlan plan)
 	{
 		var variables = new SortedDictionary<string, string>(StringComparer.Ordinal);
 		var leftOutUntrusted = new List<string>();
 		foreach (var (name, value) in plan.Variables)
 		{
-			var baked = value;
-			// Aspire gives a referenced endpoint both as services__api__http__0 and as API_HTTP.
-			if (IsLoopbackAddress(value, out var uri))
+			if (IsLoopbackAddress(value, out var uri) && uri.Scheme == Uri.UriSchemeHttps)
 			{
-				if (uri.Scheme == Uri.UriSchemeHttps)
-				{
-					leftOutUntrusted.Add(name);
-					continue;
-				}
-
-				baked = toHost(uri, value);
+				leftOutUntrusted.Add(name);
+				continue;
 			}
 
-			if (!variables.TryAdd(toName(name), baked))
-			{
-				throw new DistributedApplicationException($"The environment variable '{name}' cannot be written into the {platform} app: another one differs from it only by case.");
-			}
+			variables.Add(name, value);
 		}
 
 		return plan with
 		{
 			Variables = variables,
+			UnwritableValueCharacters = "\\",
 			LeftOutUntrusted = leftOutUntrusted,
 			UnreachableServices = ServicesWithoutAddress(leftOutUntrusted, variables.Keys),
 		};
@@ -137,7 +157,7 @@ internal static partial class BakedEnvironment
 	internal static BakePlan WithoutUnwritable(string headName, BakePlan plan)
 	{
 		var variables = new SortedDictionary<string, string>(StringComparer.Ordinal);
-		var leftOutUnwritable = new List<string>();
+		var leftOutUnwritable = new List<string>(plan.LeftOutUnwritable);
 		foreach (var (name, value) in plan.Variables)
 		{
 			if (Unwritable(name, value, plan.UnwritableValueCharacters) is not { } reason)
@@ -170,22 +190,23 @@ internal static partial class BakedEnvironment
 	/// </summary>
 	/// <remarks>
 	/// Every <c>services__</c> variable is treated as a service address, whether it passed the allow-list or was opted in.
-	/// Names are in upper case, as an Android app needs them; configuration keys are case-insensitive.
+	/// Only whole service origins may be authorized; a base path is not an origin-level grant.
 	/// </remarks>
-	internal static RelayPlan ForTheDevServer(string headName, BakePlan plan)
+	internal static RelayPlan ForTheDevServer(BakePlan plan)
 	{
 		var variables = new SortedDictionary<string, string>(StringComparer.Ordinal);
 		var targets = new SortedDictionary<string, string>(StringComparer.Ordinal);
 		foreach (var (name, value) in plan.Variables)
 		{
 			if (!name.StartsWith(ServicePrefix, StringComparison.OrdinalIgnoreCase)
-				|| !Uri.TryCreate(value, UriKind.Absolute, out var uri)
-				|| !uri.IsLoopback
-				|| (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
-				// The relay keeps the path of the request only.
-				|| uri.AbsolutePath != "/")
+				|| !IsLoopbackAddress(value, out var uri))
 			{
 				continue;
+			}
+
+			if (uri.AbsolutePath != "/" || uri.Query.Length != 0 || uri.Fragment.Length != 0 || uri.UserInfo.Length != 0)
+			{
+				throw new DistributedApplicationException($"The local service address '{name}' must be an HTTP or HTTPS origin without credentials, a base path, query or fragment to use the dev server relay.");
 			}
 
 			var endpoint = name[ServicePrefix.Length..];
@@ -193,10 +214,10 @@ internal static partial class BakedEnvironment
 			if (!targets.TryAdd(placeholder, uri.GetLeftPart(UriPartial.Authority)))
 			{
 				throw new DistributedApplicationException(
-					$"The service address '{name}' of '{headName}' cannot be relayed by the dev server: another one gets the same placeholder, '{placeholder}'. Rename one of the two services or endpoints.");
+					$"The service address '{name}' cannot be relayed by the dev server: another one gets the same placeholder, '{placeholder}'. Rename one of the two services or endpoints.");
 			}
 
-			variables[$"{ServiceRelay.VariablePrefix}{endpoint}".ToUpperInvariant()] = placeholder;
+			variables[name] = placeholder;
 		}
 
 		return new RelayPlan(variables, targets);
@@ -319,12 +340,6 @@ internal static partial class BakedEnvironment
 		{
 			logger.LogWarning(exception, "The environment of '{Head}' could not be removed from '{Path}'. Delete it, or the app's next build carries its values.", head.Name, path);
 		}
-	}
-
-	private static string ToEmulatorHost(Uri uri, string value)
-	{
-		var rewritten = new UriBuilder(uri) { Host = EmulatorHostAddress }.Uri.AbsoluteUri;
-		return value.EndsWith('/') ? rewritten : rewritten.TrimEnd('/');
 	}
 
 	// A path such as C:\data parses as a loopback file URI, and "localhost:5000" as a URI with no host.

@@ -12,41 +12,8 @@ namespace Aspire.Hosting;
 [Experimental(UnoAppDiagnostics.ExperimentalId)]
 internal static class ServiceRelay
 {
-	/// <summary>
-	/// The AppHost setting that turns the relay on when <c>true</c>, for example <c>Uno__DevServer__RelayServices=true</c>.
-	/// </summary>
-	internal const string EnabledSetting = "Uno:DevServer:RelayServices";
-
-	/// <summary>
-	/// The prefix of the variables that carry the placeholders. Uno.Extensions.Aspire reads the same prefix: keep the two in step.
-	/// </summary>
-	internal const string VariablePrefix = "UNO_ASPIRE_RELAYED_SERVICES__";
-
 	// Kept separate from the telemetry switch, even though both use the same id.
 	internal const string RelayIdVariable = "UNO_ASPIRE_HTTP_RELAY";
-
-	// Off until an emulator connects to its dev server quickly: with it on, a call waits for that connection.
-	internal static bool IsEnabled(string? setting)
-	{
-		if (setting is null)
-		{
-			return false;
-		}
-
-		return bool.TryParse(setting, out var enabled)
-			? enabled
-			: throw new DistributedApplicationException($"The setting {EnabledSetting} is '{setting}': set it to true or false.");
-	}
-
-	/// <summary>
-	/// Whether the dev server relays the calls of <paramref name="head"/>: the AppHost asked for it, the head cannot reach the
-	/// host's loopback by itself, and its app has a dev server.
-	/// </summary>
-	/// <param name="setting">The value of <see cref="EnabledSetting"/>. Read for every head, so a value that is not one stops the AppHost whatever its heads.</param>
-	/// <param name="head">The head.</param>
-	/// <param name="cannotReachTheHost">Whether the head runs where the host's loopback is not its own.</param>
-	internal static bool AppliesTo(string? setting, UnoHeadResource head, bool cannotReachTheHost) =>
-		IsEnabled(setting) && cannotReachTheHost && head.Project.DevServer is not null;
 
 	internal static string TargetsPath(UnoHeadResource head) => ServiceRelayFile.PathOf(head.TelemetryRelayId);
 

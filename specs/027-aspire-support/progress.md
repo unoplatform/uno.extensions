@@ -112,3 +112,20 @@ the DevServer transport requires serialized WebSocket writes; they don't seriali
 - The review panel flagged normal disconnect noise and unclear stale-lease diagnostics; both were
   addressed. The first registration wins, unrelated scopes do not share the HTTP send gates, and
   missing relay files stay revoked until the head starts again.
+
+## Uno and MAUI architecture comparison (2026-12-08)
+
+- [x] Trace discovery, launch, environment delivery and telemetry in the Uno branch.
+- [x] Cross-check both MAUI guides against the Aspire hosting implementation and playground client.
+- [x] Record the [comparison](maui-comparison.md), distinguishing documented support, source behavior and device experiments; check source links.
+
+Review: checked the report’s references against local source, upstream files and the pinned Aspire Git tree. Compared the Android no-ID path with the v13.6.5 and v17.0.1 tags. Documentation only; no build, device or dashboard test was run for this comparison.
+
+## Replace Android loopback service discovery with the DevServer relay
+
+- [x] Reproduce the no-flag Android service address and alias contract in the hosting suite.
+- [x] Make local Android service endpoints relay-only; keep external endpoints direct and other heads unchanged.
+- [x] Update setup guidance and clarify physical device relay vs. orchestration evidence.
+- [x] Verify client, hosting, and build-target behaviors.
+
+Review: the Android build-output regression failed with the old loopback address before the fix and passed with only relay placeholders and the relay id. Release suites: 126 client tests passed; 186 hosting tests passed, four skipped. The package-only Release build completed with 1,531 warnings and no errors; not a warning-free build. No new physical-device run was performed.

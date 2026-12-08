@@ -80,7 +80,7 @@ public static class HostBuilderExtensions
 		// A host configuration step runs before every app configuration step, so the source added here comes after
 		// the app's settings files whatever the call order.
 		builder.ConfigureHostConfiguration(_ => builder.ConfigureAppConfiguration((_, config) =>
-			config.Add(new ServiceAddresses(useRelayedAddresses: HttpRelay() is not null))));
+			config.Add(new ServiceAddresses())));
 
 		return builder.ConfigureServices((context, services) =>
 		{
@@ -128,14 +128,11 @@ public static class HostBuilderExtensions
 		});
 	}
 
-	// Read from the environment, where the AppHost puts it, and not from the configuration: the addresses are chosen while the
-	// configuration is built, and the handler has to be there exactly when the placeholders are. Without a placeholder there
-	// is nothing to relay, and the app's clients are left as they are.
+	// The AppHost supplies the HTTP relay id only for a head with local service placeholders.
 	private static (DevServerHttpRelayClient Relay, string RelayId)? HttpRelay() =>
 		DevServerHttpRelay.IsSupported
 		&& DevServerHttpRelay.Current is { } relay
 		&& Environment.GetEnvironmentVariable(HttpRelayKey) is { Length: > 0 } relayId
-		&& ServiceAddresses.HasRelayedAddresses()
 			? (relay, relayId)
 			: null;
 

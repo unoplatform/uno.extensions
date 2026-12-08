@@ -125,10 +125,8 @@ public static class UnoProjectBuilderExtensions
 	/// </summary>
 	/// <remarks>
 	/// An Android app does not inherit the environment of <c>dotnet run</c>, so the head's environment variables are written
-	/// into the app when it is built, as for <see cref="AddWebAssembly"/>. An address on the host's loopback is written with
-	/// <c>10.0.2.2</c>, the emulator's address for the host machine, and only over <c>http</c>. The app has to allow cleartext
-	/// traffic to that address. With the AppHost setting <c>Uno:DevServer:RelayServices</c> set to <c>true</c>, the app calls
-	/// those services through its dev server connection instead, over <c>https</c> when they have it.
+	/// into the app when it is built, as for <see cref="AddWebAssembly"/>. Local services are called through the Uno dev server. The emulator needs neither a cleartext policy nor trust
+	/// in the host's development certificate. Endpoints outside the host's loopback are called directly.
 	/// Exactly one emulator has to be running; booting it is not part of the head.
 	/// </remarks>
 	/// <param name="builder">The app builder.</param>
@@ -143,7 +141,7 @@ public static class UnoProjectBuilderExtensions
 
 		var head = new UnoAndroidEmulatorResource(name ?? $"{builder.Resource.Name}-android", builder.Resource);
 
-		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForAndroidEmulator, cannotReachTheHost: true)
+		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForAndroidEmulator)
 			.WithArgs(context =>
 			{
 				AddRunArguments(head, context.Args);
@@ -279,20 +277,14 @@ public static class UnoProjectBuilderExtensions
 	/// </param>
 	/// <param name="prepare">What the head does first when it starts, before its run arguments are read.</param>
 	/// <param name="afterBuild">What the head does once it is built, with the options of its build, before it runs.</param>
-	/// <param name="cannotReachTheHost">
-	/// Whether the head runs where the host's loopback is not its own: the dev server can relay its calls to the services.
-	/// </param>
 	private static IResourceBuilder<T> AddHead<T>(
 		this IDistributedApplicationBuilder builder,
 		T head,
 		Func<BakePlan, BakePlan>? clientEnvironment = null,
 		Func<T, ILogger, CancellationToken, Task>? prepare = null,
-		Func<T, IReadOnlyList<string>, ILogger, CancellationToken, Task>? afterBuild = null,
-		bool cannotReachTheHost = false)
+		Func<T, IReadOnlyList<string>, ILogger, CancellationToken, Task>? afterBuild = null)
 		where T : UnoHeadResource
 	{
-		var relayServices = ServiceRelay.AppliesTo(builder.Configuration[ServiceRelay.EnabledSetting], head, cannotReachTheHost);
-
 		var resource = builder.AddResource(head)
 			// dotnet run without a launch profile does not set it, and Hot Reload needs it.
 			.WithEnvironment(BakedEnvironment.ModifiableAssembliesVariable, "debug")
@@ -344,7 +336,7 @@ public static class UnoProjectBuilderExtensions
 				IReadOnlyCollection<KeyValuePair<string, string>> telemetryVariables = !relaysTelemetry
 					? []
 					: [.. TelemetryRelay.ClientVariables(head, await TelemetryRelay.ResourceIdAsync(head, notifications, cancellationToken).ConfigureAwait(false))];
-				var resolved = await ClientEnvironment.ResolveAsync(head, clientEnvironment, telemetryVariables, relayServices, executionContext, logger, cancellationToken).ConfigureAwait(false);
+				var resolved = await ClientEnvironment.ResolveAsync(head, clientEnvironment, telemetryVariables, executionContext, logger, cancellationToken).ConfigureAwait(false);
 				writeClientEnvironment = () => ClientEnvironment.Write(head, resolved, logger);
 			}
 

@@ -425,10 +425,7 @@ server connection, as its telemetry does. It needs no dev tunnel, no sign-in and
 the device, and the app keeps `https` addresses. The app opens no connection to the service, so no
 cleartext exception applies to it, and the dev server connection needed none on the emulator.
 
-**Off by default.** The AppHost setting `Uno:DevServer:RelayServices` set to `true`
-(`Uno__DevServer__RelayServices=true`) turns it on for the run. A value other than `true` or `false`
-stops the AppHost. It stays off until an emulator connects to its dev server quickly (see *Known
-limits*): with it on, a call waits for that connection.
+**Default and only local Android API route.** No feature setting or Android cleartext policy. If the AppHost disables the dev server, an Android head that references a local HTTP(S) service fails at startup with guidance to enable it or supply a reachable endpoint. External endpoints stay direct.
 
 **Which heads.** The Android emulator, the only head today whose services are on a loopback it
 cannot reach. Desktop, WebAssembly and the iOS simulator reach the host's loopback and call it
@@ -442,17 +439,7 @@ dev server: HttpRelayProcessor ─► allow-list of the head's relay file ─►
 ```
 
 - **Placeholder addresses.** For every `services__*` variable written into the app whose value is
-  an address on the host's loopback, the AppHost writes a second variable,
-  `UNO_ASPIRE_RELAYED_SERVICES__<service>__<endpoint>__<index>`, whose value is a placeholder with
-  the scheme of the real address: `https://api-https-0.uno-relay.invalid` for
-  `services__api__https__0`. One placeholder per endpoint, named after the variable, lower case,
-  with every character a host name does not take replaced by `-`; two variables that end up with
-  the same name stop the head. `.invalid` never resolves, so an app without the relay fails on the
-  name instead of calling some other machine.
-- **The direct addresses are still written**, as before: the `10.0.2.2` rewrite over `http`, with
-  `https` left out. The AppHost cannot know whether the app will have the relay: the bridge is in
-  Debug builds of an app that uses the dev server, and the dev server's port is known only after
-  the values are written.
+  an HTTP(S) address on the host's loopback, the AppHost replaces its origin with a placeholder of the same scheme (e.g. `https://api-https-0.uno-relay.invalid`). Matching endpoint aliases use the same route and retain path and query. An unrelated variable cannot authorize a new loopback destination. The emulator gets no direct machine address. `.invalid` never resolves if the app lacks the bridge.
 - **Only Android and iOS apps have it.** Only a head that cannot reach the host's loopback is given
   placeholders, and only an Android or iOS app runs as one. The bridge's relay part,
   `Uno.Extensions.Aspire.HttpRelayBridge.cs`, is compiled into the Debug build of an Android or iOS
@@ -461,13 +448,7 @@ dev server: HttpRelayProcessor ─► allow-list of the head's relay file ─►
   `false` for every other app and for every optimized build, so the linker also drops the handler
   and the client from a `browserwasm` build. An app the build logic did not set it for keeps the
   relay, which stays inert without placeholders.
-- **The app picks.** When the app has a relay id and the bridge registered the relay, the injected
-  addresses of a service are its relayed ones, and they hide its direct ones: `https+http://api`
-  resolves to the `https` placeholder. A service with no relayed address keeps its direct ones.
-  Otherwise the relayed variables are ignored. This is decided once, when the configuration is
-  built, from the relay id in the app's environment, where the AppHost puts it, so the handler is
-  there exactly when the placeholders are. An app that was given no placeholder, as every app is
-  while the setting is off, gets no handler: its clients are left as they are.
+- **Service discovery.** The app consumes ordinary `services__*` keys. When the AppHost gives it a relay id and its bridge is available, factory clients intercept placeholder requests; other URLs use the normal transport.
 - **Relay file.** Before the head builds, the AppHost writes
   `%LOCALAPPDATA%\Uno Platform\Aspire\services\<relay id>.v1.json` (the user's local application
   data folder elsewhere): each placeholder origin with the real address it stands for. Same relay
@@ -560,7 +541,7 @@ dev server: HttpRelayProcessor ─► allow-list of the head's relay file ─►
   whose scope has no client processor (7.1.0-dev.634 and 6.5.229).
 - *Proven on an Android emulator* (API 36, macOS host, Uno 7.0.29, Aspire 13.6.5), on a generated
   `-preset recommended` app with an ASP.NET Core API offering `http` and `https`, under an AppHost
-  with `Uno__DevServer__RelayServices=true`: the app got both sets of addresses, resolved
+  in the earlier opt-in prototype: the app resolved
   `https+http://api` to the `https` placeholder, and its first `GET` and `POST`, made through
   `AddClient`, were answered in 1.7 seconds in all. The API saw `https`, its own `localhost` host
   and the app's `traceparent`. The app had **no network security configuration**: neither the
@@ -593,8 +574,7 @@ dev server: HttpRelayProcessor ─► allow-list of the head's relay file ─►
 
 **Known limits.**
 
-- An Android emulator took about three minutes to connect to its dev server (lot 6). Until that is
-  quick, the setting stays off by default. Not tried: `-p:UnoRemoteControlHost=10.0.2.2` on the
+- An Android emulator took about three minutes to connect to its dev server (lot 6). This can delay the first local API call. Not tried: `-p:UnoRemoteControlHost=10.0.2.2` on the
   emulator head's build.
 - The HTTP relay serializes its own writes on the app and add-in. In particular an abandoned
   request's cancel cannot overtake its frame. These gates are not connection-wide: Hot Reload,
@@ -661,7 +641,7 @@ A consequence: a WebAssembly or Android app started from the IDE gets the addres
 head has been started from the dashboard in this AppHost run.
 
 What depends on the head kind is decided by the AppHost, which knows it: what is left out below,
-for Android the names in upper case and the loopback rewrite, and for Android and iOS leaving out `https`. The build
+for Android the upper-case names and relay placeholders, and for the iOS simulator the omission of local `https`. The build
 logic only maps.
 
 The file is valid while the AppHost runs:
@@ -724,9 +704,9 @@ or unpacks the APK, but only Debug builds made while the AppHost runs carry one 
 The head's log says what happened, with names and never values:
 
 - Information: the names written into the app.
-- Information: for Android and iOS, the service addresses left out over `https` on the host's loopback.
-- Warning: for Android and iOS, a service with no address left once those are out.
-- Warning: for Android and iOS, any other variable left out over `https` on the host's loopback.
+- Information: for the iOS simulator, the service addresses left out over `https` on the host's loopback.
+- Warning: for the iOS simulator, a service with no address left once those are out.
+- Warning: for the iOS simulator, any other variable left out over `https` on the host's loopback.
 - Warning: a variable left out because the head cannot carry it, with the reason.
 - Warning: the names written whose value holds a secret.
 
@@ -782,34 +762,15 @@ another framework, with the address set by hand; a stable package cannot depend 
 
 - The head runs `dotnet run -f net10.0-android --no-build -p:AdbTarget=-e`, which deploys to the
   running emulator and stays attached to the app.
-- An emulator reaches the host machine at `10.0.2.2`. An address on the host's loopback, whatever
-  the variable's name, is written with that host, over **`http` only**: over `https` it would present a development
-  certificate the emulator does not trust, so it is left out and named in the head's log. A
-  service left with no address is a warning. An `https` address that is not on the loopback, a
-  dev tunnel for example, is written unchanged.
-- The value decides, not the name: Aspire gives a referenced endpoint both as
-  `services__api__http__0` and as `API_HTTP`. Names are written in upper case; two names that
-  differ only by case stop the head.
-- The how-to allows cleartext traffic to `10.0.2.2` only, through a network security
-  configuration, and does not set `usesCleartextTraffic` for the app. The configuration is in
-  every build, Release included. On a device `10.0.2.2` is an ordinary private address that can
-  belong to another machine; a Release build is never configured to call it, since the AppHost
-  writes nothing into one.
+- The head bakes service placeholders for the dev server relay as described above. Android names are uppercased; names differing only by case are rejected. No `10.0.2.2` service address or network security exception is needed.
 - The build logic hooks a target and an item of .NET for Android that are not public, the hook
   Aspire's MAUI integration relies on too. The item is read by the Android workload 36.1.118, not
   by 36.1.2. After the build it checks that the values reached the environment file, and warns
   (`UNOASPIRE102`) naming them when they did not, for an older workload or a renamed target.
-- An API that redirects `http` to `https` (`UseHttpsRedirection`) sends the emulator to the
-  untrusted certificate. The how-to says so.
 - No `WithOtlpExporter()`: its telemetry goes through the dev server, see *Telemetry through the dev
   server*.
 - The head needs exactly one running emulator: with `-p:AdbTarget=-e`, adb targets the only
   emulator and ignores attached devices. Booting one is out of scope.
-- With `Uno:DevServer:RelayServices` on, the app calls its services through the dev server instead,
-  over `https` when the service has it: see *API calls through the dev server*. Both sets of
-  addresses are written, so the cleartext configuration stays for a build without the relay, and the
-  head's log names the services the relay reaches instead of warning that they have no address.
-
 ### iOS simulator
 
 *Partly proven*: its tests run on Windows. On a Mac with Xcode 27.1, `-p:Device` reached the
@@ -899,14 +860,12 @@ Later lots are one pull request each.
    `WithLaunchProfile`, the start and stop behavior.
 3. **AppHost package, WebAssembly.** Opens with the baking spike. `AddWebAssembly`, the values
    file and the client package's build logic that reads it.
-4. **AppHost package, Android emulator.** `AddAndroidEmulator`, the `http`-only rewrite.
+4. **AppHost package, Android emulator.** `AddAndroidEmulator` (its original HTTP-only rewrite is superseded by lot 7).
 5. **Feature and template.** An `Aspire` entry in `UnoFeatures` and a template option. Both live
    in other repositories and follow the packages.
 6. **Telemetry through the dev server**, for every head.
 7. **API calls through the dev server.** The add-in's `HttpRelayProcessor`, the app's
-   `DevServerHttpHandler`, the relayed addresses and relay file of the Android emulator head, behind
-   `Uno:DevServer:RelayServices`. Its default changes once an emulator connects to the dev server
-   quickly.
+   `DevServerHttpHandler`, the relayed addresses and relay file of the Android emulator head, replacing its direct loopback addresses.
 8. **Device heads.** Physical Android and iOS devices, on the relay of lot 7.
 
 Lots 1 and 2 are enough to run an app's desktop head with its backend in one step. The iOS simulator

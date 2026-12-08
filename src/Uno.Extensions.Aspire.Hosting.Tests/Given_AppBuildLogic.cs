@@ -118,14 +118,14 @@ public class Given_AppBuildLogic
 	[TestMethod]
 	public async Task When_AndroidAppIsBuiltWhileTheHeadRuns_Then_ItsEnvironmentFileCarriesTheValues()
 	{
-		var builder = _solution.CreateBuilder();
+		var builder = _solution.CreateBuilder(withDevServer: true);
 		var api = TestSolution.AddApi(builder);
 		var android = _solution.AddAndroidEmulator(builder).WithReference(api.GetEndpoint("http"));
 		await TestSolution.WriteClientEnvironmentAsync(builder, android.Resource);
 
 		var (environment, _) = await BuildAppAsync($"TargetFramework={TestSolution.AndroidTargetFramework}", PlatformTarget);
 
-		environment.Should().Equal("API_HTTP=http://10.0.2.2:5171", "SERVICES__API__HTTP__0=http://10.0.2.2:5171");
+		environment.Should().BeEquivalentTo(["API_HTTP=http://api-http-0.uno-relay.invalid", "SERVICES__API__HTTP__0=http://api-http-0.uno-relay.invalid", $"UNO_ASPIRE_HTTP_RELAY={android.Resource.TelemetryRelayId}"]);
 	}
 
 	[TestMethod]
@@ -133,7 +133,7 @@ public class Given_AppBuildLogic
 	{
 		// A backslash included: MSBuild on macOS and Linux turns one in an item into a slash unless it is escaped.
 		const string value = "a;b$(c)%d'e&<\">@f*?\\g";
-		var builder = _solution.CreateBuilder();
+		var builder = _solution.CreateBuilder(withDevServer: true);
 		var android = _solution.AddAndroidEmulator(builder)
 			.WithEnvironment("Name", value);
 		await TestSolution.WriteClientEnvironmentAsync(builder, android.Resource);
@@ -146,20 +146,20 @@ public class Given_AppBuildLogic
 	[TestMethod]
 	public async Task When_AndroidSdkIgnoresTheValues_Then_TheBuildWarns()
 	{
-		var builder = _solution.CreateBuilder();
+		var builder = _solution.CreateBuilder(withDevServer: true);
 		var api = TestSolution.AddApi(builder);
 		var android = _solution.AddAndroidEmulator(builder).WithReference(api.GetEndpoint("http"));
 		await TestSolution.WriteClientEnvironmentAsync(builder, android.Resource);
 
 		var (_, log) = await BuildAppAsync($"TargetFramework={TestSolution.AndroidTargetFramework};SdkIgnoresRuntimeEnvironmentVariable=true", PlatformTarget);
 
-		log.Should().Contain("warning").And.Contain("did not write the Aspire AppHost's environment into the app (API_HTTP, SERVICES__API__HTTP__0)");
+		log.Should().Contain("warning").And.Contain("did not write the Aspire AppHost's environment into the app (API_HTTP, SERVICES__API__HTTP__0, UNO_ASPIRE_HTTP_RELAY)");
 	}
 
 	[TestMethod]
 	public async Task When_AndroidAppIsBuiltOptimized_Then_ItsEnvironmentFileCarriesNothing()
 	{
-		var builder = _solution.CreateBuilder();
+		var builder = _solution.CreateBuilder(withDevServer: true);
 		var api = TestSolution.AddApi(builder);
 		var android = _solution.AddAndroidEmulator(builder).WithReference(api.GetEndpoint("http"));
 		await TestSolution.WriteClientEnvironmentAsync(builder, android.Resource);

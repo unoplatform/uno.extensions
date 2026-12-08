@@ -8,7 +8,7 @@ uid: Uno.Extensions.Aspire.Overview
 An Uno Platform app runs on several platforms from one project, and some of those platforms do not behave like an ordinary .NET process. This page explains how Uno.Extensions connects an Uno app to Aspire, and what changes on each target platform. To set it up, follow [How-To: Run an app with its backend under Aspire](xref:Uno.Extensions.Aspire.HowToAspire).
 
 > [!NOTE]
-> The AppHost API is experimental (`UNOASPIRE001`). Desktop, WebAssembly, the Android emulator and the iOS simulator are supported. Physical devices, Mac Catalyst and Windows (WinAppSDK) are not yet.
+> The AppHost API is experimental (`UNOASPIRE001`). Desktop, WebAssembly, the Android emulator and the iOS simulator are supported. There are no AppHost heads for physical devices, Mac Catalyst or Windows (WinAppSDK). The mobile HTTP relay has been exercised on both Android and iOS phones using manual launch/build setup.
 
 ## Why an Uno app needs an integration
 
@@ -24,7 +24,7 @@ Three things stop an Uno app from joining an Aspire solution on its own:
 |---|---|---|
 | `Uno.Extensions.Aspire` | In the app | `UseAspire()`: service discovery, resilience and OpenTelemetry on the app's host. Ships the build logic that writes Aspire's values into the app, and the bridge to the dev server. |
 | `Uno.Extensions.Aspire.Hosting` | In the AppHost | `AddUnoProject()` and one method per platform (`AddDesktop()`, `AddWebAssembly()`, …). Builds and runs each platform as a resource, and delivers its environment. |
-| Dev server add-in | In the Uno dev server | Ships inside `Uno.Extensions.Aspire`. Forwards the app's telemetry to the dashboard, and, on request, the app's API calls to the services. |
+| Dev server add-in | In the Uno dev server | Ships inside `Uno.Extensions.Aspire`. Forwards the app's telemetry to the dashboard, and the Android head's local API calls to the services. |
 | `uno-devserver` | On your machine | The Uno dev server, for Hot Reload. The AppHost reuses the one already running for the solution, an IDE's for example, or starts one. |
 
 Each platform the AppHost runs is called a **head**: `app-desktop`, `app-wasm`, `app-android` and `app-ios` for an app named `app`.
@@ -48,7 +48,7 @@ flowchart TB
     App -->|"API calls"| Api
     DevServer -->|"reads"| Files
     DevServer -->|"telemetry, with the dashboard key"| Dashboard
-    DevServer -.->|"relayed API calls, opt-in"| Api
+    DevServer -.->|"Android local API calls"| Api
 ```
 
 ## Code
@@ -200,7 +200,7 @@ sequenceDiagram
 
 ### API calls through the dev server
 
-An Android emulator reaches your machine at `10.0.2.2`, and it does not trust your machine's development certificate, so by default it calls the API over `http`. With `Uno__DevServer__RelayServices=true` in the AppHost's environment, it calls the API over its dev server connection instead, with the API's `https` address and no certificate to install.
+The Android emulator calls local HTTP and HTTPS services through its dev server connection. No Android cleartext policy, service relay setting, or certificate installation is required. The dev server, not the emulator, validates the API's certificate.
 
 ```mermaid
 sequenceDiagram
@@ -219,10 +219,10 @@ sequenceDiagram
     Handler-->>Client: 200 OK
 ```
 
-- **Placeholders.** The AppHost writes a placeholder address for each service endpoint, such as `https://api-https-0.uno-relay.invalid`, next to the direct `10.0.2.2` addresses. A placeholder never resolves on the network, so an app without the relay fails on the name instead of calling another machine.
+- **Placeholders.** The AppHost writes a placeholder address for each service endpoint, such as `https://api-https-0.uno-relay.invalid`, instead of a direct address. A placeholder never resolves on the network, so an app without the relay fails on the name instead of calling another machine.
 - **Allow-list.** The add-in calls only the addresses the AppHost listed for that relay id, in a file in your user profile. The app never names the real address.
 - **Only Android and iOS apps have it.** Only those apps can run where your machine's loopback is not theirs. Their Debug builds compile the relay. Every other app, and every optimized build, leaves it out. Today only the Android emulator head gets placeholders.
-- **Limits.** Off by default, because an emulator can take minutes to connect to the dev server, and a call waits for that connection. Bodies of up to 16 MB, sent whole: streams, server-sent events, WebSockets and SignalR do not go through. The relay does not support gRPC (including unary calls) or HTTP/2-only endpoints. It bypasses the platform's cookie container; only explicit cookie headers are carried. Only clients from `IHttpClientFactory` use it: a WebView, the browser of a sign-in or a `new HttpClient()` cannot resolve a placeholder.
+- **Limits.** A call needs the dev server connection; there is no cleartext fallback. Bodies of up to 16 MB, sent whole: streams, server-sent events, WebSockets and SignalR do not go through. The relay does not support gRPC (including unary calls) or HTTP/2-only endpoints. It bypasses the platform's cookie container; only explicit cookie headers are carried. Only clients from `IHttpClientFactory` use it: a WebView, the browser of a sign-in or a `new HttpClient()` cannot resolve a placeholder.
 
 ## Platforms
 
@@ -232,10 +232,10 @@ sequenceDiagram
 | Starts | With the AppHost | From the dashboard | From the dashboard | From the dashboard |
 | Runs | `dotnet run` | `dotnet run`, served on the head's `http` endpoint | `dotnet run -p:AdbTarget=-e`, on the running emulator | `dotnet run -p:Device=<udid>`, on the booted simulator |
 | Gets its environment | From the process | Written into the bootstrapper configuration | Written into the APK's environment file | Compiled into the app by the bundler |
-| Reaches your machine at | `localhost` | `localhost`, from the browser | `10.0.2.2` | `localhost` |
-| Service addresses | As Aspire passes them | As Aspire passes them | `http` only, with `10.0.2.2`, or `https` through the dev server (opt-in) | `http` only |
+| Reaches your machine at | `localhost` | `localhost`, from the browser | Dev server connection | `localhost` |
+| Service addresses | As Aspire passes them | As Aspire passes them | Local HTTP(S) through the dev server; remote endpoints direct | `http` only |
 | Setup in the API | None | A CORS policy for the head's origin | None | None |
-| Setup in the app | None | None | Cleartext to `10.0.2.2` in a network security configuration | Local networking in App Transport Security, if blocked |
+| Setup in the app | None | None | None for relayed APIs | Local networking in App Transport Security, if blocked |
 | Telemetry | Straight to the dashboard | Through the dev server; logs only | Through the dev server | Through the dev server |
 | AppHost runs on | Any OS | Any OS | Any OS, with the Android SDK | macOS, with Xcode |
 | Build warnings | None | `UNOASPIRE101`, `UNOASPIRE103` | Same, plus `UNOASPIRE102` | Same, plus `UNOASPIRE104` |
@@ -279,17 +279,13 @@ An Android app does not inherit the environment of the command that deploys it, 
 flowchart LR
     AppHost["AppHost"] -->|"values file, Debug builds"| Build["APK build"]
     Build --> App["App on the emulator"]
-    App -->|"http://10.0.2.2"| Api["API"]
-    App -->|"telemetry"| DevServer["uno-devserver"]
-    App -.->|"https through the dev server, opt-in"| DevServer
+    App -->|"API calls and telemetry"| DevServer["uno-devserver"]
     DevServer --> Dashboard["Dashboard"]
-    DevServer -.-> Api
+    DevServer -->|"HTTP or HTTPS"| Api["Local API"]
 ```
 
-- The emulator reaches your machine at `10.0.2.2`. A service on your machine's loopback is written with that host, over `http` only: the emulator does not trust your development certificate, so the `https` address is left out and named in the head's log.
-- The app allows cleartext traffic to `10.0.2.2` only, through a network security configuration. The relayed calls need none.
+- The emulator's factory-created clients call local services through the [HTTP relay](#api-calls-through-the-dev-server). The service addresses in the APK are placeholders, not loopback aliases. Endpoints on other machines keep their addresses.
 - Variable names are written in upper case, because the Android runtime drops lowercase ones. Configuration keys ignore case, so the app reads them as usual.
-- With `Uno__DevServer__RelayServices=true`, the app calls the API over `https` through the dev server, see [API calls through the dev server](#api-calls-through-the-dev-server).
 
 ### iOS simulator
 
@@ -318,10 +314,9 @@ flowchart LR
 
 | Setting | Default | Effect |
 |---|---|---|
-| `Uno:DevServer:Enabled` | `true` | `false` adds no dev server: Hot Reload works only through an IDE's dev server, the desktop head sends its telemetry straight to the dashboard, and the other heads send none. |
-| `Uno:DevServer:RelayServices` | `false` | `true` lets the Android emulator head call its services through the dev server, over `https`. |
+| `Uno:DevServer:Enabled` | `true` | `false` adds no dev server: Hot Reload works only through an IDE's dev server, the desktop head sends its telemetry straight to the dashboard, and the other heads send none. The Android head cannot start with referenced local services. |
 
-Set them in the AppHost's environment, such as `Uno__DevServer__Enabled=false`, or in its `appsettings.json`.
+Set it in the AppHost's environment, such as `Uno__DevServer__Enabled=false`, or in its `appsettings.json`.
 
 ### Files
 
