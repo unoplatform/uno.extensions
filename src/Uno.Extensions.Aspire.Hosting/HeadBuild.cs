@@ -18,7 +18,8 @@ internal static class HeadBuild
 	// A first build restores packages and can take minutes; a build stuck longer than this is reported as failed.
 	private static readonly TimeSpan Timeout = TimeSpan.FromMinutes(10);
 
-	internal static async Task RunAsync(
+	/// <returns>The options the head is built with, for what reads the project as the build did.</returns>
+	internal static async Task<IReadOnlyList<string>> RunAsync(
 		UnoHeadResource head,
 		ResourceNotificationService notifications,
 		DistributedApplicationExecutionContext executionContext,
@@ -49,6 +50,8 @@ internal static class HeadBuild
 		{
 			buildLock.Release();
 		}
+
+		return forwarded;
 	}
 
 	private static void EnsureTheProjectTargetsIt(UnoHeadResource head)
@@ -140,7 +143,7 @@ internal static class HeadBuild
 
 	private static async Task BuildAsync(UnoHeadResource head, IReadOnlyList<string> forwarded, ILogger logger, CancellationToken cancellationToken)
 	{
-		var exitCode = await DotnetCommand.RunAsync(
+		var exitCode = await ChildProcess.RunAsync(
 			["build", head.Project.ProjectPath, "-f", head.TargetFramework, .. forwarded],
 			head.Project.ProjectDirectory,
 			Timeout,

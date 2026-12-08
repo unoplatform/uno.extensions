@@ -7,7 +7,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 namespace Uno.Extensions.Aspire.Hosting.Tests;
 
 [TestClass]
-public class Given_DotnetCommand
+public class Given_ChildProcess
 {
 	// An app that starts a child writing to the app's own output for far longer than the command may take, then exits.
 	private const string App = """
@@ -36,7 +36,7 @@ public class Given_DotnetCommand
 	[ClassInitialize]
 	public static async Task BuildTheApps(TestContext _)
 	{
-		_appsFolder = TestFolder.Create("dotnet-command-apps");
+		_appsFolder = TestFolder.Create("child-process-apps");
 		_app = await FileBasedApp.BuildAsync(_appsFolder, "app", App);
 		_slowApp = await FileBasedApp.BuildAsync(_appsFolder, "slow", SlowApp);
 	}
@@ -45,7 +45,7 @@ public class Given_DotnetCommand
 	public static void DeleteTheApps() => TestFolder.Delete(_appsFolder);
 
 	[TestInitialize]
-	public void CreateFolder() => _folder = TestFolder.Create("dotnet-command");
+	public void CreateFolder() => _folder = TestFolder.Create("child-process");
 
 	[TestCleanup]
 	public void StopChild()
@@ -73,7 +73,7 @@ public class Given_DotnetCommand
 		var lines = new ConcurrentQueue<string>();
 		var elapsed = Stopwatch.StartNew();
 
-		var exitCode = await DotnetCommand.RunAsync([_app], _folder, TimeSpan.FromMinutes(2), lines.Enqueue, _ => { }, CancellationToken.None);
+		var exitCode = await ChildProcess.RunAsync([_app], _folder, TimeSpan.FromMinutes(2), lines.Enqueue, _ => { }, CancellationToken.None);
 
 		exitCode.Should().Be(0);
 		lines.Should().Contain("started");
@@ -95,7 +95,7 @@ public class Given_DotnetCommand
 	{
 		var elapsed = Stopwatch.StartNew();
 
-		var exitCode = await DotnetCommand.RunAsync([_slowApp], _folder, TimeSpan.FromSeconds(3), _ => { }, _ => { }, CancellationToken.None);
+		var exitCode = await ChildProcess.RunAsync([_slowApp], _folder, TimeSpan.FromSeconds(3), _ => { }, _ => { }, CancellationToken.None);
 
 		exitCode.Should().BeNull();
 		elapsed.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(30));
