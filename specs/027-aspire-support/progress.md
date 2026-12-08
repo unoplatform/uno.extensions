@@ -153,3 +153,11 @@ Review: The Release hosting suite passed 269 tests (four platform skips); the cl
 - [x] Exercise dashboard choices, run the hosting regressions, document scope, and update #3337 without stopping the user's AppHost.
 
 Review: A separate Aspire 13.6.5 dashboard offered 36 real Xcode simulators. Cancel produced no build; selecting the second simulator passed its UDID through `Device` and `_DeviceName`. In the same harness, two authorized Android phone fixtures and two running emulator fixtures produced separate pickers; the selected second serial reached the guarded SDK build in each case. The probe intentionally stopped before deployment. Multiple physical iPhones and cold AVD boot were covered with deterministic discovery/tooling tests, not live hardware. The original dashboard and phone apps were not restarted.
+
+### Canceling a mobile Start
+
+- [x] Reproduce the resource state on cancellation and locate the Aspire lifecycle boundary.
+- [x] Distinguish a dismissed picker from discovery or build failure; keep Start available for a retry.
+- [x] Verify state and retry in a separate dashboard session before updating the PR.
+
+Review: The old DCP log showed `Failed to start resource` for `OperationCanceledException` after Cancel. Verified on Aspire 13.6.5 with the real command service, DCP, Xcode simulator discovery and scripted interaction answers: cancellation returned `Canceled`, the resource remained `NotStarted`, and the build marker was absent. A confirmed retry reached the guarded SDK build with two prompts total across both attempts. The separate headless dashboard run observed Not started; its full retry sequence was inconclusive because Fluent UI intermittently failed to focus the choice dialog. Start/Restart regressions passed; Release hosting tests: 316 passed, four platform skips. Incremental package-only Release build: no errors or warnings.

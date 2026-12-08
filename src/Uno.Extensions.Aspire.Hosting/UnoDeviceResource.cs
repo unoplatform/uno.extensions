@@ -16,17 +16,8 @@ public abstract class UnoDeviceResource : UnoHeadResource
 	/// <summary>The configured adb serial or hardware UDID, or <c>null</c> for automatic selection at start.</summary>
 	public string? DeviceId { get; }
 
-	internal string? SelectedDevice { get; private set; }
-
-	// Re-evaluate an omitted ID on every Start, never reusing a phone from a previous session.
-	internal async Task ResolveDeviceAsync(Func<bool, CancellationToken, Task<string>> select, CancellationToken cancellationToken)
-	{
-		if (DeviceId is null)
-		{
-			SelectedDevice = null;
-			SelectedDevice = await select(this is UnoiOSDeviceResource, cancellationToken).ConfigureAwait(false);
-		}
-	}
+	internal Task<string> SelectDeviceAsync(Func<bool, CancellationToken, Task<string>> discover, CancellationToken token) =>
+		DeviceId is { } pinned ? Task.FromResult(pinned) : discover(this is UnoiOSDeviceResource, token);
 
 	// Stable across runs for incremental builds; scoped separately from ordinary IDE/simulator outputs.
 	internal string ArtifactsPath => Path.Join(Project.ProjectDirectory, "obj", "uno-aspire", "build", Name);

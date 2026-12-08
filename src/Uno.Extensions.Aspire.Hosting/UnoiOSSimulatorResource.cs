@@ -21,11 +21,6 @@ public sealed class UnoiOSSimulatorResource : UnoHeadResource
 	public string? Device { get; internal set; }
 
 	/// <summary>
-	/// The UDID of the simulator of the current run: <see cref="Device"/>, else the target chosen when the head started.
-	/// </summary>
-	internal string? SelectedDevice { get; set; }
-
-	/// <summary>
 	/// Records the app the head's run is about to launch, once its build succeeded.
 	/// </summary>
 	internal void SetLaunchedApp(LaunchedApp app) => Volatile.Write(ref _launchedApp, app);

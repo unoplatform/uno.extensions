@@ -142,7 +142,7 @@ public static class UnoProjectBuilderExtensions
 
 		var head = new UnoAndroidEmulatorResource(name ?? $"{builder.Resource.Name}-android", builder.Resource);
 
-		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForAndroid, PrepareEmulatorAsync)
+		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForAndroid, SelectEmulatorAsync)
 			.WithArgs(context =>
 			{
 				AddRunArguments(head, context.Args);
@@ -176,7 +176,7 @@ public static class UnoProjectBuilderExtensions
 		}
 
 		var head = new UnoAndroidDeviceResource(name ?? $"{builder.Resource.Name}-android-device", builder.Resource, deviceId);
-		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForAndroid, PreparePhysicalDeviceAsync)
+		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForAndroid, SelectPhysicalDeviceAsync)
 			.WithArgs(context =>
 			{
 				AddDeviceRunArguments(head, context.Args);
@@ -209,7 +209,7 @@ public static class UnoProjectBuilderExtensions
 		}
 
 		var head = new UnoiOSDeviceResource(name ?? $"{builder.Resource.Name}-ios-device", builder.Resource, deviceId);
-		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForIOSDevice, PreparePhysicalDeviceAsync)
+		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForIOSDevice, SelectPhysicalDeviceAsync)
 			.WithArgs(context =>
 			{
 				AddDeviceRunArguments(head, context.Args);
@@ -224,23 +224,17 @@ public static class UnoProjectBuilderExtensions
 			.WithExplicitStart();
 	}
 
-	private static async Task PrepareEmulatorAsync(UnoAndroidEmulatorResource head, IInteractionService interactions, CancellationToken cancellationToken)
-	{
-		head.SelectedDevice = null;
-		head.SelectedDevice = head.Device ?? await AndroidEmulators.SelectAsync(interactions, cancellationToken).ConfigureAwait(false);
-	}
+	private static Task<string> SelectEmulatorAsync(UnoAndroidEmulatorResource head, IInteractionService interactions, CancellationToken cancellationToken) =>
+		head.Device is { } pin ? Task.FromResult(pin) : AndroidEmulators.SelectAsync(interactions, cancellationToken);
 
-	private static async Task PreparePhysicalDeviceAsync(UnoDeviceResource head, IInteractionService interactions, CancellationToken cancellationToken)
+	private static Task<string> SelectPhysicalDeviceAsync(UnoDeviceResource head, IInteractionService interactions, CancellationToken cancellationToken)
 	{
-		var ios = head is UnoiOSDeviceResource;
-		if (ios && !OperatingSystem.IsMacOS())
+		if (head is UnoiOSDeviceResource && !OperatingSystem.IsMacOS())
 		{
 			throw new DistributedApplicationException($"'{head.Name}' needs a macOS AppHost with Xcode to deploy to an iOS device.");
 		}
 
-		// dotnet run enumerates simulators/emulators too. Resolve once per start, before build and launch
-		// read their arguments, so neither can prompt or silently switch devices after a disconnect.
-		await head.ResolveDeviceAsync((ios, ct) => PhysicalDeviceSelector.SelectAsync(ios, interactions, ct), cancellationToken).ConfigureAwait(false);
+		return head.SelectDeviceAsync((ios, ct) => PhysicalDeviceSelector.SelectAsync(ios, interactions, ct), cancellationToken);
 	}
 
 	private static void AddDeviceRunArguments(UnoDeviceResource head, IList<object> args)
@@ -277,7 +271,7 @@ public static class UnoProjectBuilderExtensions
 			CloseTheAppWithTheAppHost(builder.ApplicationBuilder, head);
 		}
 
-		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForIOSSimulator, PrepareSimulatorAsync, RecordTheAppAsync)
+		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForIOSSimulator, SelectSimulatorAsync, RecordTheAppAsync)
 			.WithArgs(context =>
 			{
 				AddRunArguments(head, context.Args);
@@ -392,13 +386,13 @@ public static class UnoProjectBuilderExtensions
 	/// <param name="clientEnvironment">
 	/// For a head without a process environment, what of its environment is written into the app before it is built.
 	/// </param>
-	/// <param name="prepare">What the head does first when it starts, before its run arguments are read.</param>
+	/// <param name="selectTarget">Selects the mobile deployment target before Start or Restart is committed.</param>
 	/// <param name="afterBuild">What the head does once it is built, with the options of its build, before it runs.</param>
 	private static IResourceBuilder<T> AddHead<T>(
 		this IDistributedApplicationBuilder builder,
 		T head,
 		Func<BakePlan, BakePlan>? clientEnvironment = null,
-		Func<T, IInteractionService, CancellationToken, Task>? prepare = null,
+		Func<T, IInteractionService, CancellationToken, Task<string>>? selectTarget = null,
 		Func<T, IReadOnlyList<string>, ILogger, CancellationToken, Task>? afterBuild = null)
 		where T : UnoHeadResource
 	{
@@ -428,14 +422,26 @@ public static class UnoProjectBuilderExtensions
 			TelemetryRelay.RemoveOutsideTheRun(builder, head);
 		}
 
+		MobileTargetCommand? selection = null;
+		if (selectTarget is not null)
+		{
+			selection = new((services, ct) => selectTarget(head, services.GetRequiredService<IInteractionService>(), ct));
+			// Aspire has added the standard executable commands by the time it initializes this resource.
+			resource.OnInitializeResource((head, _, _) =>
+			{
+				selection.Attach(head);
+				return Task.CompletedTask;
+			});
+		}
+
 		resource.OnBeforeResourceStarted(async (head, @event, cancellationToken) =>
 		{
 			var logger = @event.Services.GetRequiredService<ResourceLoggerService>().GetLogger(head);
 			var executionContext = @event.Services.GetRequiredService<DistributedApplicationExecutionContext>();
 			var notifications = @event.Services.GetRequiredService<ResourceNotificationService>();
-			if (prepare is not null)
+			if (selection is not null)
 			{
-				await prepare(head, @event.Services.GetRequiredService<IInteractionService>(), cancellationToken).ConfigureAwait(false);
+				await head.ResolveTargetAsync(ct => selection.TargetForStartAsync(@event.Services, ct), cancellationToken).ConfigureAwait(false);
 			}
 
 			if (head.Project.DevServer is { } devServer)
@@ -472,12 +478,10 @@ public static class UnoProjectBuilderExtensions
 		return resource;
 	}
 
-	private static async Task PrepareSimulatorAsync(UnoiOSSimulatorResource head, IInteractionService interactions, CancellationToken cancellationToken)
+	private static Task<string> SelectSimulatorAsync(UnoiOSSimulatorResource head, IInteractionService interactions, CancellationToken cancellationToken)
 	{
 		IOSSimulators.EnsureHost(head.Name);
-		// Cleared first: a selection that fails leaves none from the last run.
-		head.SelectedDevice = null;
-		head.SelectedDevice = await IOSSimulators.SelectAsync(head.Name, head.Device, interactions, cancellationToken).ConfigureAwait(false);
+		return IOSSimulators.SelectAsync(head.Name, head.Device, interactions, cancellationToken);
 	}
 
 	// What closes the app when the head or the AppHost stops: the run that follows launches it there.

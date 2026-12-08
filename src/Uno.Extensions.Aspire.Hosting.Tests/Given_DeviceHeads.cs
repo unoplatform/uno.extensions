@@ -288,11 +288,11 @@ public class Given_DeviceHeads
 		var builder = _solution.CreateBuilder();
 		var head = AddDevice(builder.AddUnoProject("app", _solution.ProjectPath), ios).Resource;
 		var id = ios ? IOSUdid : AndroidSerial;
-		await head.ResolveDeviceAsync((isIOS, _) =>
+		await head.ResolveTargetAsync(ct => head.SelectDeviceAsync((isIOS, _) =>
 		{
 			isIOS.Should().Be(ios);
 			return Task.FromResult(id);
-		}, CancellationToken.None);
+		}, ct), CancellationToken.None);
 
 		var arguments = await ArgumentsAsync(builder, head);
 
@@ -307,11 +307,11 @@ public class Given_DeviceHeads
 		var project = _solution.CreateBuilder().AddUnoProject("app", _solution.ProjectPath);
 		var implicitHead = AddDevice(project, false, "auto").Resource;
 		var pinnedHead = AddDevice(project, false, "pinned", AndroidSerial).Resource;
-		await implicitHead.ResolveDeviceAsync((_, _) => Task.FromResult(AndroidSerial), CancellationToken.None);
+		await implicitHead.ResolveTargetAsync(ct => implicitHead.SelectDeviceAsync((_, _) => Task.FromResult(AndroidSerial), ct), CancellationToken.None);
 		Task<string> NoPhone(bool _, CancellationToken ct) => throw new DistributedApplicationException("No phone");
 
-		await pinnedHead.ResolveDeviceAsync(NoPhone, CancellationToken.None);
-		Func<Task> restart = () => implicitHead.ResolveDeviceAsync(NoPhone, CancellationToken.None);
+		await pinnedHead.ResolveTargetAsync(ct => pinnedHead.SelectDeviceAsync(NoPhone, ct), CancellationToken.None);
+		Func<Task> restart = () => implicitHead.ResolveTargetAsync(ct => implicitHead.SelectDeviceAsync(NoPhone, ct), CancellationToken.None);
 		await restart.Should().ThrowAsync<DistributedApplicationException>();
 
 		pinnedHead.SelectedDevice.Should().Be(AndroidSerial);

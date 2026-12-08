@@ -15,6 +15,4 @@ public sealed class UnoAndroidEmulatorResource : UnoHeadResource
 
 	/// <summary>A pinned running emulator serial, or <c>null</c> to select at Start.</summary>
 	public string? Device { get; internal set; }
-
-	internal string? SelectedDevice { get; set; }
 }

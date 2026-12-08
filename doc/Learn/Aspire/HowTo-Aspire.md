@@ -184,7 +184,7 @@ What to know:
 
 ## Mobile target selection
 
-All four mobile heads (`AddAndroidEmulator()`, `AddiOSSimulator()`, `AddAndroidDevice()` and `AddiOSDevice()`) select a target when you start the head. Without a pin, the only eligible target is selected automatically; multiple eligible targets prompt in the **Aspire dashboard**. No eligible targets, a canceled or invalid choice, or unavailable dashboard interaction when a choice is required stops startup safely, before building or writing a relay lease. There is no console prompt or arbitrary-target fallback. Implicit selection is reevaluated independently for each head on every Start.
+All four mobile heads (`AddAndroidEmulator()`, `AddiOSSimulator()`, `AddAndroidDevice()` and `AddiOSDevice()`) select a target when you start the head. Without a pin, the only eligible target is selected automatically; multiple eligible targets prompt in the **Aspire dashboard**. Canceling the picker leaves the head in its previous state. For a new head this is **Not started**; click **Start** to choose again. Canceling **Restart** leaves the running head alone. No build or relay setup begins until selection succeeds. An invalid choice, no eligible targets, or unavailable interaction when a choice is required is a command error. There is no console prompt or arbitrary-target fallback. Implicit selection is reevaluated independently for each head on every Start.
 
 Pinning a target bypasses the picker. If the pinned target is unavailable, startup fails rather than selecting another target. Use the emulator/simulator `WithDevice(...)` examples below or the physical head's optional `deviceId:` argument for unattended starts.
 
