@@ -155,7 +155,8 @@ internal sealed class TestSolution : IDisposable
 			head,
 			head switch
 			{
-				UnoAndroidEmulatorResource => BakedEnvironment.ForAndroidEmulator,
+				UnoAndroidEmulatorResource or UnoAndroidDeviceResource => BakedEnvironment.ForAndroid,
+				UnoiOSDeviceResource => BakedEnvironment.ForIOSDevice,
 				UnoiOSSimulatorResource => BakedEnvironment.ForIOSSimulator,
 				_ => BakedEnvironment.ForWebAssembly,
 			},

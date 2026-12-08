@@ -246,7 +246,7 @@ What to know:
 * As for WebAssembly, every variable set on the head reaches the app, and anyone who unpacks the app can read them. A variable with a backslash in its value is left out, and the log warns.
 * The app's telemetry reaches the dashboard through the dev server, in Debug builds. Its HTTP calls show as traces only when the endpoint sets `UseNativeHandler = false`: the native iOS handler skips .NET's HTTP tracing. The `ApiClient:UseNativeHandler` setting is read only when the app passes no `EndpointOptions`.
 * The iOS workload has to match Xcode: a 26.x workload needs Xcode 26, and with a newer Xcode it refuses to build (`requires Xcode 26.0`).
-* As for WebAssembly, the address is in every Debug build for a simulator made while the AppHost runs, and in no build for a device, Release build or publish: on a device, `localhost` is the device itself. It replaces a variable of the same name set with `--setenv` in `MtouchExtraArgs`.
+* As for WebAssembly, the address is in every Debug build for a simulator made while the AppHost runs, and in no ordinary IDE device build, Release build or publish. Physical-device heads use their own scoped environment: on a device, `localhost` is the device itself. It replaces a variable of the same name set with `--setenv` in `MtouchExtraArgs`.
 
 ### If the iOS app cannot reach the API
 
@@ -259,12 +259,53 @@ What to know:
 * **The head's log warns that stopping it will leave the app running:** the warning says why. Most often the project sets no `ApplicationId`, for example when the bundle identifier is only in `Info.plist`: set `ApplicationId` in the project.
 * **The app's log says App Transport Security blocked the request:** allow local networking in `Info.plist` with `NSAppTransportSecurity` / `NSAllowsLocalNetworking`.
 
+## Physical Android and iOS devices
+
+Register a phone with `AddAndroidDevice(string serial, string? name = null)` or `AddiOSDevice(string udid, string? name = null)`. The default resource names are `app-android-device` and `app-ios-device` for a project registered as `app`. For several phones, pass a distinct `name` for each head.
+
+Keep machine-specific IDs in AppHost configuration (for example, local environment variables `Devices__AndroidSerial` and `Devices__iOSUdid`) rather than committing them:
+
+```csharp
+var androidSerial = builder.Configuration["Devices:AndroidSerial"]
+    ?? throw new InvalidOperationException("Configure Devices:AndroidSerial.");
+var iosUdid = builder.Configuration["Devices:iOSUdid"]
+    ?? throw new InvalidOperationException("Configure Devices:iOSUdid.");
+
+app.AddAndroidDevice(androidSerial)
+    .WithReference(api).WaitFor(api);
+app.AddiOSDevice(iosUdid)
+    .WithReference(api).WaitFor(api);
+
+// Optional additional phone, with its own resource name and configuration.
+var secondSerial = builder.Configuration["Devices:SecondAndroidSerial"];
+if (!string.IsNullOrWhiteSpace(secondSerial))
+{
+    app.AddAndroidDevice(secondSerial, name: "app-android-qa")
+        .WithReference(api).WaitFor(api);
+}
+```
+
+Add only the heads you intend to use. Android requires the Android SDK and an authorized device listed by `adb devices`; copy its exact serial, including the identifier of a paired Wi-Fi device. Device launch must not use the emulator flag `AdbTarget=-e`.
+
+iOS requires macOS, Xcode, a paired and trusted phone with Developer Mode enabled, and valid signing/provisioning for the app and device. Use the physical hardware UDID shown by Xcode's Devices and Simulators window, not a simulator UDID. `AddiOSSimulator()` and its `WithDevice(...)` selection keep their existing behavior.
+
+Start each phone head explicitly in the dashboard. These heads are run-only and are excluded from deployment manifests. The phone build and baked environment are scoped to that head; two named heads can have different service references and environment without overwriting each other's settings. Ordinary IDE builds do not automatically consume a device head's environment.
+
+The phone must be able to reach the Uno dev server over the selected network or paired-device connection. USB or Wi-Fi deployment alone does not prove that connection works. Referenced loopback HTTP(S) services and OTLP go through the dev server relay; non-loopback services keep their direct addresses. Do not add a cleartext policy, an emulator flag or a loopback alias for this route. Keep the dev server enabled for relayed services: there is no direct loopback fallback. The [relay limits](#android-emulator) still apply, and host-side HTTPS does not encrypt an unencrypted dev server connection.
+
+Stopping the head or AppHost ends its launch tooling. It does **not** guarantee termination of the app on the physical phone; close it on the device when needed. Do not log secrets, tokens or environment values, and never put backend secrets into the inspectable client environment.
+
+> [!NOTE]
+> These APIs describe the physical-device contract in spec lot 8. The earlier manual Android/iOS phone runs establish relay transport evidence, not verification of the complete head lifecycle.
+
 ## Debugging the app
 
 The heads are processes the AppHost starts; your IDE does not attach to them. To debug the app, keep the AppHost running for the backend and start the app from your IDE:
 
 * **Desktop:** the app reads the address from the environment or from a `services` section, see below.
-* **WebAssembly, Android and iOS:** a Debug build reads the address the AppHost wrote, once the head has been started from the dashboard in this AppHost run. Stop the head, then start the app from your IDE.
+* **WebAssembly, Android emulator and iOS simulator:** a Debug build reads the address the AppHost wrote, once the head has been started from the dashboard in this AppHost run. Stop the head, then start the app from your IDE.
+
+Physical-device heads do not automatically inject their environment into ordinary IDE builds. Debugging a separately built phone app requires deliberate configuration for that app; Hot Reload connectivity is not debugger attachment.
 
 ## Running the app without the AppHost
 
@@ -296,7 +337,7 @@ Under the AppHost, the addresses Aspire passes for a service replace that servic
 
 ## Limits
 
-* Supported heads: desktop, WebAssembly, the Android emulator and the iOS simulator. There are no AppHost heads for Mac Catalyst, Windows (WinAppSDK) or physical phones. The HTTP relay itself has carried API requests on both Android and iOS phones in manual runs; the AppHost does not select, deploy to or stop those devices.
+* The head contract covers desktop, WebAssembly, the Android emulator, the iOS simulator and physical Android/iOS devices. There are no heads for Mac Catalyst or Windows (WinAppSDK). Device heads are run-only; stopping their launch tooling does not guarantee the app stops on physical hardware.
 * The AppHost API is experimental (`UNOASPIRE001`).
 
 ## Resilience

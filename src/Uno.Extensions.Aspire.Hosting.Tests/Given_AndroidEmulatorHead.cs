@@ -193,7 +193,7 @@ public class Given_AndroidEmulatorHead
 			["Feature__Url"] = "https://localhost:5000/a%20b?q=abc",
 		}, []);
 
-		BakedEnvironment.ForAndroidEmulator(plan).Variables["FEATURE__URL"].Should().Be("https://api-https-0.uno-relay.invalid/a%20b?q=abc");
+		BakedEnvironment.ForAndroid(plan).Variables["FEATURE__URL"].Should().Be("https://api-https-0.uno-relay.invalid/a%20b?q=abc");
 	}
 
 	[TestMethod]
@@ -236,7 +236,7 @@ public class Given_AndroidEmulatorHead
 	{
 		var plan = new BakePlan(new Dictionary<string, string> { ["services__api__http__0"] = value }, []);
 
-		var planned = BakedEnvironment.ForAndroidEmulator(plan);
+		var planned = BakedEnvironment.ForAndroid(plan);
 
 		planned.Variables.Should().Equal(new Dictionary<string, string> { ["SERVICES__API__HTTP__0"] = expected });
 	}

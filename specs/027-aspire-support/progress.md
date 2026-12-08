@@ -128,3 +128,12 @@ Review: checked the report’s references against local source, upstream files a
 - [x] Verify client, hosting, and build-target behaviors.
 
 Review: the Android build-output regression failed with the old loopback address before the fix and passed with only relay placeholders and the relay id. Release suites: 126 client tests passed; 186 hosting tests passed, four skipped. The package-only Release build completed with 1,531 warnings and no errors; not a warning-free build. No new physical-device run was performed.
+
+## Physical Android and iOS heads (stacked on #3326)
+
+- [x] Add explicit physical targets without changing emulator or simulator selection.
+- [x] Scope build artifacts, relay leases and baked environment to each device head; verify simulator and ordinary IDE builds cannot consume phone values.
+- [x] Test CLI arguments, service/telemetry configuration, build/publish gates and error cases.
+- [ ] Document pairing, signing, connectivity, shutdown behavior and verification limits; review and publish the stacked PR.
+
+Review: Release suites passed (230 hosting, four platform skips; 126 client). The package-only Release build had zero errors and 1,531 warnings, the same count as the parent control. Android ARM64 SDK smoke build included the isolated value in `__environment__.txt`. USB device validation is tracked in the stacked PR.

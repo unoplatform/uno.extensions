@@ -141,7 +141,7 @@ public static class UnoProjectBuilderExtensions
 
 		var head = new UnoAndroidEmulatorResource(name ?? $"{builder.Resource.Name}-android", builder.Resource);
 
-		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForAndroidEmulator)
+		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForAndroid)
 			.WithArgs(context =>
 			{
 				AddRunArguments(head, context.Args);
@@ -149,6 +149,75 @@ public static class UnoProjectBuilderExtensions
 			})
 			// Started by hand: it needs a running emulator.
 			.WithExplicitStart();
+	}
+
+	/// <summary>Adds a dashboard-started Android head for a physical device. Local services use the Uno dev server.</summary>
+	/// <param name="builder">The app builder.</param>
+	/// <param name="serial">The serial of an authorized device from <c>adb devices</c>, including a paired wireless device.</param>
+	/// <param name="name">The resource name, or <c>&lt;app&gt;-android-device</c> by default.</param>
+	/// <returns>A builder for the device head.</returns>
+	[Experimental(UnoAppDiagnostics.ExperimentalId)]
+	public static IResourceBuilder<UnoAndroidDeviceResource> AddAndroidDevice(
+		this IResourceBuilder<UnoProjectResource> builder, string serial, [ResourceName] string? name = null)
+	{
+		ArgumentNullException.ThrowIfNull(builder);
+		ArgumentException.ThrowIfNullOrWhiteSpace(serial);
+		// The Android SDK interpolates AdbTarget into an adb command. Accept serials, not adb or shell arguments.
+		if (!char.IsAsciiLetterOrDigit(serial[0]) || serial.StartsWith("emulator-", StringComparison.OrdinalIgnoreCase)
+			|| !serial.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_' or ':'))
+		{
+			throw new ArgumentException("Use a physical device serial from adb devices.", nameof(serial));
+		}
+
+		var head = new UnoAndroidDeviceResource(name ?? $"{builder.Resource.Name}-android-device", builder.Resource, serial);
+		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForAndroid)
+			.WithArgs(context =>
+			{
+				AddDeviceRunArguments(head, context.Args);
+				context.Args.Add($"{DevicePropertyPrefix}{serial}");
+				context.Args.Add($"-p:AdbTarget=-s {serial}");
+			})
+			.WithExplicitStart();
+	}
+
+	/// <summary>Adds a dashboard-started iOS head for a physical device paired with the AppHost's Mac.</summary>
+	/// <param name="builder">The app builder.</param>
+	/// <param name="udid">The hardware UDID shown in Xcode's Devices and Simulators window (not a simulator UUID).</param>
+	/// <param name="name">The resource name, or <c>&lt;app&gt;-ios-device</c> by default.</param>
+	/// <returns>A builder for the device head.</returns>
+	[Experimental(UnoAppDiagnostics.ExperimentalId)]
+	public static IResourceBuilder<UnoiOSDeviceResource> AddiOSDevice(
+		this IResourceBuilder<UnoProjectResource> builder, string udid, [ResourceName] string? name = null)
+	{
+		ArgumentNullException.ThrowIfNull(builder);
+		ArgumentException.ThrowIfNullOrWhiteSpace(udid);
+		// Older devices have a 40-digit UDID; newer ones use an eight-digit prefix and a 16-digit suffix.
+		if (!(udid.Length == 40 && udid.All(char.IsAsciiHexDigit))
+			&& !(udid.Length == 25 && udid[8] == '-' && udid[..8].All(char.IsAsciiHexDigit) && udid[9..].All(char.IsAsciiHexDigit)))
+		{
+			throw new ArgumentException("Use a physical iOS hardware UDID from Xcode.", nameof(udid));
+		}
+
+		var head = new UnoiOSDeviceResource(name ?? $"{builder.Resource.Name}-ios-device", builder.Resource, udid);
+		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForIOSDevice, static (head, _, _) =>
+				OperatingSystem.IsMacOS() ? Task.CompletedTask : throw new DistributedApplicationException($"'{head.Name}' needs a macOS AppHost with Xcode to deploy to an iOS device."))
+			.WithArgs(context =>
+			{
+				AddDeviceRunArguments(head, context.Args);
+				context.Args.Add("-r");
+				context.Args.Add("ios-arm64");
+				context.Args.Add($"{DevicePropertyPrefix}{udid}");
+				context.Args.Add($"-p:_DeviceName={udid}");
+			})
+			.WithExplicitStart();
+	}
+
+	private static void AddDeviceRunArguments(UnoDeviceResource head, IList<object> args)
+	{
+		AddRunArguments(head, args);
+		args.Add("--artifacts-path");
+		args.Add(head.ArtifactsPath);
+		args.Add($"-p:UnoAspireDeviceSession={head.TelemetryRelayId}");
 	}
 
 	/// <summary>
