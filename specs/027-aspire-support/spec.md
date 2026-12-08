@@ -631,7 +631,7 @@ simulator launcher with the iOS 27.1 workload pack only; the 26.0 pack ignored i
   is the app's `ApplicationId`, evaluated after each build of the head with its build options. When
   it cannot be read, the head warns that the app stays, saying why. An app that sets its bundle id
   only in its Info.plist is one of those: reading that would mean running a target of .NET for iOS
-  that is not public, and that recompiles the app's manifest.
+  that is not public, and that compiles the app's manifest.
   Only the app the head launched is closed, once: a head whose build failed closes nothing, and
   after the head's stop, the AppHost's stop leaves alone an app started since, from an IDE for
   example.
