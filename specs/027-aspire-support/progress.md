@@ -145,3 +145,11 @@ Review: Release suites passed (230 hosting, four platform skips; 126 client). Th
 - [x] Verify both device paths on hardware and update the stacked PR.
 
 Review: The Release hosting suite passed 269 tests (four platform skips); the client suite passed 126. Package-only Release build: zero errors, 1,531 warnings, as on the parent. From the dashboard, name-only registrations selected the USB Pixel (with an emulator online) and the paired iPhone, without a prompt. The loopback-only backend received fresh marked GET/POST requests and matching bodies from both. Both resources emitted success logs and GET/POST traces. No Stop action was requested for this run.
+
+## Dashboard target selection for every mobile head
+
+- [x] Discover eligible Android/iOS targets separately for emulator, simulator and physical heads.
+- [x] Resolve at Start: honor a pin, auto-select one, prompt for multiple, stop on cancel, zero or invalid choice.
+- [x] Exercise dashboard choices, run the hosting regressions, document scope, and update #3337 without stopping the user's AppHost.
+
+Review: A separate Aspire 13.6.5 dashboard offered 36 real Xcode simulators. Cancel produced no build; selecting the second simulator passed its UDID through `Device` and `_DeviceName`. In the same harness, two authorized Android phone fixtures and two running emulator fixtures produced separate pickers; the selected second serial reached the guarded SDK build in each case. The probe intentionally stopped before deployment. Multiple physical iPhones and cold AVD boot were covered with deterministic discovery/tooling tests, not live hardware. The original dashboard and phone apps were not restarted.

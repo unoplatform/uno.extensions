@@ -9,4 +9,8 @@ internal sealed record Simulator(
 	[property: JsonPropertyName("udid")] string? Udid,
 	[property: JsonPropertyName("name")] string? Name,
 	[property: JsonPropertyName("state")] string? State,
-	[property: JsonPropertyName("isAvailable")] bool? IsAvailable = null);
+	[property: JsonPropertyName("isAvailable")] bool? IsAvailable = null)
+{
+	[JsonIgnore]
+	internal string? Runtime { get; init; }
+}

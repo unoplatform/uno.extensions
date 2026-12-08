@@ -37,6 +37,27 @@ public class Given_AndroidEmulatorHead
 	}
 
 	[TestMethod]
+	public async Task When_AnEmulatorIsPinned_Then_TheSdkAndAdbUseTheSameSerial()
+	{
+		var builder = _solution.CreateBuilder();
+		var head = _solution.AddAndroidEmulator(builder).WithDevice("emulator-5556");
+		var result = await ExecutionConfiguration.ResolveAsync(builder, head.Resource);
+		result.Arguments.Select(argument => argument.Value).Should().Contain("-p:Device=emulator-5556")
+			.And.Contain("-p:AdbTarget=-s emulator-5556").And.NotContain("-p:AdbTarget=-e");
+	}
+
+	[TestMethod]
+	[DataRow("5554")]
+	[DataRow("emulator-0")]
+	[DataRow("emulator-5554;foo")]
+	public void When_ThePinIsNotAnEmulatorSerial_Then_RegistrationFails(string device)
+	{
+		var head = _solution.AddAndroidEmulator(_solution.CreateBuilder());
+		Action configure = () => head.WithDevice(device);
+		configure.Should().Throw<ArgumentException>();
+	}
+
+	[TestMethod]
 	public async Task When_TheDevServerHasAPort_Then_TheDeployKeepsIt()
 	{
 		var builder = _solution.CreateBuilder(withDevServer: true);

@@ -8,7 +8,7 @@ uid: Uno.Extensions.Aspire.Overview
 An Uno Platform app runs on several platforms from one project, and some of those platforms do not behave like an ordinary .NET process. This page explains how Uno.Extensions connects an Uno app to Aspire, and what changes on each target platform. To set it up, follow [How-To: Run an app with its backend under Aspire](xref:Uno.Extensions.Aspire.HowToAspire).
 
 > [!NOTE]
-> The AppHost API is experimental (`UNOASPIRE001`). The head API covers desktop, WebAssembly, the Android emulator, the iOS simulator and physical Android and iOS devices. Mac Catalyst and Windows (WinAppSDK) have no heads. The upcoming name-first, optional-ID contract is specified in lot 8. Historical explicit-ID dashboard runs verified GET/POST, logs and traces; implicit hardware selection has not been smoke-tested.
+> The AppHost API is experimental (`UNOASPIRE001`). The head API covers desktop, WebAssembly, the Android emulator, the iOS simulator and physical Android and iOS devices. Mac Catalyst and Windows (WinAppSDK) have no heads. Physical-device registration uses the name-first, optional-ID contract specified in lot 8. Historical explicit-ID dashboard runs verified GET/POST, logs and traces; implicit hardware selection has not been smoke-tested.
 
 ## Why an Uno app needs an integration
 
@@ -94,7 +94,9 @@ api.WithEnvironment("Cors__Origin", wasm.GetEndpoint("http"));
 
 ## How a head starts
 
-Every head runs `dotnet run` on the app's project for one target framework. The desktop head starts with the AppHost. The other heads start when you start them from the dashboard, so a run does not build every platform, and the emulator/simulator heads need a running emulator or simulator. Physical-device heads require the selected connected phone and also start explicitly from the dashboard.
+Every head runs `dotnet run` on the app's project for one target framework. The desktop head starts with the AppHost. The other heads start when you start them from the dashboard, so a run does not build every platform. Physical-device heads require an eligible connected phone.
+
+All four mobile heads — Android emulator, iOS simulator, physical Android and physical iOS — select targets at Start. Without a pin, the only eligible target is selected automatically; multiple eligible targets open a picker in the Aspire dashboard. No eligible targets, a canceled or invalid choice, or unavailable dashboard interaction when a choice is required stops the start safely, before building or writing a relay lease. No arbitrary target is launched and there is no console prompt. Each Start reevaluates implicit selection for that head. An explicit pin bypasses the picker; an unavailable pinned target fails rather than falling back.
 
 ```mermaid
 sequenceDiagram
@@ -232,7 +234,7 @@ sequenceDiagram
 |---|---|---|---|---|
 | AppHost method | `AddDesktop()` | `AddWebAssembly()` | `AddAndroidEmulator()` | `AddiOSSimulator()` |
 | Starts | With the AppHost | From the dashboard | From the dashboard | From the dashboard |
-| Runs | `dotnet run` | `dotnet run`, served on the head's `http` endpoint | `dotnet run -p:AdbTarget=-e`, on the running emulator | `dotnet run -p:Device=<udid>`, on the booted simulator |
+| Runs | `dotnet run` | `dotnet run`, served on the head's `http` endpoint | `dotnet run`, targeting the selected emulator serial | `dotnet run -p:Device=<udid>`, on the selected simulator |
 | Gets its environment | From the process | Written into the bootstrapper configuration | Written into the APK's environment file | Compiled into the app by the bundler |
 | Reaches your machine at | `localhost` | `localhost`, from the browser | Dev server connection | `localhost` |
 | Service addresses | As Aspire passes them | As Aspire passes them | Local HTTP(S) through the dev server; remote endpoints direct | `http` only |
@@ -286,6 +288,7 @@ flowchart LR
     DevServer -->|"HTTP or HTTPS"| Api["Local API"]
 ```
 
+- The picker offers running Android emulators and installed Android Virtual Devices (AVDs); selecting a stopped AVD starts it before deployment. Use `AddAndroidEmulator().WithDevice("emulator-5554")` to pin a running emulator by its exact `adb devices` serial. This pin is not an AVD name.
 - The emulator's factory-created clients call local services through the [HTTP relay](#api-calls-through-the-dev-server). The service addresses in the APK are placeholders, not loopback aliases. Endpoints on other machines keep their addresses.
 - Variable names are written in upper case, because the Android runtime drops lowercase ones. Configuration keys ignore case, so the app reads them as usual.
 
@@ -303,15 +306,15 @@ flowchart LR
 ```
 
 - The simulator shares your machine's loopback, so addresses keep `localhost`, but over `http` only: the simulator does not trust your development certificate either. It needs no relay.
-- The head runs on the one booted simulator, or the simulator selected with `WithDevice(...)` by name or UDID. Its log shows which simulator it picked.
+- `AddiOSSimulator()` selects among eligible available simulators using the dashboard picker rules above. Use `AddiOSSimulator().WithDevice(nameOrUdid)` to pin a simulator by name or UDID.
 - A value with a backslash cannot be written: the bundler writes values into C source without escaping them.
 
 ### Physical Android and iOS devices
 
-Use `AddAndroidDevice([ResourceName] string? name = null, string? deviceId = null)` or `AddiOSDevice([ResourceName] string? name = null, string? deviceId = null)`. Their default names are `<app>-android-device` and `<app>-ios-device`. Both take the resource name first: `AddAndroidDevice()` / `AddiOSDevice()` use default names; `AddAndroidDevice("phone")` / `AddiOSDevice("phone")` change only the name. Use `deviceId:` to pin hardware, for example `AddAndroidDevice(deviceId: androidSerial)` or `AddiOSDevice(deviceId: iosUdid)`. Multiple devices require distinct names and explicit IDs, with references and environment configured independently on each.
+Use `AddAndroidDevice([ResourceName] string? name = null, string? deviceId = null)` or `AddiOSDevice([ResourceName] string? name = null, string? deviceId = null)`. Their default names are `<app>-android-device` and `<app>-ios-device`. Both take the resource name first: `AddAndroidDevice()` / `AddiOSDevice()` use default names; `AddAndroidDevice("phone")` / `AddiOSDevice("phone")` change only the name. Use `deviceId:` to pin hardware, for example `AddAndroidDevice(deviceId: androidSerial)` or `AddiOSDevice(deviceId: iosUdid)`. Multiple device heads require distinct names, with references and environment configured independently on each. Pin IDs when each head must consistently target a particular phone.
 
-- Selection is noninteractive: without an ID, exactly one eligible physical phone is required; zero or multiple eligible phones fail with guidance, without a picker or console prompt. Android implicit selection is USB-only and excludes emulators and paired Wi-Fi targets. Pin the exact `adb devices` identifier with `deviceId:` for paired Wi-Fi. Android never applies the emulator flag `AdbTarget=-e`.
-- iOS selects a single physical phone when the ID is omitted; an explicit ID is a hardware UDID, not a simulator identifier or name. The AppHost runs on macOS with Xcode; the phone must be paired, trusted, in Developer Mode, and covered by the app's signing and provisioning configuration.
+- Without an ID, the only eligible physical phone is selected automatically; multiple eligible phones prompt in the Aspire dashboard. Zero eligible phones, cancellation, or unavailable interaction when a choice is required stops startup safely. Android implicit selection is USB-only and excludes emulators and paired Wi-Fi targets. Pin the exact `adb devices` identifier with `deviceId:` for paired Wi-Fi. Android never applies the emulator flag `AdbTarget=-e`.
+- iOS selects among eligible physical phones when the ID is omitted; an explicit ID is a hardware UDID, not a simulator identifier or name. The AppHost runs on macOS with Xcode; the phone must be paired, trusted, in Developer Mode, and covered by the app's signing and provisioning configuration.
 - These are explicit-start, run-only heads, excluded from deployment manifests. Their builds and baked environment belong to the selected head, with no automatic injection into ordinary IDE builds.
 - The phone must reach the Uno dev server. Referenced loopback HTTP(S) services and OTLP use its relay; non-loopback services stay direct. No cleartext policy or emulator address rewrite is added. The relay's existing protocol limits and network trust boundary still apply.
 - Stop ends the AppHost launch tooling, without promising termination of the installed app on physical hardware.

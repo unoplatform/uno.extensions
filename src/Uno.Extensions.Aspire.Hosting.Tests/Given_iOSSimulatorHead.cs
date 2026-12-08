@@ -154,18 +154,27 @@ public class Given_iOSSimulatorHead
 			}
 			""";
 
-		IOSSimulators.Select(json, "app-ios", null).Should().Be(Udid);
+		IOSSimulators.Options(json, "app-ios").Should().ContainSingle().Which.Key.Should().Be(Udid);
 	}
 
 	[TestMethod]
-	[DataRow("""{ "devices": {} }""", "no booted iOS simulator", DisplayName = "None booted")]
-	[DataRow("""{ "devices": { "com.apple.CoreSimulator.SimRuntime.iOS-26-0": [ { "udid": "A", "name": "iPhone 17", "state": "Booted" }, { "udid": "B", "name": "iPad", "state": "Booted" } ] } }""", "several booted iOS simulators (iPhone 17 A, iPad B)", DisplayName = "Two booted")]
-	[DataRow("not json", "could not be read", DisplayName = "Unreadable")]
-	public void When_NoSingleiOSSimulatorIsBooted_Then_TheStartFails(string json, string message)
-	{
-		var select = () => IOSSimulators.Select(json, "app-ios", null);
+	public void When_NoEligibleSimulatorExists_Then_ThePickerGetsNoOptions() =>
+		IOSSimulators.Options("""{ "devices": {} }""", "app-ios").Should().BeEmpty();
 
-		select.Should().Throw<DistributedApplicationException>().WithMessage($"*{message}*");
+	[TestMethod]
+	public void When_SimulatorsOnDifferentRuntimesAreAvailable_Then_BothCanBeChosen()
+	{
+		var options = IOSSimulators.Options(Simulators, "app-ios");
+		options.Select(option => option.Key).Should().BeEquivalentTo([Udid, OtherUdid]);
+		options.Single(option => option.Key == OtherUdid).Value.Should().Contain("26.0").And.Contain("Shutdown");
+		options.Single(option => option.Key == Udid).Value.Should().Contain("27.1").And.Contain("Booted");
+	}
+
+	[TestMethod]
+	public void When_SimulatorDiscoveryIsUnreadable_Then_TheStartFails()
+	{
+		var select = () => IOSSimulators.Options("not json", "app-ios");
+		select.Should().Throw<DistributedApplicationException>().WithMessage("*could not be read*");
 	}
 
 	[TestMethod]

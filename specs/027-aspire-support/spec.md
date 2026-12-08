@@ -984,3 +984,7 @@ the host's loopback, so it needs no relay. Its bundler hook is what a physical i
   a connection, overlapping requests, and the span.
 - `Given_AppBuildLogic`, in the same project, runs the client package's build logic with MSBuild in
   a process, on a project that stands in for the app, against the file the AppHost wrote.
+
+### Mobile target picker (supersedes Lot 8's noninteractive ambiguity rule)
+
+At Start, enumerate only the head's target kind. Select a single candidate automatically; when several are eligible, offer an Aspire dashboard choice before building or writing a relay lease. No candidates, canceled or invalid choices must never launch an arbitrary target. Noninteractive ambiguous starts must give pinning guidance. A configured device ID, emulator serial or simulator name/UDID bypasses the picker. Reevaluate an implicit selection at every Start; never let selection for one head affect another. Preserve physical-device build isolation and relay defaults.

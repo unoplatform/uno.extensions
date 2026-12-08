@@ -40,21 +40,26 @@ internal static class IOSSimulators
 		}
 	}
 
-	/// <summary>
-	/// The UDID of the simulator named <paramref name="device"/>, by name or UDID, else of the one booted, checked before the
-	/// build: a UDID differs from Mac to Mac.
-	/// </summary>
-	internal static async Task<string> SelectAsync(string headName, string? device, CancellationToken cancellationToken) =>
-		Select(await ListAsync(headName, cancellationToken).ConfigureAwait(false), headName, device);
-
-	/// <summary>
-	/// The UDID, in upper case as .NET for iOS compares it, of the simulator to run on, from the output of
-	/// <c>xcrun simctl list devices --json</c>.
-	/// </summary>
-	internal static string Select(string json, string headName, string? device)
+#pragma warning disable ASPIREINTERACTION001 // The simulator picker uses Aspire's dashboard interaction API.
+	internal static async Task<string> SelectAsync(string headName, string? device, IInteractionService interactions, CancellationToken cancellationToken)
 	{
-		var simulators = Read(json, headName);
-		var udid = device is null ? SelectBooted(simulators, headName) : SelectNamed(simulators, headName, device);
+		var json = await ListAsync(headName, cancellationToken).ConfigureAwait(false);
+		return device is not null
+			? Select(json, headName, device)
+			: await MobileTargetPicker.SelectAsync(Options(json, headName), "iOS simulator", "Install an iOS simulator in Xcode, or pin one with WithDevice(nameOrUdid).", interactions, cancellationToken).ConfigureAwait(false);
+	}
+#pragma warning restore ASPIREINTERACTION001
+
+	internal static KeyValuePair<string, string>[] Options(string json, string headName) => Read(json, headName)
+		.Select(sim => (sim, id: Guid.TryParseExact(sim.Udid, "D", out var id) ? id.ToString("D").ToUpperInvariant() : null))
+		.Where(entry => entry.id is not null)
+		.DistinctBy(entry => entry.id)
+		.Select(entry => KeyValuePair.Create(entry.id!, $"{entry.sim.Name} (iOS {entry.sim.Runtime}, {entry.sim.State}, {entry.id})"))
+		.ToArray();
+
+	internal static string Select(string json, string headName, string device)
+	{
+		var udid = SelectNamed(Read(json, headName), headName, device);
 		if (!Guid.TryParseExact(udid, "D", out _))
 		{
 			throw new DistributedApplicationException($"xcrun simctl gave '{headName}' the simulator UDID '{udid}', which is not one.");
@@ -156,23 +161,10 @@ internal static class IOSSimulators
 
 		return (list?.Devices ?? [])
 			.Where(runtime => runtime.Key.Contains(IOSRuntimeMarker, StringComparison.Ordinal))
-			.SelectMany(runtime => runtime.Value)
+			.SelectMany(runtime => runtime.Value.Select(sim => sim with { Runtime = runtime.Key.Split(IOSRuntimeMarker)[^1].Replace('-', '.') }))
 			// An unavailable one is left by a runtime Xcode no longer has: its build succeeds and its launch fails.
 			.Where(simulator => !string.IsNullOrEmpty(simulator.Udid) && simulator.IsAvailable != false)
 			.ToList();
-	}
-
-	private static string SelectBooted(List<Simulator> simulators, string headName)
-	{
-		var booted = simulators.Where(IsBooted).ToList();
-		return booted switch
-		{
-			[{ Udid: { } udid }] => udid,
-			[] => throw new DistributedApplicationException(
-				$"'{headName}' found no booted iOS simulator. Boot one, for example with Xcode's Simulator app, or name one with WithDevice."),
-			_ => throw new DistributedApplicationException(
-				$"'{headName}' found several booted iOS simulators ({Describe(booted)}). Name one with WithDevice."),
-		};
 	}
 
 	// A name can be on several runtimes: the booted one is taken.
