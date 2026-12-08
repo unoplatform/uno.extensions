@@ -876,7 +876,17 @@ historical evidence for transport only; they do not prove this orchestration or 
   without logging secrets, tokens, environment values or secret-bearing command lines. Client
   artifacts are inspectable; backend secrets must not be baked into them.
 
-**Acceptance checks (not yet claimed as verified):** API/default-name and multiple-named-head
+**USB verification (#3337):** On a Pixel 10 Pro and a paired iPhone, disposable native .NET apps
+used the Uno client build targets and the new AppHost device APIs. Each harness published the
+real head pre-start event, executed the resolved SDK run command and read back the head-scoped
+environment value from the running app. Android selected the phone while an emulator was also
+online; iOS signed for hardware with an existing development profile. The iOS smoke used a
+one-run `ValidateXcodeVersion=false` override because Xcode 27.2 did not match the installed
+workload; this is not a product setting or a supported-toolchain claim. Neither smoke drove the
+dashboard or made a service request. GET/POST, OTLP, and Wi-Fi through these new heads remain
+separate end-to-end checks; lot 7's manual relay evidence is not a substitute.
+
+**Acceptance checklist:** API/default-name and multiple-named-head
 coverage; explicit-start/run-only metadata; exact Android serial selection including paired Wi-Fi
 and absence of emulator flags; hardware iOS selection/signing diagnostics; isolated build outputs
 and environments for two heads sharing a TFM; no ordinary IDE phone injection; loopback relay and

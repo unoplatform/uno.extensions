@@ -134,6 +134,6 @@ Review: the Android build-output regression failed with the old loopback address
 - [x] Add explicit physical targets without changing emulator or simulator selection.
 - [x] Scope build artifacts, relay leases and baked environment to each device head; verify simulator and ordinary IDE builds cannot consume phone values.
 - [x] Test CLI arguments, service/telemetry configuration, build/publish gates and error cases.
-- [ ] Document pairing, signing, connectivity, shutdown behavior and verification limits; review and publish the stacked PR.
+- [x] Document pairing, signing, connectivity, shutdown behavior and verification limits; publish the stacked draft PR.
 
-Review: Release suites passed (230 hosting, four platform skips; 126 client). The package-only Release build had zero errors and 1,531 warnings, the same count as the parent control. Android ARM64 SDK smoke build included the isolated value in `__environment__.txt`. USB device validation is tracked in the stacked PR.
+Review: Release suites passed (230 hosting, four platform skips; 126 client). The package-only Release build had zero errors and 1,531 warnings, the same count as the parent control. Android ARM64 SDK smoke build included the isolated value in `__environment__.txt`. USB deployment, launch and in-app scoped environment passed on a Pixel and iPhone via each real pre-start event and resolved run command. Neither smoke tested on-phone relay GET/POST or OTLP. See the [lot 8 verification boundaries](spec.md#physical-device-heads-lot-8) and [stacked draft PR](https://github.com/unoplatform/uno.extensions/pull/3337).
