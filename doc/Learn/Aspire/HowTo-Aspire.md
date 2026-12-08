@@ -261,9 +261,23 @@ What to know:
 
 ## Physical Android and iOS devices
 
-Register a phone with `AddAndroidDevice(string serial, string? name = null)` or `AddiOSDevice(string udid, string? name = null)`. The default resource names are `app-android-device` and `app-ios-device` for a project registered as `app`. For several phones, pass a distinct `name` for each head.
+Register a physical device with `AddAndroidDevice([ResourceName] string? name = null, string? deviceId = null)` or `AddiOSDevice([ResourceName] string? name = null, string? deviceId = null)`. The ID is optional when selecting a single physical phone. A single positional string names the resource; it is **not** a device ID.
 
-Keep machine-specific IDs in AppHost configuration (for example, local environment variables `Devices__AndroidSerial` and `Devices__iOSUdid`) rather than committing them:
+Choose one registration form per phone:
+
+```csharp
+// No arguments: default resource name, implicit single-phone selection.
+app.AddAndroidDevice().WithReference(api).WaitFor(api);
+app.AddiOSDevice().WithReference(api).WaitFor(api);
+
+// Alternatively, name only: same selection, custom dashboard resource name.
+app.AddAndroidDevice("android-phone").WithReference(api).WaitFor(api);
+app.AddiOSDevice("ios-phone").WithReference(api).WaitFor(api);
+```
+
+The default names are `app-android-device` and `app-ios-device` for a project registered as `app`. Selection is noninteractive: it never opens a picker or waits for console input. Without an ID, exactly one eligible physical phone must be connected; no eligible phone or multiple eligible phones produces an actionable error. Android implicit selection is **USB-only** and excludes emulators and paired Wi-Fi targets. To use a paired Wi-Fi Android phone, pin its exact `adb devices` identifier with `deviceId:`. iOS implicit selection considers physical devices, not simulators.
+
+For multiple phones, give each head a distinct resource name **and an explicit ID**. Keep machine-specific IDs in local AppHost configuration (for example, environment variables `Devices__AndroidSerial` and `Devices__iOSUdid`) rather than committing them:
 
 ```csharp
 var androidSerial = builder.Configuration["Devices:AndroidSerial"]
@@ -271,21 +285,17 @@ var androidSerial = builder.Configuration["Devices:AndroidSerial"]
 var iosUdid = builder.Configuration["Devices:iOSUdid"]
     ?? throw new InvalidOperationException("Configure Devices:iOSUdid.");
 
-app.AddAndroidDevice(androidSerial)
+app.AddAndroidDevice(name: "android-phone", deviceId: androidSerial)
     .WithReference(api).WaitFor(api);
-app.AddiOSDevice(iosUdid)
+app.AddiOSDevice(name: "ios-phone", deviceId: iosUdid)
     .WithReference(api).WaitFor(api);
 
-// Optional additional phone, with its own resource name and configuration.
-var secondSerial = builder.Configuration["Devices:SecondAndroidSerial"];
-if (!string.IsNullOrWhiteSpace(secondSerial))
-{
-    app.AddAndroidDevice(secondSerial, name: "app-android-qa")
-        .WithReference(api).WaitFor(api);
-}
+// To pin a phone while keeping the default resource name:
+// app.AddAndroidDevice(deviceId: androidSerial);
+// app.AddiOSDevice(deviceId: iosUdid);
 ```
 
-Add only the heads you intend to use. Android requires the Android SDK and an authorized device listed by `adb devices`; copy its exact serial, including the identifier of a paired Wi-Fi device. Device launch must not use the emulator flag `AdbTarget=-e`.
+Add only the heads you intend to use. Android requires the Android SDK and an authorized device listed by `adb devices`. Device launch must not use the emulator flag `AdbTarget=-e`.
 
 iOS requires macOS, Xcode, a paired and trusted phone with Developer Mode enabled, and valid signing/provisioning for the app and device. Use the physical hardware UDID shown by Xcode's Devices and Simulators window, not a simulator UDID. `AddiOSSimulator()` and its `WithDevice(...)` selection keep their existing behavior.
 
@@ -294,9 +304,6 @@ Start each phone head explicitly in the dashboard. These heads are run-only and 
 The phone must be able to reach the Uno dev server over the selected network or paired-device connection. USB or Wi-Fi deployment alone does not prove that connection works. Referenced loopback HTTP(S) services and OTLP go through the dev server relay; non-loopback services keep their direct addresses. Do not add a cleartext policy, an emulator flag or a loopback alias for this route. Keep the dev server enabled for relayed services: there is no direct loopback fallback. The [relay limits](#android-emulator) still apply, and host-side HTTPS does not encrypt an unencrypted dev server connection.
 
 Stopping the head or AppHost ends its launch tooling. It does **not** guarantee termination of the app on the physical phone; close it on the device when needed. Do not log secrets, tokens or environment values, and never put backend secrets into the inspectable client environment.
-
-> [!NOTE]
-> On a USB-connected Pixel and iPhone, starting these heads from the dashboard delivered both GET and POST to a loopback-only backend and displayed each phone’s logs and traces. Stopping the heads ended their SDK launchers (reported as exit code 143 on macOS); both apps continued sending requests until removed.
 
 ## Debugging the app
 

@@ -50,8 +50,8 @@ public class Given_DeviceHeads
 	private IResourceBuilder<UnoDeviceResource> AddDevice(IResourceBuilder<UnoProjectResource> project, bool ios, string? name = null, string? deviceId = null)
 	{
 		IResourceBuilder<UnoDeviceResource> head = ios
-			? project.AddiOSDevice(deviceId ?? IOSUdid, name)
-			: project.AddAndroidDevice(deviceId ?? AndroidSerial, name);
+			? project.AddiOSDevice(name, deviceId)
+			: project.AddAndroidDevice(name, deviceId);
 		_heads.Add(head.Resource);
 		return head;
 	}
@@ -85,7 +85,7 @@ public class Given_DeviceHeads
 	{
 		var builder = _solution.CreateBuilder();
 		var project = builder.AddUnoProject("app", _solution.ProjectPath);
-		var head = AddDevice(project, ios).Resource;
+		var head = AddDevice(project, ios, deviceId: ios ? IOSUdid : AndroidSerial).Resource;
 
 		var arguments = await ArgumentsAsync(builder, head);
 
@@ -114,19 +114,90 @@ public class Given_DeviceHeads
 	}
 
 	[TestMethod]
-	[DataRow(false)]
-	[DataRow(true)]
-	public void When_ANameIsProvided_Then_ItIsUsedInTheModel(bool ios)
+	[DataRow(false, "zero")]
+	[DataRow(true, "zero")]
+	[DataRow(false, "name-only")]
+	[DataRow(true, "name-only")]
+	[DataRow(false, "named-id")]
+	[DataRow(true, "named-id")]
+	[DataRow(false, "positional-name-and-id")]
+	[DataRow(true, "positional-name-and-id")]
+	[DataRow(false, "explicit-null")]
+	[DataRow(true, "explicit-null")]
+	public async Task When_RegisteredWithNameFirstOptionalDeviceId_Then_IdentityAndHardwareSelectionMatch(bool ios, string call)
 	{
 		var builder = _solution.CreateBuilder();
-		var head = AddDevice(builder.AddUnoProject("app", _solution.ProjectPath), ios, "phone").Resource;
+		var project = builder.AddUnoProject("app", _solution.ProjectPath);
+		var deviceId = ios ? IOSUdid : AndroidSerial;
+		IResourceBuilder<UnoDeviceResource> registration = (ios, call) switch
+		{
+			(false, "zero") => project.AddAndroidDevice(),
+			(true, "zero") => project.AddiOSDevice(),
+			(false, "name-only") => project.AddAndroidDevice("phone"),
+			(true, "name-only") => project.AddiOSDevice("phone"),
+			(false, "named-id") => project.AddAndroidDevice(deviceId: deviceId),
+			(true, "named-id") => project.AddiOSDevice(deviceId: deviceId),
+			(false, "positional-name-and-id") => project.AddAndroidDevice("phone", deviceId),
+			(true, "positional-name-and-id") => project.AddiOSDevice("phone", deviceId),
+			(false, "explicit-null") => project.AddAndroidDevice(deviceId: null),
+			(true, "explicit-null") => project.AddiOSDevice(deviceId: null),
+			_ => throw new ArgumentOutOfRangeException(nameof(call)),
+		};
+		var head = registration.Resource;
+		_heads.Add(head);
+		var pinned = call is "named-id" or "positional-name-and-id";
+		var expectedName = call is "name-only" or "positional-name-and-id"
+			? "phone" : ios ? "app-ios-device" : "app-android-device";
 
-		head.Name.Should().Be("phone");
-		builder.Resources.Should().ContainSingle(resource => resource.Name == "phone").Which.Should().BeSameAs(head);
+		var arguments = await ArgumentsAsync(builder, head);
+
+		head.Name.Should().Be(expectedName);
+		head.DeviceId.Should().Be(pinned ? deviceId : null);
+		head.Project.Should().BeSameAs(project.Resource);
+		builder.Resources.Should().ContainSingle(resource => resource.Name == expectedName).Which.Should().BeSameAs(head);
+		head.TargetFramework.Should().Be(ios ? TestSolution.IOSTargetFramework : TestSolution.AndroidTargetFramework);
+		head.Annotations.OfType<ExplicitStartupAnnotation>().Should().ContainSingle();
+		head.Annotations.OfType<ManifestPublishingCallbackAnnotation>().Should().Equal(ManifestPublishingCallbackAnnotation.Ignore);
+		ArtifactsPath(arguments).Should().Be(head.ArtifactsPath);
+		arguments.Should().Contain($"-p:UnoAspireDeviceSession={head.TelemetryRelayId}");
+		arguments.Should().NotContain(argument => argument.Contains("simulator", StringComparison.OrdinalIgnoreCase)
+			|| argument.Contains(":v2:", StringComparison.Ordinal) || argument == "-p:AdbTarget=-e");
+		arguments.Where(argument => argument.StartsWith("-p:Device=", StringComparison.Ordinal))
+			.Should().Equal(pinned ? [$"-p:Device={deviceId}"] : Array.Empty<string>());
+		if (ios)
+		{
+			arguments.Should().ContainInOrder("-r", "ios-arm64");
+			arguments.Where(argument => argument.StartsWith("-p:_DeviceName=", StringComparison.Ordinal))
+				.Should().Equal(pinned ? [$"-p:_DeviceName={deviceId}"] : Array.Empty<string>());
+			arguments.Should().NotContain(argument => argument.StartsWith("-p:AdbTarget=", StringComparison.Ordinal));
+		}
+		else
+		{
+			arguments.Where(argument => argument.StartsWith("-p:AdbTarget=", StringComparison.Ordinal))
+				.Should().Equal(pinned ? [$"-p:AdbTarget=-s {deviceId}"] : ["-p:AdbTarget=-d"]);
+			arguments.Should().NotContain(argument => argument.StartsWith("-p:_DeviceName=", StringComparison.Ordinal));
+		}
 	}
 
 	[TestMethod]
-	[DataRow(null, DisplayName = "Null identifier")]
+	[DataRow(false, "emulator-5554")]
+	[DataRow(false, "EMULATOR-5556")]
+	[DataRow(true, "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")]
+	[DataRow(true, "iPhone-16")]
+	[DataRow(true, ":v2:udid=AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")]
+	public void When_AnEmulatorOrSimulatorIdentifierIsProvided_Then_RegistrationRejectsIt(bool ios, string identifier)
+	{
+		var builder = _solution.CreateBuilder();
+		var project = builder.AddUnoProject("app", _solution.ProjectPath);
+		var before = builder.Resources.ToArray();
+
+		Action register = () => AddDevice(project, ios, deviceId: identifier);
+
+		register.Should().Throw<ArgumentException>();
+		builder.Resources.Should().Equal(before, "invalid identifiers must not register partial heads");
+	}
+
+	[TestMethod]
 	[DataRow("", DisplayName = "Empty identifier")]
 	[DataRow(" ", DisplayName = "Whitespace identifier")]
 	[DataRow("device id", DisplayName = "Embedded space")]
@@ -137,14 +208,14 @@ public class Given_DeviceHeads
 	[DataRow("device;Injected=true", DisplayName = "MSBuild property separator")]
 	[DataRow("device\"other", DisplayName = "Double quote")]
 	[DataRow("$(Injected)", DisplayName = "MSBuild expression")]
-	public void When_AnIdentifierIsUnsafe_Then_RegistrationRejectsIt(string? identifier)
+	public void When_AnIdentifierIsUnsafe_Then_RegistrationRejectsIt(string identifier)
 	{
 		var builder = _solution.CreateBuilder();
 		var project = builder.AddUnoProject("app", _solution.ProjectPath);
 		var before = builder.Resources.ToArray();
 
-		Action android = () => project.AddAndroidDevice(identifier!);
-		Action ios = () => project.AddiOSDevice(identifier!);
+		Action android = () => project.AddAndroidDevice(deviceId: identifier);
+		Action ios = () => project.AddiOSDevice(deviceId: identifier);
 
 		android.Should().Throw<ArgumentException>();
 		ios.Should().Throw<ArgumentException>();
@@ -210,6 +281,44 @@ public class Given_DeviceHeads
 	}
 
 	[TestMethod]
+	[DataRow(false)]
+	[DataRow(true)]
+	public async Task When_AutomaticSelectionHasResolved_Then_TheSDKReceivesTheSelectedPhone(bool ios)
+	{
+		var builder = _solution.CreateBuilder();
+		var head = AddDevice(builder.AddUnoProject("app", _solution.ProjectPath), ios).Resource;
+		var id = ios ? IOSUdid : AndroidSerial;
+		await head.ResolveDeviceAsync((isIOS, _) =>
+		{
+			isIOS.Should().Be(ios);
+			return Task.FromResult(id);
+		}, CancellationToken.None);
+
+		var arguments = await ArgumentsAsync(builder, head);
+
+		head.DeviceId.Should().BeNull("the next start must rediscover the phone");
+		arguments.Should().Contain($"-p:Device={id}");
+		arguments.Should().Contain(ios ? $"-p:_DeviceName={id}" : $"-p:AdbTarget=-s {id}");
+	}
+
+	[TestMethod]
+	public async Task When_Restarting_Then_OnlyAnImplicitIdIsRediscoveredAndFailureClearsStaleSelection()
+	{
+		var project = _solution.CreateBuilder().AddUnoProject("app", _solution.ProjectPath);
+		var implicitHead = AddDevice(project, false, "auto").Resource;
+		var pinnedHead = AddDevice(project, false, "pinned", AndroidSerial).Resource;
+		await implicitHead.ResolveDeviceAsync((_, _) => Task.FromResult(AndroidSerial), CancellationToken.None);
+		Task<string> NoPhone(bool _, CancellationToken ct) => throw new DistributedApplicationException("No phone");
+
+		await pinnedHead.ResolveDeviceAsync(NoPhone, CancellationToken.None);
+		Func<Task> restart = () => implicitHead.ResolveDeviceAsync(NoPhone, CancellationToken.None);
+		await restart.Should().ThrowAsync<DistributedApplicationException>();
+
+		pinnedHead.SelectedDevice.Should().Be(AndroidSerial);
+		implicitHead.SelectedDevice.Should().BeNull();
+	}
+
+	[TestMethod]
 	public Task When_AndroidHeadsStart_Then_BuildsAndEnvironmentsRemainIsolated() => VerifyIsolatedStartsAsync(ios: false);
 
 	[TestMethod]
@@ -222,7 +331,7 @@ public class Given_DeviceHeads
 		builder.Configuration["DcpPublisher:CliPath"] = "dcp";
 		builder.Configuration["DcpPublisher:DashboardPath"] = "dashboard";
 		var project = builder.AddUnoProject("app", _solution.ProjectPath);
-		var first = AddDevice(project, ios, "first-phone").WithEnvironment("HeadMarker", "first").Resource;
+		var first = AddDevice(project, ios, "first-phone", ios ? IOSUdid : AndroidSerial).WithEnvironment("HeadMarker", "first").Resource;
 		var second = AddDevice(project, ios, "second-phone", ios ? "00008110-001234AB0CDE001F" : "R58M567efgh")
 			.WithEnvironment("HeadMarker", "second").Resource;
 		var firstPath = ArtifactsPath(await ArgumentsAsync(builder, first));

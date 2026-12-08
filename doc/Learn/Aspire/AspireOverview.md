@@ -8,7 +8,7 @@ uid: Uno.Extensions.Aspire.Overview
 An Uno Platform app runs on several platforms from one project, and some of those platforms do not behave like an ordinary .NET process. This page explains how Uno.Extensions connects an Uno app to Aspire, and what changes on each target platform. To set it up, follow [How-To: Run an app with its backend under Aspire](xref:Uno.Extensions.Aspire.HowToAspire).
 
 > [!NOTE]
-> The AppHost API is experimental (`UNOASPIRE001`). The head API covers desktop, WebAssembly, the Android emulator, the iOS simulator and physical Android and iOS devices. Mac Catalyst and Windows (WinAppSDK) have no heads. The physical-device contract is specified in lot 8; earlier manual phone runs verify the relay transport, not the complete device-head lifecycle.
+> The AppHost API is experimental (`UNOASPIRE001`). The head API covers desktop, WebAssembly, the Android emulator, the iOS simulator and physical Android and iOS devices. Mac Catalyst and Windows (WinAppSDK) have no heads. The upcoming name-first, optional-ID contract is specified in lot 8. Historical explicit-ID dashboard runs verified GET/POST, logs and traces; implicit hardware selection has not been smoke-tested.
 
 ## Why an Uno app needs an integration
 
@@ -308,10 +308,10 @@ flowchart LR
 
 ### Physical Android and iOS devices
 
-Use `AddAndroidDevice(string serial, string? name = null)` or `AddiOSDevice(string udid, string? name = null)`. Their default names are `<app>-android-device` and `<app>-ios-device`. Supply distinct names for multiple heads, with references and environment configured independently on each.
+Use `AddAndroidDevice([ResourceName] string? name = null, string? deviceId = null)` or `AddiOSDevice([ResourceName] string? name = null, string? deviceId = null)`. Their default names are `<app>-android-device` and `<app>-ios-device`. Both take the resource name first: `AddAndroidDevice()` / `AddiOSDevice()` use default names; `AddAndroidDevice("phone")` / `AddiOSDevice("phone")` change only the name. Use `deviceId:` to pin hardware, for example `AddAndroidDevice(deviceId: androidSerial)` or `AddiOSDevice(deviceId: iosUdid)`. Multiple devices require distinct names and explicit IDs, with references and environment configured independently on each.
 
-- Android takes the exact serial from `adb devices`, including a paired Wi-Fi device. It selects that device explicitly and never applies the emulator flag `AdbTarget=-e`.
-- iOS takes a hardware UDID, not a simulator identifier or name. The AppHost runs on macOS with Xcode; the phone must be paired, trusted, in Developer Mode, and covered by the app's signing and provisioning configuration.
+- Selection is noninteractive: without an ID, exactly one eligible physical phone is required; zero or multiple eligible phones fail with guidance, without a picker or console prompt. Android implicit selection is USB-only and excludes emulators and paired Wi-Fi targets. Pin the exact `adb devices` identifier with `deviceId:` for paired Wi-Fi. Android never applies the emulator flag `AdbTarget=-e`.
+- iOS selects a single physical phone when the ID is omitted; an explicit ID is a hardware UDID, not a simulator identifier or name. The AppHost runs on macOS with Xcode; the phone must be paired, trusted, in Developer Mode, and covered by the app's signing and provisioning configuration.
 - These are explicit-start, run-only heads, excluded from deployment manifests. Their builds and baked environment belong to the selected head, with no automatic injection into ordinary IDE builds.
 - The phone must reach the Uno dev server. Referenced loopback HTTP(S) services and OTLP use its relay; non-loopback services stay direct. No cleartext policy or emulator address rewrite is added. The relay's existing protocol limits and network trust boundary still apply.
 - Stop ends the AppHost launch tooling, without promising termination of the installed app on physical hardware.

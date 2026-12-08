@@ -6,7 +6,7 @@ namespace Aspire.Hosting.ApplicationModel;
 [Experimental(UnoAppDiagnostics.ExperimentalId)]
 public sealed class UnoAndroidDeviceResource : UnoDeviceResource
 {
-	internal UnoAndroidDeviceResource(string name, UnoProjectResource project, string deviceId)
+	internal UnoAndroidDeviceResource(string name, UnoProjectResource project, string? deviceId)
 		: base(name, project, "android", deviceId)
 	{
 	}

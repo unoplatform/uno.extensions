@@ -368,3 +368,5 @@ Pass `"Attempts": 1` when diagnosing. The engine retries a failed test up to 3 t
 ## Aspire: distinguish mobile transport from AppHost device orchestration
 
 For Android emulator services, the DevServer HTTP relay replaces the loopback-IP/cleartext setup; do not present it as an opt-in or preserve a silent cleartext fallback. When comparing physical device support, distinguish a verified request on an actual phone from automatic selection, deployment and shutdown by an AppHost resource. Check the relevant branch or PR in a stack before generalizing beyond the checkout.
+
+When aligning AppHost APIs with MAUI, compare the zero- and one-argument calls, not just the explicit-ID case: a single string names the resource; the hardware identifier is optional and comes second.

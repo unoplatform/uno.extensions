@@ -153,63 +153,79 @@ public static class UnoProjectBuilderExtensions
 
 	/// <summary>Adds a dashboard-started Android head for a physical device. Local services use the Uno dev server.</summary>
 	/// <param name="builder">The app builder.</param>
-	/// <param name="serial">The serial of an authorized device from <c>adb devices</c>, including a paired wireless device.</param>
 	/// <param name="name">The resource name, or <c>&lt;app&gt;-android-device</c> by default.</param>
+	/// <param name="deviceId">An adb serial, including a paired wireless device, or <c>null</c> to use the only authorized USB phone.</param>
 	/// <returns>A builder for the device head.</returns>
 	[Experimental(UnoAppDiagnostics.ExperimentalId)]
 	public static IResourceBuilder<UnoAndroidDeviceResource> AddAndroidDevice(
-		this IResourceBuilder<UnoProjectResource> builder, string serial, [ResourceName] string? name = null)
+		this IResourceBuilder<UnoProjectResource> builder, [ResourceName] string? name = null, string? deviceId = null)
 	{
 		ArgumentNullException.ThrowIfNull(builder);
-		ArgumentException.ThrowIfNullOrWhiteSpace(serial);
-		// The Android SDK interpolates AdbTarget into an adb command. Accept serials, not adb or shell arguments.
-		if (!char.IsAsciiLetterOrDigit(serial[0]) || serial.StartsWith("emulator-", StringComparison.OrdinalIgnoreCase)
-			|| !serial.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_' or ':'))
+		if (deviceId is not null && !PhysicalDeviceId.IsAndroid(deviceId))
 		{
-			throw new ArgumentException("Use a physical device serial from adb devices.", nameof(serial));
+			throw new ArgumentException("Use a physical device serial from adb devices.", nameof(deviceId));
 		}
 
-		var head = new UnoAndroidDeviceResource(name ?? $"{builder.Resource.Name}-android-device", builder.Resource, serial);
-		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForAndroid)
+		var head = new UnoAndroidDeviceResource(name ?? $"{builder.Resource.Name}-android-device", builder.Resource, deviceId);
+		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForAndroid, PreparePhysicalDeviceAsync)
 			.WithArgs(context =>
 			{
 				AddDeviceRunArguments(head, context.Args);
-				context.Args.Add($"{DevicePropertyPrefix}{serial}");
-				context.Args.Add($"-p:AdbTarget=-s {serial}");
+				if (head.SelectedDevice is { } serial)
+				{
+					context.Args.Add($"{DevicePropertyPrefix}{serial}");
+					context.Args.Add($"-p:AdbTarget=-s {serial}");
+				}
+				else
+				{
+					context.Args.Add("-p:AdbTarget=-d");
+				}
 			})
 			.WithExplicitStart();
 	}
 
 	/// <summary>Adds a dashboard-started iOS head for a physical device paired with the AppHost's Mac.</summary>
 	/// <param name="builder">The app builder.</param>
-	/// <param name="udid">The hardware UDID shown in Xcode's Devices and Simulators window (not a simulator UUID).</param>
 	/// <param name="name">The resource name, or <c>&lt;app&gt;-ios-device</c> by default.</param>
+	/// <param name="deviceId">A hardware UDID from Xcode, or <c>null</c> to use the only available physical iOS device.</param>
 	/// <returns>A builder for the device head.</returns>
 	[Experimental(UnoAppDiagnostics.ExperimentalId)]
 	public static IResourceBuilder<UnoiOSDeviceResource> AddiOSDevice(
-		this IResourceBuilder<UnoProjectResource> builder, string udid, [ResourceName] string? name = null)
+		this IResourceBuilder<UnoProjectResource> builder, [ResourceName] string? name = null, string? deviceId = null)
 	{
 		ArgumentNullException.ThrowIfNull(builder);
-		ArgumentException.ThrowIfNullOrWhiteSpace(udid);
-		// Older devices have a 40-digit UDID; newer ones use an eight-digit prefix and a 16-digit suffix.
-		if (!(udid.Length == 40 && udid.All(char.IsAsciiHexDigit))
-			&& !(udid.Length == 25 && udid[8] == '-' && udid[..8].All(char.IsAsciiHexDigit) && udid[9..].All(char.IsAsciiHexDigit)))
+		if (deviceId is not null && !PhysicalDeviceId.IsIOS(deviceId))
 		{
-			throw new ArgumentException("Use a physical iOS hardware UDID from Xcode.", nameof(udid));
+			throw new ArgumentException("Use a physical iOS hardware UDID from Xcode.", nameof(deviceId));
 		}
 
-		var head = new UnoiOSDeviceResource(name ?? $"{builder.Resource.Name}-ios-device", builder.Resource, udid);
-		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForIOSDevice, static (head, _, _) =>
-				OperatingSystem.IsMacOS() ? Task.CompletedTask : throw new DistributedApplicationException($"'{head.Name}' needs a macOS AppHost with Xcode to deploy to an iOS device."))
+		var head = new UnoiOSDeviceResource(name ?? $"{builder.Resource.Name}-ios-device", builder.Resource, deviceId);
+		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForIOSDevice, PreparePhysicalDeviceAsync)
 			.WithArgs(context =>
 			{
 				AddDeviceRunArguments(head, context.Args);
 				context.Args.Add("-r");
 				context.Args.Add("ios-arm64");
-				context.Args.Add($"{DevicePropertyPrefix}{udid}");
-				context.Args.Add($"-p:_DeviceName={udid}");
+				if (head.SelectedDevice is { } udid)
+				{
+					context.Args.Add($"{DevicePropertyPrefix}{udid}");
+					context.Args.Add($"-p:_DeviceName={udid}");
+				}
 			})
 			.WithExplicitStart();
+	}
+
+	private static async Task PreparePhysicalDeviceAsync(UnoDeviceResource head, ILogger logger, CancellationToken cancellationToken)
+	{
+		var ios = head is UnoiOSDeviceResource;
+		if (ios && !OperatingSystem.IsMacOS())
+		{
+			throw new DistributedApplicationException($"'{head.Name}' needs a macOS AppHost with Xcode to deploy to an iOS device.");
+		}
+
+		// dotnet run enumerates simulators/emulators too. Resolve once per start, before build and launch
+		// read their arguments, so neither can prompt or silently switch devices after a disconnect.
+		await head.ResolveDeviceAsync(PhysicalDeviceSelector.SelectAsync, cancellationToken).ConfigureAwait(false);
 	}
 
 	private static void AddDeviceRunArguments(UnoDeviceResource head, IList<object> args)

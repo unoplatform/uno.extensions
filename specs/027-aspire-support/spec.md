@@ -1,7 +1,7 @@
 # 027 - Aspire support for Uno apps
 
 **Status: lots 1 to 4 and 6 in progress (code done; open items listed below), lot 7 in progress (see
-`progress.md`), lot 5 not started. Lot 8 physical-device contract specified below; complete device-head lifecycle verification remains open.**
+`progress.md`), lot 5 not started. Lot 8 physical-device contract specified below; explicit-ID dashboard GET/POST, logs, traces and launcher stop exercised; implicit hardware selection smoke remains open.**
 
 The design is extracted from a working sample: an Uno app on desktop, WebAssembly and Android, an
 ASP.NET Core API and a PostgreSQL container under one AppHost. The sample is local and not in the
@@ -224,8 +224,8 @@ app.AddiOSSimulator().WithReference(api).WaitFor(api);
 | `AddWebAssembly(string? name = null)` | `IResourceBuilder<UnoWebAssemblyResource>` |
 | `AddAndroidEmulator(string? name = null)` | `IResourceBuilder<UnoAndroidEmulatorResource>` |
 | `AddiOSSimulator(string? name = null)` | `IResourceBuilder<UnoiOSSimulatorResource>` |
-| `AddAndroidDevice(string serial, string? name = null)` | `IResourceBuilder<UnoAndroidDeviceResource>` |
-| `AddiOSDevice(string udid, string? name = null)` | `IResourceBuilder<UnoiOSDeviceResource>` |
+| `AddAndroidDevice([ResourceName] string? name = null, string? deviceId = null)` | `IResourceBuilder<UnoAndroidDeviceResource>` |
+| `AddiOSDevice([ResourceName] string? name = null, string? deviceId = null)` | `IResourceBuilder<UnoiOSDeviceResource>` |
 | `WithDevice(string device)` | the iOS simulator head it was called on |
 | `WithTargetFramework(string tfm)` | the head it was called on |
 | `WithLaunchProfile(string profileName)` | the desktop head it was called on |
@@ -240,7 +240,7 @@ app.AddiOSSimulator().WithReference(api).WaitFor(api);
   has the same shape: a project path that starts no process, with one resource per platform.
 - The API is in the `Aspire.Hosting` namespace, as Aspire integrations are, and is marked
   experimental under the diagnostic id `UNOASPIRE001`.
-- Default head names are `<app>-desktop`, `<app>-wasm`, `<app>-android`, `<app>-ios`, `<app>-android-device` and `<app>-ios-device`. Multiple physical devices use distinct explicit head names, each with its own references and environment.
+- Default head names are `<app>-desktop`, `<app>-wasm`, `<app>-android`, `<app>-ios`, `<app>-android-device` and `<app>-ios-device`. Multiple physical devices require distinct explicit head names and device IDs, each with its own references and environment.
 - References are declared per head, because the address a head can use differs per head.
 
 ### How a head runs
@@ -571,12 +571,13 @@ dev server: HttpRelayProcessor ─► allow-list of the head's relay file ─►
   Without the port, the app found no dev server and each call failed with the message that names
   it. So an iOS head (lot 8) needs a way to write the environment into the app, which `--setenv`
   gives, and the dev server port on its build.
-- With an emulator and a device attached, `dotnet run` refused to pick one ("multiple devices are
-  available"): `-p:AdbTarget=-e` does not answer it, so the emulator head does not start. Lot 8 has
-  to pass `--device`.
+- In the historical prototype, with an emulator and a device attached, `dotnet run` refused to pick one ("multiple devices are
+  available"): `-p:AdbTarget=-e` does not answer it, so that prototype emulator head did not start. This is not the current
+  physical-device selection contract; lot 8 selects physical hardware separately.
 - *Unproven:* Refit and Kiota clients on a device (a Kiota client is covered by a test with a
   stand-in for the connection), real authentication, Hot Reload running beside the calls, and the
-  span in the dashboard.
+  span in the dashboard in these lot 7 runs. Later explicit-ID dashboard GET/POST traces were
+  verified in lot 8 below; the other gaps remain.
 
 **Known limits.**
 
@@ -837,20 +838,27 @@ simulator launcher with the iOS 27.1 workload pack only; the 26.0 pack ignored i
 
 ### Physical-device heads (lot 8)
 
-This is the first-class device-head contract. The manual phone runs recorded in lot 7 remain
-historical evidence for transport only; they do not prove this orchestration or its lifecycle.
+This is the upcoming name-first, optional-ID device-head contract in [PR #3337](https://github.com/unoplatform/uno.extensions/pull/3337). The manual phone runs recorded in lot 7 remain historical transport evidence. The later explicit-ID dashboard runs below exercised orchestration, GET/POST, logs, traces and launcher stop; they do not verify implicit hardware selection.
 
-- **API and identity.** `AddAndroidDevice(string serial, string? name = null)` and
-  `AddiOSDevice(string udid, string? name = null)` return separate device resources. Defaults are
+- **API and identity.** `AddAndroidDevice([ResourceName] string? name = null, string? deviceId = null)` and
+  `AddiOSDevice([ResourceName] string? name = null, string? deviceId = null)` return separate device resources. Defaults are
   `<app>-android-device` and `<app>-ios-device`. Distinct explicit names allow multiple heads of
   the same platform and project, each with independent references, waits and environment.
-  Reject missing/blank identifiers and duplicate resource names with actionable diagnostics.
+  `AddAndroidDevice()` / `AddiOSDevice()` use default names and implicit selection;
+  `AddAndroidDevice("phone")` / `AddiOSDevice("phone")` change only the resource name.
+  Pin hardware with `AddAndroidDevice(deviceId: serial)` / `AddiOSDevice(deviceId: udid)`, or
+  supply both `name:` and `deviceId:`. Multiple devices require distinct names and explicit IDs.
+  An omitted/null ID requests implicit selection; reject explicitly blank IDs and duplicate names
+  with actionable diagnostics. Selection is noninteractive: never prompt or open a picker.
+  No eligible phone or multiple eligible phones must fail with guidance to connect one or pin an ID.
   Recommend IDs from local AppHost configuration rather than hard-coded machine-specific values.
-- **Android selection.** Use the exact authorized serial listed by `adb devices`, including a
-  paired Wi-Fi device. Select that serial explicitly for deployment/launch; never apply the
+- **Android selection.** With no ID, select exactly one authorized USB physical phone, excluding
+  emulators and paired Wi-Fi targets. For pinned selection, use the exact authorized serial listed
+  by `adb devices`; paired Wi-Fi requires this explicit `deviceId`. Never apply the
   emulator flag `AdbTarget=-e` or rewrite loopback to an emulator address. No cleartext policy is
   required or generated for the relay route.
-- **iOS selection.** Use the hardware UDID, not a simulator name or simulator UDID. Require macOS,
+- **iOS selection.** With no ID, select exactly one eligible physical phone, excluding simulators.
+  An explicit ID is the hardware UDID, not a simulator name or simulator UDID. Require macOS,
   Xcode, device pairing/trust, Developer Mode, and valid app signing/provisioning for that phone.
   Device builds target hardware. Do not reuse simulator discovery, simulator runtime selection or
   `simctl terminate` for device heads. `AddiOSSimulator()` and `WithDevice(...)` remain unchanged.
@@ -876,16 +884,16 @@ historical evidence for transport only; they do not prove this orchestration or 
   without logging secrets, tokens, environment values or secret-bearing command lines. Client
   artifacts are inspectable; backend secrets must not be baked into them.
 
-**USB verification (#3337):** On a Pixel 10 Pro and a paired iPhone, disposable native .NET apps
-used the Uno client build targets and the new AppHost device APIs. Each harness published the
+**Historical explicit-ID USB verification ([#3337](https://github.com/unoplatform/uno.extensions/pull/3337)):** On a Pixel 10 Pro and a paired iPhone, disposable native .NET apps
+used the Uno client build targets and the AppHost device APIs with explicit hardware IDs. Each harness published the
 real head pre-start event, executed the resolved SDK run command and read back the head-scoped
 environment value from the running app. Android selected the phone while an emulator was also
 online; iOS signed for hardware with an existing development profile. The iOS smoke used a
 one-run `ValidateXcodeVersion=false` override because Xcode 27.2 did not match the installed
 workload; this is not a product setting or a supported-toolchain claim. These initial smokes did not drive the dashboard or make a service request.
 
-**Dashboard and relay verification (#3337):** In a separate run, the Aspire 13.6.5 dashboard's
-Start button for each named head deployed a disposable Uno app to the USB-connected Pixel and
+**Historical explicit-ID dashboard and relay verification ([#3337](https://github.com/unoplatform/uno.extensions/pull/3337)):** In a separate run, the Aspire 13.6.5 dashboard's
+Start button for each named head, configured with an explicit hardware ID, deployed a disposable Uno app to the USB-connected Pixel and
 iPhone. Both builds had `uno-relay.invalid` service addresses. A backend bound exclusively to
 `127.0.0.1` received each phone's unique GET and POST, including its matching POST body. The
 live dashboard's **Structured logs** displayed each resource's `GET_POST_OK` marker; **Traces**
@@ -898,13 +906,17 @@ The dashboard's Stop button ended each SDK launcher. Aspire described each exit 
 as unexpected, and both phone apps continued sending requests until cleanup. Stopping a head
 is therefore not a substitute for closing the app on the phone. Both test apps were uninstalled.
 
-**Acceptance checklist:** API/default-name and multiple-named-head
-coverage; explicit-start/run-only metadata; exact Android serial selection including paired Wi-Fi
+**Name-only USB verification:** `AddAndroidDevice("pixel")` and `AddiOSDevice("iphone")` were started from the dashboard without IDs. The Pixel was selected with an emulator online; the iPhone was selected with Xcode. The loopback-only backend recorded GET and POST with each phone’s marker and matching POST body. Each resource reported success in Structured logs and GET/POST spans in Traces. The iOS harness used the same one-run Xcode version-check override noted above. Zero-argument registration was unit-tested; a separate zero-argument hardware run and paired Wi-Fi deployment were not tested.
+
+**Acceptance checklist:** zero-argument, name-only, named `deviceId`, default-name and multiple-named-head
+coverage; noninteractive zero/multiple-device failures; USB-only Android implicit selection excluding
+emulators and Wi-Fi; physical-only iOS implicit selection; explicit-start/run-only metadata; exact Android serial selection including paired Wi-Fi
 and absence of emulator flags; hardware iOS selection/signing diagnostics; isolated build outputs
 and environments for two heads sharing a TFM; no ordinary IDE phone injection; loopback relay and
 non-loopback direct routing; OTLP credential isolation; unchanged simulator behavior; stop cancels
 launch tooling without claiming hardware app termination. Repeat real-device GET/POST and OTLP
-smokes through the public APIs, recording Android USB/Wi-Fi and iOS prerequisites separately.
+smokes through the name-first public APIs, covering implicit single-phone selection and explicit IDs,
+recording Android USB/pinned Wi-Fi and iOS prerequisites separately.
 
 ## Out of scope
 

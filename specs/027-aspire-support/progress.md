@@ -137,3 +137,11 @@ Review: the Android build-output regression failed with the old loopback address
 - [x] Document pairing, signing, connectivity, shutdown behavior and verification limits; publish the stacked draft PR.
 
 Review: Release suites passed (230 hosting, four platform skips; 126 client). The package-only Release build had zero errors and 1,531 warnings, the same count as the parent control. Android ARM64 SDK smoke build included the isolated value in `__environment__.txt`. USB deployment, launch and in-app scoped environment passed on a Pixel and iPhone via each real pre-start event and resolved run command. A separate dashboard run verified both heads: backend GET and POST with per-device markers, structured OTLP logs, and GET/POST traces. Dashboard Stop ended each launcher with code 143; both apps continued running on hardware. See the [lot 8 verification boundaries](spec.md#physical-device-heads-lot-8) and [stacked draft PR](https://github.com/unoplatform/uno.extensions/pull/3337).
+
+## Align device registration with MAUI
+
+- [x] Cover parameterless, name-only and explicitly pinned device registrations.
+- [x] Make selection optional, keep physical and virtual targets distinct, and update examples.
+- [x] Verify both device paths on hardware and update the stacked PR.
+
+Review: The Release hosting suite passed 269 tests (four platform skips); the client suite passed 126. Package-only Release build: zero errors, 1,531 warnings, as on the parent. From the dashboard, name-only registrations selected the USB Pixel (with an emulator online) and the paired iPhone, without a prompt. The loopback-only backend received fresh marked GET/POST requests and matching bodies from both. Both resources emitted success logs and GET/POST traces. No Stop action was requested for this run.
