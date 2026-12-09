@@ -99,7 +99,6 @@ out of scope: a relayed request bypasses the platform transport, and copying coo
 platform-specific design with origin and redirect coverage. Keep the per-relay gates only where
 the DevServer transport requires serialized WebSocket writes; they don't serialize other scopes.
 
-
 ### Review and validation
 
 - Eight regression cases failed before the fixes. Final Release suites: 126 client tests and 191

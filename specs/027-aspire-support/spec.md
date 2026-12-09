@@ -431,7 +431,7 @@ cleartext exception applies to it, and the dev server connection needed none on 
 cannot reach. Desktop, WebAssembly and the iOS simulator reach the host's loopback and call it
 directly. A head for a physical Android or iOS device (lot 8) uses the same relay.
 
-```
+```text
 app: HttpClient ─► resilience, discovery, authentication … ─► DevServerHttpHandler
         │ HttpRelayRequest frame                     ▲ HttpRelayResponse frame
         ▼                                            │
@@ -762,7 +762,7 @@ another framework, with the address set by hand; a stable package cannot depend 
 
 - The head runs `dotnet run -f net10.0-android --no-build -p:AdbTarget=-e`, which deploys to the
   running emulator and stays attached to the app.
-- The head bakes service placeholders for the dev server relay as described above. Android names are uppercased; names differing only by case are rejected. No `10.0.2.2` service address or network security exception is needed.
+- The head bakes service placeholders for the dev server relay as described above. Android names are converted to upper case; names differing only by case are rejected. No `10.0.2.2` service address or network security exception is needed.
 - The build logic hooks a target and an item of .NET for Android that are not public, the hook
   Aspire's MAUI integration relies on too. The item is read by the Android workload 36.1.118, not
   by 36.1.2. After the build it checks that the values reached the environment file, and warns
@@ -771,6 +771,7 @@ another framework, with the address set by hand; a stable package cannot depend 
   server*.
 - The head needs exactly one running emulator: with `-p:AdbTarget=-e`, adb targets the only
   emulator and ignores attached devices. Booting one is out of scope.
+
 ### iOS simulator
 
 *Partly proven*: its tests run on Windows. On a Mac with Xcode 27.1, `-p:Device` reached the
