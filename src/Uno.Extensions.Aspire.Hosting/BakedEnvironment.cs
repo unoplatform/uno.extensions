@@ -342,6 +342,12 @@ internal static partial class BakedEnvironment
 			{
 				File.Delete(temporaryPath);
 			}
+
+			// A device head's folder belongs to this AppHost run only: no later run knows its name.
+			if (head is UnoDeviceResource && !Directory.EnumerateFileSystemEntries(folder).Any())
+			{
+				Directory.Delete(folder);
+			}
 		}
 		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
 		{

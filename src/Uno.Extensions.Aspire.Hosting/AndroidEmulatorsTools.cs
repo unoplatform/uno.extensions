@@ -10,8 +10,8 @@ internal class AndroidEmulatorsTools
 
 	internal AndroidEmulatorsTools()
 	{
-		_adb = FindTool("platform-tools", "adb");
-		_emulator = FindTool("emulator", "emulator");
+		_adb = AndroidSdk.FindTool("platform-tools", "adb");
+		_emulator = AndroidSdk.FindTool("emulator", "emulator");
 	}
 
 	internal virtual bool CanLaunch => _emulator is not null;
@@ -52,49 +52,10 @@ internal class AndroidEmulatorsTools
 		var start = new ProcessStartInfo(emulatorPath) { UseShellExecute = false };
 		start.ArgumentList.Add("-avd");
 		start.ArgumentList.Add(avd);
-		start.ArgumentList.Add("-no-snapshot-load");
 		return start;
 	}
 
 	internal virtual Task DelayAsync(CancellationToken cancellationToken) => Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
-
-	private static string? FindTool(string directory, string name)
-	{
-		var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-		var defaultRoot = OperatingSystem.IsMacOS() ? Path.Join(profile, "Library", "Android", "sdk")
-			: OperatingSystem.IsWindows() ? Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Android", "Sdk")
-			: Path.Join(profile, "Android", "Sdk");
-		return FindTool(directory, OperatingSystem.IsWindows() ? name + ".exe" : name,
-			[Environment.GetEnvironmentVariable("ANDROID_HOME"), Environment.GetEnvironmentVariable("ANDROID_SDK_ROOT"), defaultRoot],
-			Environment.GetEnvironmentVariable("PATH"), File.Exists);
-	}
-
-	internal static string? FindTool(string directory, string executable, IEnumerable<string?> roots, string? path, Func<string, bool> exists)
-	{
-		foreach (var root in roots)
-		{
-			if (!string.IsNullOrWhiteSpace(root) && Path.IsPathFullyQualified(root))
-			{
-				var candidate = Path.Join(root, directory, executable);
-				if (exists(candidate))
-				{
-					return candidate;
-				}
-			}
-		}
-		foreach (var entry in (path ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-		{
-			if (Path.IsPathFullyQualified(entry))
-			{
-				var candidate = Path.Join(entry, executable);
-				if (exists(candidate))
-				{
-					return candidate;
-				}
-			}
-		}
-		return null;
-	}
 
 	internal sealed record Result(int? ExitCode, string Output);
 

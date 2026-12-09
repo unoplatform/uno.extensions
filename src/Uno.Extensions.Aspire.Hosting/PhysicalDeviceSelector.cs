@@ -10,7 +10,7 @@ internal static class PhysicalDeviceSelector
 {
 	// Xcode can take tens of seconds to initialize its device services before its five-second scan begins.
 	private static readonly TimeSpan DiscoveryTimeout = TimeSpan.FromMinutes(1);
-	private const string Guidance = "Connect and authorize one physical device over USB, or pass deviceId explicitly when multiple devices are connected.";
+	private const string Guidance = "Connect and authorize a physical device (over USB for Android; paired and trusted in Xcode for iOS), or pass deviceId to pin one.";
 
 	internal static async Task<string> SelectAsync(bool ios, IInteractionService interactions, CancellationToken cancellationToken)
 	{
@@ -20,10 +20,8 @@ internal static class PhysicalDeviceSelector
 			throw new DistributedApplicationException("Physical iOS device discovery requires macOS and Xcode. " + Guidance);
 		}
 
-		var tool = ios ? "/usr/bin/xcrun" : FindAdb(
-			Environment.GetEnvironmentVariable("ANDROID_HOME"),
-			Environment.GetEnvironmentVariable("ANDROID_SDK_ROOT"),
-			Environment.GetEnvironmentVariable("PATH"));
+		var tool = ios ? "/usr/bin/xcrun" : AndroidSdk.FindTool("platform-tools", "adb")
+			?? throw new DistributedApplicationException("ADB was not found. Set ANDROID_HOME or ANDROID_SDK_ROOT, or add platform-tools to PATH. " + Guidance);
 		var output = new OutputLines();
 		int? exitCode;
 		try
@@ -44,18 +42,25 @@ internal static class PhysicalDeviceSelector
 		}
 
 		cancellationToken.ThrowIfCancellationRequested();
+		return await SelectAsync(ios, exitCode, output.ToArray(), async (serial, token) =>
+		{
+			var path = new OutputLines();
+			var result = await ChildProcess.RunAsync(tool, ["-s", serial, "get-devpath"],
+				Environment.CurrentDirectory, DiscoveryTimeout, path.Add, _ => { }, token).ConfigureAwait(false);
+			token.ThrowIfCancellationRequested();
+			ValidateExitCode(result);
+			return string.Join("", path.ToArray());
+		}, OperatingSystem.IsWindows(), interactions, cancellationToken).ConfigureAwait(false);
+	}
+
+	// What follows the discovery tool's run: its output becomes the choices, and the picker picks among them.
+	internal static async Task<string> SelectAsync(bool ios, int? exitCode, string[] lines,
+		Func<string, CancellationToken, Task<string?>> getDevicePath, bool windows, IInteractionService interactions, CancellationToken cancellationToken)
+	{
 		ValidateExitCode(exitCode);
 		var targets = ios
-			? DiscoverIOS(output.ToArray())
-			: await DiscoverAndroidAsync(output.ToArray(), async (serial, token) =>
-			{
-				var path = new OutputLines();
-				var result = await ChildProcess.RunAsync(tool, ["-s", serial, "get-devpath"],
-					Environment.CurrentDirectory, DiscoveryTimeout, path.Add, _ => { }, token).ConfigureAwait(false);
-				token.ThrowIfCancellationRequested();
-				ValidateExitCode(result);
-				return string.Join("", path.ToArray());
-			}, OperatingSystem.IsWindows(), cancellationToken).ConfigureAwait(false);
+			? DiscoverIOS(lines)
+			: await DiscoverAndroidAsync(lines, getDevicePath, windows, cancellationToken).ConfigureAwait(false);
 		return await MobileTargetPicker.SelectAsync(targets, ios ? "physical iOS device" : "physical Android USB device",
 			Guidance, interactions, cancellationToken).ConfigureAwait(false);
 	}
@@ -71,14 +76,6 @@ internal static class PhysicalDeviceSelector
 		{
 			throw new DistributedApplicationException($"Device discovery exited with code {exitCode}. " + Guidance);
 		}
-	}
-
-	internal static string SelectFromOutput(bool ios, int? exitCode, string[] lines)
-	{
-		ValidateExitCode(exitCode);
-		var targets = ios ? DiscoverIOS(lines) : ParseAndroid(lines).Where(device => device.Usb).Select(device => device.Target).ToArray();
-		return targets.Count == 1 ? targets[0].Key
-			: throw new DistributedApplicationException("Discovery did not find one authorized physical USB device. " + Guidance);
 	}
 
 	internal static async Task<IReadOnlyList<KeyValuePair<string, string>>> DiscoverAndroidAsync(string[] lines,
@@ -169,37 +166,6 @@ internal static class PhysicalDeviceSelector
 		}
 
 		return targets;
-	}
-
-	internal static string FindAdb(string? androidHome, string? androidSdkRoot, string? path)
-	{
-		var executable = OperatingSystem.IsWindows() ? "adb.exe" : "adb";
-		foreach (var root in new[] { androidHome, androidSdkRoot })
-		{
-			if (!string.IsNullOrEmpty(root) && Path.IsPathFullyQualified(root))
-			{
-				var candidate = Path.Join(root, "platform-tools", executable);
-				if (File.Exists(candidate))
-				{
-					return candidate;
-				}
-			}
-		}
-
-		foreach (var directory in (path ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-		{
-			// Relative and empty PATH entries would search the working directory.
-			if (Path.IsPathFullyQualified(directory))
-			{
-				var candidate = Path.Join(directory, executable);
-				if (File.Exists(candidate))
-				{
-					return candidate;
-				}
-			}
-		}
-
-		throw new DistributedApplicationException("ADB was not found. Set ANDROID_HOME or ANDROID_SDK_ROOT, or add platform-tools to PATH. " + Guidance);
 	}
 }
 

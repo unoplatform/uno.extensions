@@ -10,4 +10,6 @@ public sealed class UnoiOSDeviceResource : UnoDeviceResource
 		: base(name, project, "ios", deviceId)
 	{
 	}
+
+	internal override bool IsIOS => true;
 }

@@ -8,7 +8,7 @@ uid: Uno.Extensions.Aspire.Overview
 An Uno Platform app runs on several platforms from one project, and some of those platforms do not behave like an ordinary .NET process. This page explains how Uno.Extensions connects an Uno app to Aspire, and what changes on each target platform. To set it up, follow [How-To: Run an app with its backend under Aspire](xref:Uno.Extensions.Aspire.HowToAspire).
 
 > [!NOTE]
-> The AppHost API is experimental (`UNOASPIRE001`). The head API covers desktop, WebAssembly, the Android emulator, the iOS simulator and physical Android and iOS devices. Mac Catalyst and Windows (WinAppSDK) have no heads. Physical-device registration uses the name-first, optional-ID contract specified in lot 8. Historical explicit-ID dashboard runs verified GET/POST, logs and traces; implicit hardware selection has not been smoke-tested.
+> The AppHost API is experimental (`UNOASPIRE001`). The head API covers desktop, WebAssembly, the Android emulator, the iOS simulator and physical Android and iOS devices. Mac Catalyst and Windows (WinAppSDK) have no heads. Physical-device registration uses the name-first, optional-ID contract specified in lot 8. Dashboard runs verified GET/POST, logs and traces on USB phones, with explicit IDs and with name-only implicit selection; a zero-argument hardware run and Wi-Fi deployment have not been smoke-tested.
 
 ## Why an Uno app needs an integration
 

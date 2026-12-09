@@ -229,7 +229,7 @@ public static class UnoProjectBuilderExtensions
 
 	private static Task<string> SelectPhysicalDeviceAsync(UnoDeviceResource head, IInteractionService interactions, CancellationToken cancellationToken)
 	{
-		if (head is UnoiOSDeviceResource && !OperatingSystem.IsMacOS())
+		if (head.IsIOS && !OperatingSystem.IsMacOS())
 		{
 			throw new DistributedApplicationException($"'{head.Name}' needs a macOS AppHost with Xcode to deploy to an iOS device.");
 		}
@@ -442,6 +442,15 @@ public static class UnoProjectBuilderExtensions
 			if (selection is not null)
 			{
 				await head.ResolveTargetAsync(ct => selection.TargetForStartAsync(@event.Services, ct), cancellationToken).ConfigureAwait(false);
+				// Hardware serials and UDIDs identify a person's device: name only emulators and simulators.
+				if (head is UnoDeviceResource)
+				{
+					logger.LogInformation("Deploying to the selected physical device.");
+				}
+				else
+				{
+					logger.LogInformation("Deploying to {Target}.", head.SelectedDevice);
+				}
 			}
 
 			if (head.Project.DevServer is { } devServer)

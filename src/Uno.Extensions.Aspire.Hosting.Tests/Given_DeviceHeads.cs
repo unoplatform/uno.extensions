@@ -4,6 +4,7 @@ using Aspire.Hosting.ApplicationModel;
 using Aspire.Hosting.Eventing;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Uno.Extensions.Aspire.DevServer;
 
@@ -36,12 +37,9 @@ public class Given_DeviceHeads
 	{
 		foreach (var head in _heads)
 		{
-			foreach (var path in new[] { ServiceRelay.TargetsPath(head), TelemetryRelay.DestinationPath(head) })
+			foreach (var path in new[] { ServiceRelay.TargetsPath(head), TelemetryRelay.DestinationPath(head) }.Where(File.Exists))
 			{
-				if (File.Exists(path))
-				{
-					File.Delete(path);
-				}
+				File.Delete(path);
 			}
 		}
 		_solution.Dispose();
@@ -299,6 +297,22 @@ public class Given_DeviceHeads
 		head.DeviceId.Should().BeNull("the next start must rediscover the phone");
 		arguments.Should().Contain($"-p:Device={id}");
 		arguments.Should().Contain(ios ? $"-p:_DeviceName={id}" : $"-p:AdbTarget=-s {id}");
+	}
+
+	[TestMethod]
+	[DataRow(false)]
+	[DataRow(true)]
+	public void When_TheHeadsValuesAreRemoved_Then_ItsSessionFolderIsRemovedToo(bool ios)
+	{
+		var builder = _solution.CreateBuilder();
+		var head = AddDevice(builder.AddUnoProject("app", _solution.ProjectPath), ios, deviceId: ios ? IOSUdid : AndroidSerial).Resource;
+		var path = BakedEnvironment.ValuesPath(head);
+		Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+		File.WriteAllText(path, "<Project />");
+
+		BakedEnvironment.Delete(head, NullLogger.Instance);
+
+		Directory.Exists(Path.GetDirectoryName(path)).Should().BeFalse("each AppHost run has its own session folder, which no later run reuses");
 	}
 
 	[TestMethod]

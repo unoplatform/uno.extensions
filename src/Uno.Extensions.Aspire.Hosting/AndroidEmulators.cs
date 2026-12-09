@@ -82,7 +82,8 @@ internal static class AndroidEmulators
 				}
 				running = await ListRunningAsync(tools, startupToken, serial).ConfigureAwait(false);
 				var device = running.FirstOrDefault(device => device.Online && (serial is null ? device.Name == avd : device.Serial == serial));
-				if (device is not null && expectedName is not null && device.Name != expectedName)
+				// A failed console query reports no name; only a different name means the serial was reused.
+				if (device is not null && expectedName is not null && device.Name is not null && device.Name != expectedName)
 				{
 					throw new DistributedApplicationException("The selected emulator changed while starting. Start the resource again to choose its target.");
 				}

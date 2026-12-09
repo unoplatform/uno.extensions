@@ -16,22 +16,22 @@ public class Given_PhysicalDeviceSelector
 		""";
 
 	[TestMethod]
-	public void When_AdbReturnsOnePhysicalSerial_Then_ItIsPreserved() =>
-		PhysicalDeviceSelector.SelectFromOutput(false, 0, ["ABC123456 device usb:1 model:Pixel_9"]).Should().Be("ABC123456");
+	public async Task When_AdbReturnsOnePhysicalSerial_Then_ItIsPreserved() =>
+		(await SelectHeadlessAsync(false, 0, ["ABC123456 device usb:1 model:Pixel_9"])).Should().Be("ABC123456");
 
 	[TestMethod]
-	public void When_AdbStartsItsDaemon_Then_OnlyTheSerialIsUsed() =>
-		PhysicalDeviceSelector.SelectFromOutput(false, 0, ["* daemon not running; starting now at tcp:5037", "* daemon started successfully", "ABC123456 device usb:1 model:Pixel_9"])
+	public async Task When_AdbStartsItsDaemon_Then_OnlyTheSerialIsUsed() =>
+		(await SelectHeadlessAsync(false, 0, ["* daemon not running; starting now at tcp:5037", "* daemon started successfully", "ABC123456 device usb:1 model:Pixel_9"]))
 			.Should().Be("ABC123456");
 
 	[TestMethod]
 	[DataRow(1)]
 	[DataRow(null)]
-	public void When_DiscoveryFailsOrTimesOut_Then_OutputIsNotAccepted(int? exitCode)
+	public async Task When_DiscoveryFailsOrTimesOut_Then_OutputIsNotAccepted(int? exitCode)
 	{
-		Action select = () => PhysicalDeviceSelector.SelectFromOutput(false, exitCode, ["ABC123456 device usb:1 model:Pixel_9"]);
+		Func<Task> select = () => SelectHeadlessAsync(false, exitCode, ["ABC123456 device usb:1 model:Pixel_9"]);
 
-		select.Should().Throw<DistributedApplicationException>().WithMessage("*deviceId*");
+		await select.Should().ThrowAsync<DistributedApplicationException>().WithMessage("*deviceId*");
 	}
 
 	[TestMethod]
@@ -42,25 +42,25 @@ public class Given_PhysicalDeviceSelector
 	[DataRow("ABC;Injected=true")]
 	[DataRow("ABC\nDEF")]
 	[DataRow(" ABC123456 ")]
-	public void When_AdbReturnsUnsafeOutput_Then_ItIsRejected(string output)
+	public async Task When_AdbReturnsUnsafeOutput_Then_ItIsRejected(string output)
 	{
-		Action select = () => PhysicalDeviceSelector.SelectFromOutput(false, 0, [output]);
+		Func<Task> select = () => SelectHeadlessAsync(false, 0, [output]);
 
-		select.Should().Throw<DistributedApplicationException>().WithMessage("*authorize*USB*deviceId*");
+		await select.Should().ThrowAsync<DistributedApplicationException>().WithMessage("*authorize*USB*deviceId*");
 	}
 
 	[TestMethod]
-	public void When_AdbReturnsNoDevicesOrMultipleLines_Then_SelectionFails()
+	public async Task When_AdbReturnsNoDevicesOrSeveralWithoutADashboard_Then_SelectionFails()
 	{
-		Action none = () => PhysicalDeviceSelector.SelectFromOutput(false, 0, []);
-		Action multiple = () => PhysicalDeviceSelector.SelectFromOutput(false, 0, ["ABC123456 device usb:1", "DEF123456 device usb:2"]);
+		Func<Task> none = () => SelectHeadlessAsync(false, 0, []);
+		Func<Task> multiple = () => SelectHeadlessAsync(false, 0, ["ABC123456 device usb:1", "DEF123456 device usb:2"]);
 
-		none.Should().Throw<DistributedApplicationException>().WithMessage("*deviceId*");
-		multiple.Should().Throw<DistributedApplicationException>().WithMessage("*deviceId*");
+		await none.Should().ThrowAsync<DistributedApplicationException>().WithMessage("*deviceId*");
+		await multiple.Should().ThrowAsync<DistributedApplicationException>().WithMessage("*deviceId*");
 	}
 
 	[TestMethod]
-	public void When_OnlyOneAvailablePhysicalIOSDeviceExists_Then_OtherPlatformsAndSimulatorsAreExcluded()
+	public async Task When_OnlyOneAvailablePhysicalIOSDeviceExists_Then_OtherPlatformsAndSimulatorsAreExcluded()
 	{
 		var json = $$"""
 			[
@@ -72,20 +72,20 @@ public class Given_PhysicalDeviceSelector
 			]
 			""";
 
-		PhysicalDeviceSelector.SelectFromOutput(true, 0, [json]).Should().Be(HardwareId);
+		(await SelectHeadlessAsync(true, 0, [json])).Should().Be(HardwareId);
 	}
 
 	[TestMethod]
-	public void When_XcodeRepeatsTheSameHardwareId_Then_ItIsOneDevice() =>
-		PhysicalDeviceSelector.SelectFromOutput(true, 0, [$"[{Phone},{Phone}]"]).Should().Be(HardwareId);
+	public async Task When_XcodeRepeatsTheSameHardwareId_Then_ItIsOneDevice() =>
+		(await SelectHeadlessAsync(true, 0, [$"[{Phone},{Phone}]"])).Should().Be(HardwareId);
 
 	[TestMethod]
-	public void When_TwoPhysicalIOSDevicesExist_Then_AnExplicitIdIsRequired()
+	public async Task When_TwoPhysicalIOSDevicesExistWithoutADashboard_Then_AnExplicitIdIsRequired()
 	{
 		var second = Phone.Replace(HardwareId, "00008110-001234567890001F", StringComparison.Ordinal);
-		Action select = () => PhysicalDeviceSelector.SelectFromOutput(true, 0, [$"[{Phone},{second}]"]);
+		Func<Task> select = () => SelectHeadlessAsync(true, 0, [$"[{Phone},{second}]"]);
 
-		select.Should().Throw<DistributedApplicationException>().WithMessage("*deviceId*");
+		await select.Should().ThrowAsync<DistributedApplicationException>().WithMessage("*deviceId*");
 	}
 
 	[TestMethod]
@@ -96,22 +96,31 @@ public class Given_PhysicalDeviceSelector
 	[DataRow("not json")]
 	[DataRow("[{\"identifier\":\"secret;Injected=true\",\"available\":true,\"simulator\":false,\"platform\":\"com.apple.platform.iphoneos\"}]")]
 	[DataRow("[{\"identifier\":\"AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE\",\"available\":true,\"simulator\":false,\"platform\":\"com.apple.platform.iphoneos\"}]")]
-	public void When_XcodeReturnsNoEligibleDeviceOrUnsafeOutput_Then_ItFailsWithoutEchoingOutput(string json)
+	public async Task When_XcodeReturnsNoEligibleDeviceOrUnsafeOutput_Then_ItFailsWithoutEchoingOutput(string json)
 	{
-		Action select = () => PhysicalDeviceSelector.SelectFromOutput(true, 0, [json]);
+		Func<Task> select = () => SelectHeadlessAsync(true, 0, [json]);
 
-		var exception = select.Should().Throw<DistributedApplicationException>().WithMessage("*deviceId*").Which;
+		var exception = (await select.Should().ThrowAsync<DistributedApplicationException>().WithMessage("*deviceId*")).Which;
 		exception.Message.Should().NotContain(json);
 		exception.InnerException.Should().BeNull();
 	}
 
 	[TestMethod]
-	public void When_AdbSearchPathsAreRelative_Then_TheWorkingDirectoryIsNotSearched()
-	{
-		Action find = () => PhysicalDeviceSelector.FindAdb(".", "relative-sdk", $"{Path.PathSeparator}.{Path.PathSeparator}relative-tools");
+	public void When_AdbSearchPathsAreRelative_Then_TheWorkingDirectoryIsNotSearched() =>
+		AndroidSdk.FindTool("platform-tools", "adb", [".", "relative-sdk"], $"{Path.PathSeparator}.{Path.PathSeparator}relative-tools", _ => true)
+			.Should().BeNull();
 
-		find.Should().Throw<DistributedApplicationException>().WithMessage("*ANDROID_HOME*PATH*");
-	}
+	[TestMethod]
+	[OSCondition(OperatingSystems.OSX)]
+	public void When_NoVariableNamesTheSdkOnMacOS_Then_TheAndroidStudioDefaultIsSearched() =>
+		AndroidSdk.DefaultRoots().Should().Equal(Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "Android", "sdk"));
+
+	[TestMethod]
+	[OSCondition(OperatingSystems.Windows)]
+	public void When_NoVariableNamesTheSdkOnWindows_Then_AndroidStudioAndVisualStudioDefaultsAreSearched() =>
+		AndroidSdk.DefaultRoots().Should().Equal(
+			Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Android", "Sdk"),
+			Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Android", "android-sdk"));
 
 	[TestMethod]
 	public async Task When_CancelledBeforeDiscovery_Then_NoToolIsStarted()
@@ -190,6 +199,11 @@ public class Given_PhysicalDeviceSelector
 
 		await select.Should().ThrowAsync<DistributedApplicationException>().WithMessage("*deviceId*");
 	}
+
+	// The production path after the tool run, with no dashboard to ask: a single device is taken, none or several fail.
+	private static Task<string> SelectHeadlessAsync(bool ios, int? exitCode, string[] lines) =>
+		PhysicalDeviceSelector.SelectAsync(ios, exitCode, lines, (_, _) => Task.FromResult<string?>(null), false,
+			DispatchProxy.Create<IInteractionService, PickerInteraction>(), default);
 
 	public class PickerInteraction : DispatchProxy
 	{

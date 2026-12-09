@@ -188,7 +188,7 @@ public class Given_AndroidEmulators
 		start.FileName.Should().Be("/sdk with spaces/emulator");
 		start.UseShellExecute.Should().BeFalse();
 		start.Arguments.Should().BeEmpty();
-		start.ArgumentList.Should().Equal("-avd", "AVD name;$(command)", "-no-snapshot-load");
+		start.ArgumentList.Should().Equal("-avd", "AVD name;$(command)");
 		start.RedirectStandardOutput.Should().BeFalse();
 		start.RedirectStandardError.Should().BeFalse();
 	}
@@ -215,10 +215,10 @@ public class Given_AndroidEmulators
 		var visited = new List<string>();
 		bool Exists(string path) { visited.Add(path); return true; }
 
-		AndroidEmulatorsTools.FindTool("emulator", "emulator", ["relative", sdk], bin, Exists)
+		AndroidSdk.FindTool("emulator", "emulator", ["relative", sdk], bin, Exists)
 			.Should().Be(Path.Join(sdk, "emulator", "emulator"));
 		visited.Should().Equal(Path.Join(sdk, "emulator", "emulator"));
-		AndroidEmulatorsTools.FindTool("emulator", "emulator", [], "relative" + Path.PathSeparator + bin, Exists)
+		AndroidSdk.FindTool("emulator", "emulator", [], "relative" + Path.PathSeparator + bin, Exists)
 			.Should().Be(Path.Join(bin, "emulator"));
 	}
 
@@ -233,6 +233,22 @@ public class Given_AndroidEmulators
 			return First(targets, token);
 		}, CancellationToken.None);
 		await action.Should().ThrowAsync<DistributedApplicationException>().WithMessage("*changed*");
+	}
+
+	[TestMethod]
+	public async Task When_TheAvdNameIsTransientlyUnavailable_Then_TheSelectedEmulatorIsStillUsed()
+	{
+		var tools = new FakeTools { Devices = "emulator-5554 device" };
+		tools.Names["emulator-5554"] = "Pixel_API";
+
+		var serial = await AndroidEmulators.SelectAsync(tools, (targets, token) =>
+		{
+			// The console query fails once the choice is made; the serial still names the same emulator.
+			tools.Names.Remove("emulator-5554");
+			return First(targets, token);
+		}, CancellationToken.None);
+
+		serial.Should().Be("emulator-5554");
 	}
 
 	[TestMethod]

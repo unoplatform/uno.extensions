@@ -1,4 +1,5 @@
 using Aspire.Hosting.ApplicationModel;
+using Microsoft.Extensions.Logging;
 
 namespace Aspire.Hosting;
 
@@ -9,6 +10,9 @@ internal sealed class MobileTargetCommand(Func<IServiceProvider, CancellationTok
 	// One selection per command execution, not a shared pending answer on the resource. The built-in
 	// command awaits the pre-start event in this execution context. Direct starts still discover normally.
 	private readonly AsyncLocal<string?> _target = new();
+
+	// The resource stays startable while the picker is open or an emulator boots: refuse a second selection meanwhile.
+	private readonly SemaphoreSlim _selecting = new(1, 1);
 
 	internal Task<string> TargetForStartAsync(IServiceProvider services, CancellationToken token) =>
 		_target.Value is { } selected ? Task.FromResult(selected) : select(services, token);
@@ -30,15 +34,25 @@ internal sealed class MobileTargetCommand(Func<IServiceProvider, CancellationTok
 
 	private async Task<ExecuteCommandResult> ExecuteAsync(ResourceCommandAnnotation command, ExecuteCommandContext context)
 	{
+		if (!_selecting.Wait(0))
+		{
+			return CommandResults.Failure($"A deployment target is already being selected for '{context.ResourceName}'. Finish or cancel that selection first.");
+		}
+
 		string target;
 		try
 		{
+			context.Logger.LogInformation("Selecting the deployment target.");
 			target = await select(context.Services, context.CancellationToken).ConfigureAwait(false);
 			context.CancellationToken.ThrowIfCancellationRequested();
 		}
 		catch (OperationCanceledException)
 		{
 			return CommandResults.Canceled();
+		}
+		finally
+		{
+			_selecting.Release();
 		}
 
 		_target.Value = target;
