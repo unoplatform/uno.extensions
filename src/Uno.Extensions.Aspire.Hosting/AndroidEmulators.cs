@@ -27,12 +27,9 @@ internal static class AndroidEmulators
 			: [];
 		var targets = running.Where(device => device.Online).Select(device =>
 			new KeyValuePair<string, string>(device.Serial, $"{device.Name ?? device.Serial} ({device.Serial}, running)")).ToList();
-		foreach (var name in installed)
+		foreach (var name in installed.Where(name => !running.Any(device => device.Online && device.Name == name)))
 		{
-			if (!running.Any(device => device.Online && device.Name == name))
-			{
-				targets.Add(new("avd:" + name, name.Replace('_', ' ') + " (start emulator)"));
-			}
+			targets.Add(new("avd:" + name, name.Replace('_', ' ') + " (start emulator)"));
 		}
 
 		var selected = await select(targets, cancellationToken).ConfigureAwait(false);
