@@ -48,6 +48,15 @@ public class Given_iOSSimulatorHead
 		""";
 
 	[TestMethod]
+	public void When_ASimulatorIsBooted_Then_ThePickerListsItFirst()
+	{
+		// The fixture lists a shutdown simulator before the booted one.
+		var options = IOSSimulators.Options(Simulators, "app-ios");
+
+		options.Select(option => option.Key).Should().Equal(Udid, OtherUdid);
+	}
+
+	[TestMethod]
 	[DataRow("iPhone 17", Udid, DisplayName = "By name, the booted one")]
 	[DataRow("0b6c4e8a-5a1d-4f2e-9f3d-2c7b1e0a6d45", OtherUdid, DisplayName = "By UDID, in upper case")]
 	public void When_ASimulatorIsNamed_Then_ItsUdidIsUsed(string device, string udid)

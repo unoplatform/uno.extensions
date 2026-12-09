@@ -54,6 +54,8 @@ internal static class IOSSimulators
 		.Select(sim => (sim, id: Guid.TryParseExact(sim.Udid, "D", out var id) ? id.ToString("D").ToUpperInvariant() : null))
 		.Where(entry => entry.id is not null)
 		.DistinctBy(entry => entry.id)
+		// The booted simulator is the likely choice: list it first. The sort is stable, so simctl's order is kept otherwise.
+		.OrderByDescending(entry => IsBooted(entry.sim))
 		.Select(entry => KeyValuePair.Create(entry.id!, $"{entry.sim.Name} (iOS {entry.sim.Runtime}, {entry.sim.State}, {entry.id})"))
 		.ToArray();
 
