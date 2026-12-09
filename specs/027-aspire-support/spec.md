@@ -1,7 +1,7 @@
 # 027 - Aspire support for Uno apps
 
 **Status: lots 1 to 4 and 6 in progress (code done; open items listed below), lot 7 in progress (see
-`progress.md`), lot 5 not started. Lot 8 physical-device contract specified below; explicit-ID dashboard GET/POST, logs, traces and launcher stop exercised; implicit hardware selection smoke remains open.**
+`progress.md`), lot 5 not started. Lot 8 physical-device contract specified below; explicit-ID and name-only dashboard GET/POST, logs, traces and launcher stop exercised; a zero-argument hardware run and paired Wi-Fi deployment remain open.**
 
 The design is extracted from a working sample: an Uno app on desktop, WebAssembly and Android, an
 ASP.NET Core API and a PostgreSQL container under one AppHost. The sample is local and not in the
@@ -794,10 +794,11 @@ simulator launcher with the iOS 27.1 workload pack only; the 26.0 pack ignored i
   is given one. The `Device` property is what its `--device` option sets, read by the iOS SDK 26.2
   and later; `_DeviceName` is the one every SDK reads. The UDID is in upper case, as .NET for iOS
   compares it.
-- The head takes the one booted iOS simulator, found with `xcrun simctl list devices --json` when
-  it starts, and logs its UDID; an unavailable one, left by a runtime Xcode no longer has, is left
-  out, since its build would succeed and its launch fail; none, or several, stop the start with a
-  message naming them.
+- Without `WithDevice`, the head lists the available iOS simulators with `xcrun simctl list
+  devices --json` at each Start; an unavailable one, left by a runtime Xcode no longer has, is left
+  out, since its build would succeed and its launch fail. One simulator is taken; several go to the
+  dashboard picker, booted ones first (see [Mobile target picker](#mobile-target-picker-all-four-mobile-heads));
+  none stops the start with guidance.
   `WithDevice` names one instead, by name, such as `iPhone 17`, which works on every Mac, or by
   UDID, which only works on the Mac that created the simulator. The name or UDID is checked against
   that list before the build, and the start fails when no simulator has it; a name on several
@@ -838,7 +839,7 @@ simulator launcher with the iOS 27.1 workload pack only; the 26.0 pack ignored i
 
 ### Physical-device heads (lot 8)
 
-This is the upcoming name-first, optional-ID device-head contract in [PR #3337](https://github.com/unoplatform/uno.extensions/pull/3337). The manual phone runs recorded in lot 7 remain historical transport evidence. The later explicit-ID dashboard runs below exercised orchestration, GET/POST, logs, traces and launcher stop; they do not verify implicit hardware selection.
+This is the name-first, optional-ID device-head contract added by [PR #3337](https://github.com/unoplatform/uno.extensions/pull/3337). The manual phone runs recorded in lot 7 remain historical transport evidence. The explicit-ID dashboard runs below exercised orchestration, GET/POST, logs, traces and launcher stop; the name-only verification below covers implicit hardware selection.
 
 - **API and identity.** `AddAndroidDevice([ResourceName] string? name = null, string? deviceId = null)` and
   `AddiOSDevice([ResourceName] string? name = null, string? deviceId = null)` return separate device resources. Defaults are
@@ -847,21 +848,23 @@ This is the upcoming name-first, optional-ID device-head contract in [PR #3337](
   `AddAndroidDevice()` / `AddiOSDevice()` use default names and implicit selection;
   `AddAndroidDevice("phone")` / `AddiOSDevice("phone")` change only the resource name.
   Pin hardware with `AddAndroidDevice(deviceId: serial)` / `AddiOSDevice(deviceId: udid)`, or
-  supply both `name:` and `deviceId:`. Multiple devices require distinct names and explicit IDs.
+  supply both `name:` and `deviceId:`. Multiple heads require distinct names; pin IDs to bind each head to a particular device.
   An omitted/null ID requests implicit selection; reject explicitly blank IDs and duplicate names
-  with actionable diagnostics. Selection is noninteractive: never prompt or open a picker.
-  No eligible phone or multiple eligible phones must fail with guidance to connect one or pin an ID.
+  with actionable diagnostics. A single eligible device is selected automatically; several open
+  the dashboard picker (see [Mobile target picker](#mobile-target-picker-all-four-mobile-heads)); none fails with
+  guidance to connect one or pin an ID.
   Recommend IDs from local AppHost configuration rather than hard-coded machine-specific values.
-- **Android selection.** With no ID, select exactly one authorized USB physical phone, excluding
+- **Android selection.** With no ID, consider only authorized USB physical phones, excluding
   emulators and paired Wi-Fi targets. For pinned selection, use the exact authorized serial listed
   by `adb devices`; paired Wi-Fi requires this explicit `deviceId`. Never apply the
   emulator flag `AdbTarget=-e` or rewrite loopback to an emulator address. No cleartext policy is
   required or generated for the relay route.
-- **iOS selection.** With no ID, select exactly one eligible physical phone, excluding simulators.
+- **iOS selection.** With no ID, consider only available physical iOS devices, excluding simulators.
   An explicit ID is the hardware UDID, not a simulator name or simulator UDID. Require macOS,
   Xcode, device pairing/trust, Developer Mode, and valid app signing/provisioning for that phone.
   Device builds target hardware. Do not reuse simulator discovery, simulator runtime selection or
-  `simctl terminate` for device heads. `AddiOSSimulator()` and `WithDevice(...)` remain unchanged.
+  `simctl terminate` for device heads. `AddiOSSimulator()` and `WithDevice(...)` keep their API; their
+  implicit selection follows the Mobile target picker.
 - **Lifecycle.** Both device heads require explicit start and are run-only, excluded from publish
   deployment manifests. Start builds and deploys to the selected hardware. Stop (including AppHost
   shutdown) ends the AppHost-owned launch tooling. It must not promise termination of the installed
@@ -909,11 +912,11 @@ is therefore not a substitute for closing the app on the phone. Both test apps w
 **Name-only USB verification:** `AddAndroidDevice("pixel")` and `AddiOSDevice("iphone")` were started from the dashboard without IDs. The Pixel was selected with an emulator online; the iPhone was selected with Xcode. The loopback-only backend recorded GET and POST with each phone’s marker and matching POST body. Each resource reported success in Structured logs and GET/POST spans in Traces. The iOS harness used the same one-run Xcode version-check override noted above. Zero-argument registration was unit-tested; a separate zero-argument hardware run and paired Wi-Fi deployment were not tested.
 
 **Acceptance checklist:** zero-argument, name-only, named `deviceId`, default-name and multiple-named-head
-coverage; noninteractive zero/multiple-device failures; USB-only Android implicit selection excluding
+coverage; zero-device failures and noninteractive multiple-device failures; USB-only Android implicit selection excluding
 emulators and Wi-Fi; physical-only iOS implicit selection; explicit-start/run-only metadata; exact Android serial selection including paired Wi-Fi
 and absence of emulator flags; hardware iOS selection/signing diagnostics; isolated build outputs
 and environments for two heads sharing a TFM; no ordinary IDE phone injection; loopback relay and
-non-loopback direct routing; OTLP credential isolation; unchanged simulator behavior; stop cancels
+non-loopback direct routing; OTLP credential isolation; unchanged pinned-simulator behavior; stop cancels
 launch tooling without claiming hardware app termination. Repeat real-device GET/POST and OTLP
 smokes through the name-first public APIs, covering implicit single-phone selection and explicit IDs,
 recording Android USB/pinned Wi-Fi and iOS prerequisites separately.
@@ -922,7 +925,7 @@ recording Android USB/pinned Wi-Fi and iOS prerequisites separately.
 
 - A WinAppSDK head of its own or a Mac Catalyst head.
 - Publishing or deploying an Uno head through Aspire. This is the local development loop only.
-- Booting an emulator from the dashboard.
+- Booting an iOS simulator from the AppHost: `dotnet run` launches on the selected UDID.
 - A server-side service defaults project: the Aspire template covers it.
 - Evaluating the project to find its target frameworks.
 
@@ -985,6 +988,6 @@ the host's loopback, so it needs no relay. Its bundler hook is what a physical i
 - `Given_AppBuildLogic`, in the same project, runs the client package's build logic with MSBuild in
   a process, on a project that stands in for the app, against the file the AppHost wrote.
 
-### Mobile target picker (supersedes Lot 8's noninteractive ambiguity rule)
+### Mobile target picker (all four mobile heads)
 
-At Start, enumerate only the head's target kind. Select a single candidate automatically; when several are eligible, offer an Aspire dashboard choice before building or writing a relay lease. List running emulators and booted simulators first, so the target already in use is the top choice. No candidates, canceled or invalid choices must never launch an arbitrary target. Noninteractive ambiguous starts must give pinning guidance. A configured device ID, emulator serial or simulator name/UDID bypasses the picker. Reevaluate an implicit selection at every Start; never let selection for one head affect another. Preserve physical-device build isolation and relay defaults.
+At Start, enumerate only the head's target kind. Select a single candidate automatically; when several are eligible, offer an Aspire dashboard choice before building or writing a relay lease. List running emulators and booted simulators first, so the target already in use is the top choice. The Android emulator head also offers installed AVDs that are not running; selecting one starts it, waits up to three minutes for `sys.boot_completed`, and leaves it running when the head or the AppHost stops. No candidates, canceled or invalid choices must never launch an arbitrary target. Noninteractive ambiguous starts must give pinning guidance. A configured device ID, emulator serial or simulator name/UDID bypasses the picker. Reevaluate an implicit selection at every Start; never let selection for one head affect another. Preserve physical-device build isolation and relay defaults.
