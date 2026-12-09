@@ -171,12 +171,9 @@ internal sealed class TestSolution : IDisposable
 
 	public void Dispose()
 	{
-		foreach (var file in _relayFiles)
+		foreach (var file in _relayFiles.Where(File.Exists))
 		{
-			if (File.Exists(file))
-			{
-				File.Delete(file);
-			}
+			File.Delete(file);
 		}
 
 		Directory.Delete(Folder, recursive: true);
