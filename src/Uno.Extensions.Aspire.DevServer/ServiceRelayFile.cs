@@ -22,13 +22,13 @@ internal static class ServiceRelayFile
 	/// <remarks>The <c>.invalid</c> domain never resolves: an app without the relay fails on the name.</remarks>
 	internal const string PlaceholderSuffix = ".uno-relay.invalid";
 
-	internal static string Folder { get; } = Path.Combine(
+	internal static string Folder { get; } = Path.Join(
 		Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify),
 		"Uno Platform",
 		"Aspire",
 		"services");
 
-	internal static string PathOf(string relayId) => Path.Combine(Folder, $"{relayId}.{FormatVersion}.json");
+	internal static string PathOf(string relayId) => Path.Join(Folder, $"{relayId}.{FormatVersion}.json");
 
 	/// <summary>
 	/// The origin a placeholder address is looked up by: its scheme and host, in lower case.
