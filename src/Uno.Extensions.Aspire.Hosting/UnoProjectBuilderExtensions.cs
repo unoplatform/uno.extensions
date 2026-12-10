@@ -125,9 +125,9 @@ public static class UnoProjectBuilderExtensions
 	/// </summary>
 	/// <remarks>
 	/// An Android app does not inherit the environment of <c>dotnet run</c>, so the head's environment variables are written
-	/// into the app when it is built, as for <see cref="AddWebAssembly"/>. An address on the host's loopback is written with
-	/// <c>10.0.2.2</c>, the emulator's address for the host machine, and only over <c>http</c>. The app has to allow cleartext
-	/// traffic to that address. Exactly one emulator has to be running; booting it is not part of the head.
+	/// into the app when it is built, as for <see cref="AddWebAssembly"/>. Local services are called through the Uno dev server. The emulator needs neither a cleartext policy nor trust
+	/// in the host's development certificate. Endpoints outside the host's loopback are called directly.
+	/// Exactly one emulator has to be running; booting it is not part of the head.
 	/// </remarks>
 	/// <param name="builder">The app builder.</param>
 	/// <param name="name">The name of the head, <c>&lt;app&gt;-android</c> when omitted.</param>

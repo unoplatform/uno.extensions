@@ -110,11 +110,14 @@ internal sealed class TestSolution : IDisposable
 
 	public string ValuesPathFor(string targetFramework) => Path.Join(AppFolder, "obj", "uno-aspire", $"{targetFramework}.v1.values.proj");
 
-	public IDistributedApplicationBuilder CreateBuilder()
+	public IDistributedApplicationBuilder CreateBuilder(bool withDevServer = false)
 	{
 		var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOptions { Args = [], ProjectDirectory = Folder });
 		// The dev server runs the uno.devserver CLI: Given_UnoDevServer covers it without starting one.
-		builder.Configuration[UnoDevServer.EnabledSetting] = "false";
+		if (!withDevServer)
+		{
+			builder.Configuration[UnoDevServer.EnabledSetting] = "false";
+		}
 		return builder;
 	}
 
@@ -127,8 +130,14 @@ internal sealed class TestSolution : IDisposable
 				endpoint.AllocatedEndpoint = new AllocatedEndpoint(endpoint, "localhost", 5300);
 			});
 
-	public IResourceBuilder<UnoAndroidEmulatorResource> AddAndroidEmulator(IDistributedApplicationBuilder builder) =>
-		builder.AddUnoProject("app", ProjectPath).AddAndroidEmulator();
+	private readonly List<string> _relayFiles = [];
+
+	public IResourceBuilder<UnoAndroidEmulatorResource> AddAndroidEmulator(IDistributedApplicationBuilder builder)
+	{
+		var android = builder.AddUnoProject("app", ProjectPath).AddAndroidEmulator();
+		_relayFiles.Add(ServiceRelay.TargetsPath(android.Resource));
+		return android;
+	}
 
 	public IResourceBuilder<UnoiOSSimulatorResource> AddiOSSimulator(IDistributedApplicationBuilder builder) =>
 		builder.AddUnoProject("app", ProjectPath).AddiOSSimulator();
@@ -160,5 +169,13 @@ internal sealed class TestSolution : IDisposable
 			.Descendants("_UnoAspireEnvironment")
 			.ToDictionary(item => item.Attribute("Include")!.Value, item => Uri.UnescapeDataString(item.Attribute("Value")!.Value));
 
-	public void Dispose() => Directory.Delete(Folder, recursive: true);
+	public void Dispose()
+	{
+		foreach (var file in _relayFiles.Where(File.Exists))
+		{
+			File.Delete(file);
+		}
+
+		Directory.Delete(Folder, recursive: true);
+	}
 }

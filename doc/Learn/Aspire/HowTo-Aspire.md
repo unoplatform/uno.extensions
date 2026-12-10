@@ -11,6 +11,8 @@ The `Uno.Extensions.Aspire` package gives the app the client half of Aspire's se
 * **Resilience**: timeouts, retries and a circuit breaker on every `HttpClient`.
 * **Telemetry**: the app's HTTP calls and logs appear in the Aspire dashboard.
 
+For how the pieces fit together and what differs per platform, see the [Aspire overview](xref:Uno.Extensions.Aspire.Overview).
+
 ## Step-by-Step Guide
 
 > [!IMPORTANT]
@@ -191,43 +193,37 @@ An Android app does not inherit the environment of the command that deploys it, 
     app.AddAndroidEmulator().WithReference(api).WaitFor(api);
     ```
 
-* Allow plain `http` to `10.0.2.2`, the emulator's address for your machine, and to nothing else. Add `Platforms/Android/Resources/xml/network_security_config.xml`:
-
-    ```xml
-    <?xml version="1.0" encoding="utf-8"?>
-    <network-security-config>
-      <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">10.0.2.2</domain>
-      </domain-config>
-    </network-security-config>
-    ```
-
-    and reference it in `Platforms/Android/AndroidManifest.xml`:
-
-    ```xml
-    <application android:networkSecurityConfig="@xml/network_security_config" />
-    ```
+* Keep the Uno dev server enabled (the default). Local HTTP and HTTPS services use its relay; do **not** add an Android cleartext policy or install the host's development certificate for them. Remove any manifest exception added solely for the old emulator route.
 
 * Start `app-android` from the dashboard. The first start builds and deploys the app, which takes a few minutes. Stopping the head closes the app on the emulator.
 
 What to know:
 
-* An address on your machine, a service's or any other, reaches the app with `localhost` replaced by `10.0.2.2`, over `http` only. Its `https` address is left out, because the emulator does not trust your machine's development certificate, so `https+http://api` resolves to `http`.
+* `https+http://api` prefers the API's HTTPS endpoint, including when the API only offers HTTPS. The emulator receives a placeholder; the dev server opens the actual HTTP or HTTPS connection on your machine. Endpoints outside your machine's loopback stay direct.
 * The variable names are written in upper case, because Android drops lowercase ones. Configuration keys ignore case, so the app reads them as usual.
-* As for WebAssembly, every variable set on the head reaches the app, and anyone who unpacks the APK can read them.
-* The network security configuration is in every build. On a device, `10.0.2.2` can be another machine on the network; a Release build is never configured to call it.
+* As for WebAssembly, anyone who unpacks the APK can read its baked values.
 * The app's telemetry reaches the dashboard through the dev server, in Debug builds.
 * As for WebAssembly, the address is in every Debug build made while the AppHost runs, and in no Release build or publish.
 * It needs the Android workload 36.1.118 or later, which writes these values into the app; an older one gives build warning `UNOASPIRE102`.
 
+### How the Android relay works
+
+Local `services__*` addresses and matching endpoint aliases are written as `.uno-relay.invalid` placeholders. They are never replaced by a cleartext fallback. A Debug app needs the Uno dev server bridge and `UseAspire()` to call them. A custom loopback URL that does not match a referenced service is not exposed by the relay. If the AppHost disables the dev server, use an endpoint the emulator can reach directly instead.
+
+* When the app is not connected to the dev server, each attempt of a call fails after 5 seconds with a message that names the dev server. A `GET` is retried by the resilience handler, so it takes longer to fail. Even when the app disables its HTTP timeouts, the relay stops waiting after 105 seconds.
+* It carries requests and responses of up to 16 MB, whole. Streamed responses, server-sent events, WebSockets and SignalR do not go through it. gRPC (including unary calls) and HTTP/2-only endpoints are not supported.
+* Relayed requests bypass the platform cookie container. Explicit `Cookie` and `Set-Cookie` headers pass through, but authentication that relies on the container does not work through the relay.
+* Only clients from `IHttpClientFactory` use it, which the clients of `UseHttp` are. A WebView, the browser of a sign-in or a client created with `new HttpClient()` cannot resolve the address.
+* A redirect is not followed for the app: the app gets the `3xx` response. Kiota clients follow it themselves.
+* The calls cross the dev server connection unencrypted until the dev server supports TLS. For an emulator they never leave your machine.
+
 ### If the Android app cannot reach the API
 
 * **The head stops right away:** check that exactly one emulator runs: `adb devices`.
-* **The head's log warns that the app gets no address for a service:** the API offers only `https` on your machine. Give it an `http` endpoint.
-* **The app's log says cleartext traffic is not permitted:** the network security configuration is missing or not referenced in the manifest.
-* **The API answers with a redirect to `https`:** it calls `UseHttpsRedirection()`. Skip that call in Development, or the emulator ends on the untrusted certificate.
 * **Build warning `UNOASPIRE102`, saying the SDK did not write the environment:** update the Android workload, `dotnet workload update`.
 * **The build output has no `Uno.Extensions.Aspire: the app's build gets these values from the running Aspire AppHost` line:** the app does not reference `Uno.Extensions.Aspire`; the head's log warns about it too.
+* **A call fails saying the dev server is not connected**: the app has not reached its dev server yet. Check the `uno-devserver` resource in the dashboard, and wait for Hot Reload to connect in the app.
+* **A call fails saying the dev server has no such service**: the app was built in an earlier AppHost run. Start the head from the dashboard again.
 
 ## iOS simulator
 
@@ -300,7 +296,7 @@ Under the AppHost, the addresses Aspire passes for a service replace that servic
 
 ## Limits
 
-* Supported heads: desktop, WebAssembly, the Android emulator and the iOS simulator. Mac Catalyst, Windows (WinAppSDK) and physical devices are not supported yet.
+* Supported heads: desktop, WebAssembly, the Android emulator and the iOS simulator. There are no AppHost heads for Mac Catalyst, Windows (WinAppSDK) or physical phones. The HTTP relay itself has carried API requests on both Android and iOS phones in manual runs; the AppHost does not select, deploy to or stop those devices.
 * The AppHost API is experimental (`UNOASPIRE001`).
 
 ## Resilience

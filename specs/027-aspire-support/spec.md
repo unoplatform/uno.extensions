@@ -1,6 +1,7 @@
 # 027 - Aspire support for Uno apps
 
-**Status: lots 1 to 4 in progress (code done; open items listed below), lots 5 and 6 not started.**
+**Status: lots 1 to 4 and 6 in progress (code done; open items listed below), lot 7 in progress (see
+`progress.md`), lot 5 not started.**
 
 The design is extracted from a working sample: an Uno app on desktop, WebAssembly and Android, an
 ASP.NET Core API and a PostgreSQL container under one AppHost. The sample is local and not in the
@@ -417,6 +418,186 @@ the dashboard too. Not verified: macOS, Linux, and a dev server Visual Studio or
   service, the traffic leaves the machine, and an anonymous tunnel exposes the dashboard endpoint
   publicly. It remains the option for a physical device, which this does not cover.
 
+### API calls through the dev server
+
+Lot 7. A head that cannot reach the host's loopback calls the services it references over its dev
+server connection, as its telemetry does. It needs no dev tunnel, no sign-in and no certificate on
+the device, and the app keeps `https` addresses. The app opens no connection to the service, so no
+cleartext exception applies to it, and the dev server connection needed none on the emulator.
+
+**Default and only local Android API route.** No feature setting or Android cleartext policy. If the AppHost disables the dev server, an Android head that references a local HTTP(S) service fails at startup with guidance to enable it or supply a reachable endpoint. External endpoints stay direct.
+
+**Which heads.** The Android emulator, the only head today whose services are on a loopback it
+cannot reach. Desktop, WebAssembly and the iOS simulator reach the host's loopback and call it
+directly. A head for a physical Android or iOS device (lot 8) uses the same relay.
+
+```text
+app: HttpClient ─► resilience, discovery, authentication … ─► DevServerHttpHandler
+        │ HttpRelayRequest frame                     ▲ HttpRelayResponse frame
+        ▼                                            │
+dev server: HttpRelayProcessor ─► allow-list of the head's relay file ─► https://localhost:7123
+```
+
+- **Placeholder addresses.** For every `services__*` variable written into the app whose value is
+  an HTTP(S) address on the host's loopback, the AppHost replaces its origin with a placeholder of the same scheme (e.g. `https://api-https-0.uno-relay.invalid`). Matching endpoint aliases use the same route and retain path and query. An unrelated variable cannot authorize a new loopback destination. The emulator gets no direct machine address. `.invalid` never resolves if the app lacks the bridge.
+- **Only Android and iOS apps have it.** Only a head that cannot reach the host's loopback is given
+  placeholders, and only an Android or iOS app runs as one. The bridge's relay part,
+  `Uno.Extensions.Aspire.HttpRelayBridge.cs`, is compiled into the Debug build of an Android or iOS
+  app only, beside the telemetry bridge, through two partial methods the compiler drops from any
+  other build. The feature switch `Uno.Extensions.Aspire.DevServerHttpRelay.IsSupported` is set to
+  `false` for every other app and for every optimized build, so the linker also drops the handler
+  and the client from a `browserwasm` build. An app the build logic did not set it for keeps the
+  relay, which stays inert without placeholders.
+- **Service discovery.** The app consumes ordinary `services__*` keys. When the AppHost gives it a relay id and its bridge is available, factory clients intercept placeholder requests; other URLs use the normal transport.
+- **Relay file.** Before the head builds, the AppHost writes
+  `%LOCALAPPDATA%\Uno Platform\Aspire\services\<relay id>.v1.json` (the user's local application
+  data folder elsewhere): each placeholder origin with the real address it stands for. Same relay
+  id, lease, removal and user-only access as the telemetry file. The app gets the id in
+  `UNO_ASPIRE_HTTP_RELAY`, independently of whether telemetry is available. The add-in reads the file
+  named by a well-formed relay id for each request and refuses it if it is missing, expired or
+  dated in the future. Changes to the allow-list therefore take effect on an existing connection.
+  A stopped or expired lease is never honored; after a long pause, the AppHost has to renew it
+  before requests resume. A deleted file is written again only when the head starts.
+- **App.** `UseAspire` adds `DevServerHttpHandler` to every `HttpClient` of the factory as
+  the innermost delegating handler, through an `IHttpMessageHandlerBuilderFilter` that runs after
+  every other configuration of the client. It goes directly above the handler that reaches the
+  network: under the resilience and discovery handlers, and under the handlers Uno.Extensions.Http
+  chains into the primary handler, authentication among them, so all of them run for a relayed
+  request and each attempt is relayed once. A request to another host goes on to the network
+  handler untouched. A request to a placeholder never reaches it and opens no socket:
+  - The request is sent as one frame: relay id, request id, method, placeholder URL, headers, body.
+  - It completes when the response frame with its id arrives. The bridge passes every frame of the
+    relay's scope from `RemoteControlClient.FrameReceived`, which runs on the connection's receive
+    loop: a pending request completes on another thread.
+  - Cancellation releases the caller even if the transport is still writing a frame. The app
+    cancels a request on the DevServer only once that write succeeds, and does not overlap its
+    own HTTP relay writes. An overall 105-second relay deadline applies even when the caller
+    supplies no timeout.
+  - While the dev server is not connected, the request waits up to 5 seconds, under the resilience
+    handler's 10-second attempt, then fails with an `HttpRequestException` that names the dev
+    server. It is not queued as telemetry is.
+  - When the connection drops, every request already sent fails the same way: its answer went with
+    the connection. A request whose send found no connection is not failed by it, and its next
+    attempt waits for an answer of its own, so a request the service ran is never reported as
+    failed for a connection that closed before it was sent.
+  - A synchronous `Send` to a placeholder throws `NotSupportedException`.
+- **Dev server.** `HttpRelayProcessor`, in the same add-in, takes the connection's
+  `IRemoteControlServer` in its constructor. For each request frame it:
+  - looks the placeholder origin up in the head's relay file, by exact match, and answers with an
+    error when it is not there. The app never names the real address;
+  - sends the request to the real address with the path and query of the placeholder URL, without
+    waiting for it before handling the connection's next frame;
+  - answers with one frame: status, headers and body, or an error;
+  - sends its answers one at a time.
+- **What the relay does in place of the primary handler**, which a relayed request never reaches:
+  - *Decompression*: the add-in decompresses, as the platform handlers do.
+  - *Redirects*: not followed. The app gets the `3xx`, with a `Location` that points at a listed
+    address written back as its placeholder, so a handler that follows it (Kiota's) stays on the
+    relay. A `Location` to any other host is passed as it is and reaches the app's primary handler.
+  - *Cookies*: explicit `Cookie` and `Set-Cookie` headers pass through. The relay bypasses the
+    platform cookie container, so authentication that relies on the container is not supported.
+  - *Tracing*: the handler starts the client span itself, on the activity source
+    `Uno.Extensions.Aspire.Http`, and writes the trace context into the request headers, so the
+    API's span is its child. `UseAspire` adds the source to the traces it exports.
+  - *Metrics*: none. `http.client.*` metrics come from the primary handler.
+- **Limits of a request.**
+  - 16 MB for a request body and for a response body. A larger request fails in the app before it
+    is sent; a larger response is answered with an error.
+  - No streaming: the response arrives whole. Server-sent events, WebSockets and SignalR do not
+    go through. Neither gRPC (including unary calls) nor HTTP/2-only endpoints are supported.
+  - 100 seconds in the add-in, then an error. 32 requests of a connection on their way at once; the
+    next one is answered with an error.
+  - Hop-by-hop headers (`Connection`, `Transfer-Encoding`, `Upgrade` …) and `Host` are not
+    forwarded: the add-in's own client sets them for the real address.
+- **Only `HttpClient`s of the factory.** A WebView, the system browser of a sign-in, a native image
+  loader or a client created with `new HttpClient()` gets a placeholder it cannot resolve.
+
+**Trust.**
+
+- The relay id is written into the app. Whoever has it and can connect to the dev server, which
+  listens on every network interface, can call the services listed for that head, and only those,
+  while the AppHost runs. The id is new for every run, and the file goes with the AppHost.
+- The add-in validates the API's certificate as any client on the host does, and never turns
+  validation off: the host trusts the development certificate.
+- The frames cross the dev server connection, `ws://` today: on Wi-Fi, a request's `Authorization`
+  header and body are readable on the local network, as Hot Reload traffic is. An emulator's
+  connection stays on the machine. The connection uses `wss://` when the dev server serves TLS, with
+  no change here.
+- The relay does not log headers, bodies, relay ids, or exception text. The add-in logs the
+  status at Debug and warns once per reason per connection.
+
+**Proven and unproven.**
+
+- *Proven on the dev server hosts of Uno 7.0.29, the version this repository pins, and
+  7.1.0-dev.634*, with a WebSocket client standing in for the app and an HTTP listener for the API:
+  the dev server loads both processors of the add-in, gives `HttpRelayProcessor` the connection's
+  `IRemoteControlServer`, and its answers read back with System.Text.Json, body and headers. Which
+  serializer a dev server writes frames with depends on its version: an older one is not checked. A `POST` reached the listener with its headers, its body and
+  the listener's own `Host`; a redirect came back with its `Location` as the placeholder; an unlisted
+  placeholder was refused; three requests sent back to back were each answered.
+- *Proven by compiling it:* the bridge builds against `Uno.WinUI.DevServer` 7.0.29 and 7.1.0-dev.634
+  with warnings as errors, with and without its relay part. The repository's bridge compile check also compiles both sources.
+- *Read in the client's code, not run:* `RemoteControlClient.FrameReceived` is raised for a frame
+  whose scope has no client processor (7.1.0-dev.634 and 6.5.229).
+- *Proven on an Android emulator* (API 36, macOS host, Uno 7.0.29, Aspire 13.6.5), on a generated
+  `-preset recommended` app with an ASP.NET Core API offering `http` and `https`, under an AppHost
+  in the earlier opt-in prototype: the app resolved
+  `https+http://api` to the `https` placeholder, and its first `GET` and `POST`, made through
+  `AddClient`, were answered in 1.7 seconds in all. The API saw `https`, its own `localhost` host
+  and the app's `traceparent`. The app had **no network security configuration**: neither the
+  relayed calls nor the dev server connection needed cleartext to be allowed.
+- With no dev server connection (the emulator was in airplane mode), each attempt failed after 5
+  seconds with the message that names the dev server, as designed.
+- *Proven on a physical Android device* (Pixel 10 Pro, API 37, same host and versions), with the
+  same sample and no head of its own: the emulator head's run arguments were changed in the test
+  AppHost to `--device <serial>`. The first `GET` and `POST` were answered in 2.0 seconds, the
+  first attempt made as the app started, so the device connected to the dev server at once. The API
+  saw `https` and `localhost`. The app reached the dev server over Wi-Fi, at the host's LAN address
+  (`adb reverse` was not set); USB carried the deploy only. Not tried: a device on another network,
+  or with USB alone.
+- *Proven on a physical iOS device* (iPhone 14, iOS 26.6, .NET for iOS 27.1, same host and sample),
+  with no head and no AppHost support at all: the app was built by hand for `net10.0-ios`, with the
+  values the running AppHost had written for the Android head passed as `--setenv` in
+  `MtouchExtraArgs`, and with `-p:UnoRemoteControlPort` set to the dev server's port. The first
+  `GET` and `POST` were answered in 1.3 seconds, over `https`, through the dev server, which the
+  phone reached over the tunnel macOS sets up for a paired device (an IPv6 address of the host on a
+  `utun` interface), not at the host's LAN address. `Info.plist` had `NSLocalNetworkUsageDescription` and no App Transport Security exception.
+  Without the port, the app found no dev server and each call failed with the message that names
+  it. So an iOS head (lot 8) needs a way to write the environment into the app, which `--setenv`
+  gives, and the dev server port on its build.
+- With an emulator and a device attached, `dotnet run` refused to pick one ("multiple devices are
+  available"): `-p:AdbTarget=-e` does not answer it, so the emulator head does not start. Lot 8 has
+  to pass `--device`.
+- *Unproven:* Refit and Kiota clients on a device (a Kiota client is covered by a test with a
+  stand-in for the connection), real authentication, Hot Reload running beside the calls, and the
+  span in the dashboard.
+
+**Known limits.**
+
+- An Android emulator took about three minutes to connect to its dev server (lot 6). This can delay the first local API call. Not tried: `-p:UnoRemoteControlHost=10.0.2.2` on the
+  emulator head's build.
+- The HTTP relay serializes its own writes on the app and add-in. In particular an abandoned
+  request's cancel cannot overtake its frame. These gates are not connection-wide: Hot Reload,
+  keep-alive, and telemetry still follow the DevServer transport's own write behavior.
+
+**Alternatives considered.**
+
+- **A dev tunnel**, as Aspire's MAUI integration does: see *Telemetry through the dev server*. It
+  also carries streams, gives every component of the app a real address, and is reachable from
+  another network.
+- **A byte tunnel over the connection**, through `SocketsHttpHandler.ConnectCallback`: streams,
+  HTTP/2 and the handler's own redirects, tracing and metrics would work. But the app would run TLS
+  with the API itself and meet the development certificate again, the platform handlers of Android
+  and iOS have no such callback, and frames are a poor carrier for a byte stream with no flow
+  control.
+- **Replacing the primary handler** instead of adding a delegating one: it would drop what the app
+  configured on its primary handler for every other host.
+- **`adb reverse` for each endpoint:** Android over USB or an emulator only, and `https` still meets
+  the development certificate.
+- **A reverse proxy in the dev server**, one listener per service: every component would have a real
+  address, streams included. It needs the dev server to serve TLS with a certificate the device
+  trusts, and add-ins to open listeners. It is the follow-up once the dev server has TLS.
+
 ### Desktop
 
 Receives its environment like any process. Gets `WithOtlpExporter()` so the dashboard endpoint and
@@ -460,7 +641,7 @@ A consequence: a WebAssembly or Android app started from the IDE gets the addres
 head has been started from the dashboard in this AppHost run.
 
 What depends on the head kind is decided by the AppHost, which knows it: what is left out below,
-for Android the names in upper case and the loopback rewrite, and for Android and iOS leaving out `https`. The build
+for Android the upper-case names and relay placeholders, and for the iOS simulator the omission of local `https`. The build
 logic only maps.
 
 The file is valid while the AppHost runs:
@@ -523,9 +704,9 @@ or unpacks the APK, but only Debug builds made while the AppHost runs carry one 
 The head's log says what happened, with names and never values:
 
 - Information: the names written into the app.
-- Information: for Android and iOS, the service addresses left out over `https` on the host's loopback.
-- Warning: for Android and iOS, a service with no address left once those are out.
-- Warning: for Android and iOS, any other variable left out over `https` on the host's loopback.
+- Information: for the iOS simulator, the service addresses left out over `https` on the host's loopback.
+- Warning: for the iOS simulator, a service with no address left once those are out.
+- Warning: for the iOS simulator, any other variable left out over `https` on the host's loopback.
 - Warning: a variable left out because the head cannot carry it, with the reason.
 - Warning: the names written whose value holds a secret.
 
@@ -581,25 +762,11 @@ another framework, with the address set by hand; a stable package cannot depend 
 
 - The head runs `dotnet run -f net10.0-android --no-build -p:AdbTarget=-e`, which deploys to the
   running emulator and stays attached to the app.
-- An emulator reaches the host machine at `10.0.2.2`. An address on the host's loopback, whatever
-  the variable's name, is written with that host, over **`http` only**: over `https` it would present a development
-  certificate the emulator does not trust, so it is left out and named in the head's log. A
-  service left with no address is a warning. An `https` address that is not on the loopback, a
-  dev tunnel for example, is written unchanged.
-- The value decides, not the name: Aspire gives a referenced endpoint both as
-  `services__api__http__0` and as `API_HTTP`. Names are written in upper case; two names that
-  differ only by case stop the head.
-- The how-to allows cleartext traffic to `10.0.2.2` only, through a network security
-  configuration, and does not set `usesCleartextTraffic` for the app. The configuration is in
-  every build, Release included. On a device `10.0.2.2` is an ordinary private address that can
-  belong to another machine; a Release build is never configured to call it, since the AppHost
-  writes nothing into one.
+- The head bakes service placeholders for the dev server relay as described above. Android names are converted to upper case; names differing only by case are rejected. No `10.0.2.2` service address or network security exception is needed.
 - The build logic hooks a target and an item of .NET for Android that are not public, the hook
   Aspire's MAUI integration relies on too. The item is read by the Android workload 36.1.118, not
   by 36.1.2. After the build it checks that the values reached the environment file, and warns
   (`UNOASPIRE102`) naming them when they did not, for an older workload or a renamed target.
-- An API that redirects `http` to `https` (`UseHttpsRedirection`) sends the emulator to the
-  untrusted certificate. The how-to says so.
 - No `WithOtlpExporter()`: its telemetry goes through the dev server, see *Telemetry through the dev
   server*.
 - The head needs exactly one running emulator: with `-p:AdbTarget=-e`, adb targets the only
@@ -661,8 +828,8 @@ simulator launcher with the iOS 27.1 workload pack only; the 26.0 pack ignored i
 
 ## Out of scope
 
-- Physical iOS and Android devices, and a WinAppSDK head of its own. A device needs the API behind
-  an authenticated tunnel.
+- Physical iOS and Android devices, and a WinAppSDK head of its own. A device reaches the API
+  through the dev server (lot 7) once it has a head (lot 8), or behind an authenticated tunnel.
 - Publishing or deploying an Uno head through Aspire. This is the local development loop only.
 - Booting an emulator from the dashboard.
 - A server-side service defaults project: the Aspire template covers it.
@@ -694,14 +861,18 @@ Later lots are one pull request each.
    `WithLaunchProfile`, the start and stop behavior.
 3. **AppHost package, WebAssembly.** Opens with the baking spike. `AddWebAssembly`, the values
    file and the client package's build logic that reads it.
-4. **AppHost package, Android emulator.** `AddAndroidEmulator`, the `http`-only rewrite.
+4. **AppHost package, Android emulator.** `AddAndroidEmulator` (its original HTTP-only rewrite is superseded by lot 7).
 5. **Feature and template.** An `Aspire` entry in `UnoFeatures` and a template option. Both live
    in other repositories and follow the packages.
 6. **Telemetry through the dev server**, for every head.
+7. **API calls through the dev server.** The add-in's `HttpRelayProcessor`, the app's
+   `DevServerHttpHandler`, the relayed addresses and relay file of the Android emulator head, replacing its direct loopback addresses.
+8. **Device heads.** Physical Android and iOS devices, on the relay of lot 7.
 
 Lots 1 and 2 are enough to run an app's desktop head with its backend in one step. The iOS simulator
-head (`AddiOSSimulator`, `WithDevice`, the bundler hook) follows lot 6, unnumbered until the device
-heads are planned.
+head (`AddiOSSimulator`, `WithDevice`, the bundler hook) follows lot 6, before lot 7: it shares
+the host's loopback, so it needs no relay. Its bundler hook is what a physical iOS device head
+(lot 8) uses to write the environment into the app.
 
 ## Tests
 
@@ -714,5 +885,11 @@ heads are planned.
   the test: run arguments and environment, target frameworks, the build lock with a real
   `dotnet build` of a project that builds instantly, what is written into the app and logged, and
   when the file is removed.
+- `Given_HttpRelayForwarder` and `Given_HttpRelayProcessor`, in `Uno.Extensions.Aspire.Tests`, run the
+  add-in against a loopback server and a relay file the test wrote: what is forwarded, what is
+  refused, the rewritten `Location`, the limits, and that answers go out one at a time.
+  `Given_DevServerHttpHandler` runs the app's handler against a stand-in for the connection: a
+  placeholder is relayed and another host is not, cancellation, a dropped connection, the wait for
+  a connection, overlapping requests, and the span.
 - `Given_AppBuildLogic`, in the same project, runs the client package's build logic with MSBuild in
   a process, on a project that stands in for the app, against the file the AppHost wrote.

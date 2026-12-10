@@ -16,6 +16,10 @@ public class Given_AppBuildLogic
 	private const string WebAssemblyTarget = "GenerateUnoWasmAssets";
 	private const string PlatformTarget = "Build";
 
+	// The feature switches the client package reads; keep in step with DevServerTelemetry and DevServerHttpRelay.
+	private const string TelemetrySwitch = "Uno.Extensions.Aspire.DevServerTelemetry.IsSupported";
+	private const string HttpRelaySwitch = "Uno.Extensions.Aspire.DevServerHttpRelay.IsSupported";
+
 	private static readonly TimeSpan BuildTimeout = TimeSpan.FromMinutes(2);
 
 	private readonly TestSolution _solution = new();
@@ -114,14 +118,14 @@ public class Given_AppBuildLogic
 	[TestMethod]
 	public async Task When_AndroidAppIsBuiltWhileTheHeadRuns_Then_ItsEnvironmentFileCarriesTheValues()
 	{
-		var builder = _solution.CreateBuilder();
+		var builder = _solution.CreateBuilder(withDevServer: true);
 		var api = TestSolution.AddApi(builder);
 		var android = _solution.AddAndroidEmulator(builder).WithReference(api.GetEndpoint("http"));
 		await TestSolution.WriteClientEnvironmentAsync(builder, android.Resource);
 
 		var (environment, _) = await BuildAppAsync($"TargetFramework={TestSolution.AndroidTargetFramework}", PlatformTarget);
 
-		environment.Should().Equal("API_HTTP=http://10.0.2.2:5171", "SERVICES__API__HTTP__0=http://10.0.2.2:5171");
+		environment.Should().BeEquivalentTo(["API_HTTP=http://api-http-0.uno-relay.invalid", "SERVICES__API__HTTP__0=http://api-http-0.uno-relay.invalid", $"UNO_ASPIRE_HTTP_RELAY={android.Resource.TelemetryRelayId}"]);
 	}
 
 	[TestMethod]
@@ -129,7 +133,7 @@ public class Given_AppBuildLogic
 	{
 		// A backslash included: MSBuild on macOS and Linux turns one in an item into a slash unless it is escaped.
 		const string value = "a;b$(c)%d'e&<\">@f*?\\g";
-		var builder = _solution.CreateBuilder();
+		var builder = _solution.CreateBuilder(withDevServer: true);
 		var android = _solution.AddAndroidEmulator(builder)
 			.WithEnvironment("Name", value);
 		await TestSolution.WriteClientEnvironmentAsync(builder, android.Resource);
@@ -142,20 +146,20 @@ public class Given_AppBuildLogic
 	[TestMethod]
 	public async Task When_AndroidSdkIgnoresTheValues_Then_TheBuildWarns()
 	{
-		var builder = _solution.CreateBuilder();
+		var builder = _solution.CreateBuilder(withDevServer: true);
 		var api = TestSolution.AddApi(builder);
 		var android = _solution.AddAndroidEmulator(builder).WithReference(api.GetEndpoint("http"));
 		await TestSolution.WriteClientEnvironmentAsync(builder, android.Resource);
 
 		var (_, log) = await BuildAppAsync($"TargetFramework={TestSolution.AndroidTargetFramework};SdkIgnoresRuntimeEnvironmentVariable=true", PlatformTarget);
 
-		log.Should().Contain("warning").And.Contain("did not write the Aspire AppHost's environment into the app (API_HTTP, SERVICES__API__HTTP__0)");
+		log.Should().Contain("warning").And.Contain("did not write the Aspire AppHost's environment into the app (API_HTTP, SERVICES__API__HTTP__0, UNO_ASPIRE_HTTP_RELAY)");
 	}
 
 	[TestMethod]
 	public async Task When_AndroidAppIsBuiltOptimized_Then_ItsEnvironmentFileCarriesNothing()
 	{
-		var builder = _solution.CreateBuilder();
+		var builder = _solution.CreateBuilder(withDevServer: true);
 		var api = TestSolution.AddApi(builder);
 		var android = _solution.AddAndroidEmulator(builder).WithReference(api.GetEndpoint("http"));
 		await TestSolution.WriteClientEnvironmentAsync(builder, android.Resource);
@@ -276,14 +280,40 @@ public class Given_AppBuildLogic
 		await BuildAppAsync($"TargetFramework={TestSolution.AndroidTargetFramework};_UnoAspireTelemetryProcessorPath=processor.dll{properties}", PlatformTarget);
 
 		File.ReadAllLines(Path.Join(_solution.AppFolder, "compiled.txt")).Contains("Uno.Extensions.Aspire.TelemetryBridge").Should().Be(compiled);
-		var switches = File.ReadAllLines(Path.Join(_solution.AppFolder, "switches.txt"));
+		var switches = File.ReadAllLines(Path.Join(_solution.AppFolder, "switches.txt"))
+			.Where(line => line.StartsWith(TelemetrySwitch + "=", StringComparison.Ordinal));
 		if (isSupported is null)
 		{
 			switches.Should().BeEmpty();
 		}
 		else
 		{
-			switches.Should().Equal($"Uno.Extensions.Aspire.DevServerTelemetry.IsSupported={isSupported}");
+			switches.Should().Equal($"{TelemetrySwitch}={isSupported}");
+		}
+	}
+
+	// Only a head that cannot reach the host's loopback calls its services through the dev server, and only an Android or
+	// iOS app runs as one: any other app neither compiles the relay into its bridge nor keeps it after the linker.
+	[TestMethod]
+	[DataRow("-android", "", true, null, DisplayName = "An Android app")]
+	[DataRow("-ios", "", true, null, DisplayName = "An iOS app")]
+	[DataRow("-browserwasm", "", false, "false", DisplayName = "A WebAssembly app")]
+	[DataRow("-desktop", ";TargetPlatformIdentifier=desktop", false, "false", DisplayName = "A desktop app")]
+	[DataRow("-android", ";Optimize=true", false, "false", DisplayName = "An optimized Android build")]
+	public async Task When_AppUsesTheDevServer_Then_OnlyItsAndroidAndIosDebugBuildsCompileTheHttpRelay(string platform, string properties, bool compiled, string? isSupported)
+	{
+		await BuildAppAsync($"TargetFramework=net{Environment.Version.Major}.0{platform};_UnoAspireTelemetryProcessorPath=processor.dll{properties}", PlatformTarget);
+
+		File.ReadAllLines(Path.Join(_solution.AppFolder, "compiled.txt")).Contains("Uno.Extensions.Aspire.HttpRelayBridge").Should().Be(compiled);
+		var switches = File.ReadAllLines(Path.Join(_solution.AppFolder, "switches.txt"))
+			.Where(line => line.StartsWith(HttpRelaySwitch + "=", StringComparison.Ordinal));
+		if (isSupported is null)
+		{
+			switches.Should().BeEmpty();
+		}
+		else
+		{
+			switches.Should().Equal($"{HttpRelaySwitch}={isSupported}");
 		}
 	}
 

@@ -1,0 +1,130 @@
+# 027 - Aspire support: progress
+
+Lots 1 to 6 are tracked by their pull requests (#3309, #3310, #3311, #3317, #3321). This file
+tracks lot 7, *API calls through the dev server*, on branch `dev/sb/aspire-api-relay`, stacked on
+`dev/ks/aspire-telemetry` (#3321).
+
+## Lot 7 plan
+
+Spec
+
+- [x] Section *API calls through the dev server* in `spec.md`, lots 7 and 8, tests, out of scope.
+- [x] *Proven and unproven* filled in.
+
+Dev server add-in (`Uno.Extensions.Aspire.DevServer`)
+
+- [x] Frames: `HttpRelayRequest`, `HttpRelayCancel`, `HttpRelayResponse`.
+- [x] Relay file: `ServiceRelayFile` (placeholder origin to real address), shared with the AppHost.
+- [x] `HttpRelayForwarder`: allow-list lookup, forward, `Location` rewrite, limits, no header or body
+      in logs.
+- [x] `HttpRelayProcessor`: answers through `IRemoteControlServer.SendFrame`, one at a time.
+- [x] Tests: `Given_HttpRelayForwarder`, `Given_HttpRelayProcessor`.
+
+Proof on a real dev server (Uno 7.0.29 and 7.1.0-dev.634)
+
+- [x] The processor gets the connection's `IRemoteControlServer` from its constructor.
+- [x] A response frame written by the dev server reads back with System.Text.Json (body, headers).
+- [x] The bridge compiles against `Uno.WinUI.DevServer`, warnings as errors.
+- [x] `FrameReceived` fires for a scope no client processor is registered for: the emulator run
+      got its answers this way.
+
+App (`Uno.Extensions.Aspire`)
+
+- [x] `DevServerHttpRelay`: the hook the bridge registers, and the pending requests.
+- [x] `DevServerHttpHandler`, added innermost through an `IHttpMessageHandlerBuilderFilter`, only
+      when the AppHost gave the app a placeholder.
+- [x] `ServiceAddresses` picks the relayed addresses when the relay is available.
+- [x] Span and trace context on a relayed request; the source added to the exported traces.
+- [x] Bridge: sends request and cancel frames, passes response frames and disconnections.
+- [x] Tests: `Given_DevServerHttpHandler`, `Given_Aspire_HttpRelay`.
+
+AppHost (`Uno.Extensions.Aspire.Hosting`)
+
+- [x] Setting `Uno:DevServer:RelayServices`, off by default.
+- [x] Android emulator head: relayed variables beside the direct ones, the relay file, its lease.
+- [x] Tests: `Given_AndroidEmulatorHead` additions, `Given_ServiceRelay`.
+
+Docs and checks
+
+- [x] `doc/Learn/Aspire/HowTo-Aspire.md`: the setting and what it changes for the Android head.
+- [x] Release build of `Uno.Extensions-packageonly.slnf`: 0 errors; 1536 warnings, none in an Aspire
+      project. The count was not compared with the base branch.
+- [x] `Uno.Extensions.Aspire.Tests`: 106 passed.
+- [x] `Uno.Extensions.Aspire.Hosting.Tests`: 134 passed, 1 failed:
+      `Given_AppBuildLogic.When_AppIsBuiltWhileTheHeadRuns_Then_TheBuildCarriesTheValues`, on macOS,
+      with and without this lot (a `\` in a value comes back as `/`).
+- [x] Run on a generated sample: the Android emulator head called the API over `https` through the
+      dev server, with `Uno__DevServer__RelayServices=true` and no network security configuration.
+      First `GET` and `POST` answered in 1.7 s; see *Proven and unproven* in `spec.md`.
+- [x] Run on a physical Android device (Pixel 10 Pro, API 37) over Wi-Fi, the head's run arguments
+      changed to `--device <serial>` in the test AppHost: first `GET` and `POST` answered in 2.0 s.
+- [x] Run on a physical iOS device (iPhone 14, iOS 26.6) over macOS's device tunnel, built by hand with the
+      AppHost's values as `--setenv` and the dev server port: first `GET` and `POST` answered in 1.3 s.
+- [ ] `/review-panel`, before the commit.
+
+Open, outside this lot
+
+- The emulator's slow dev server connection (lot 6), which keeps the setting off by default. Not
+  tried: `-p:UnoRemoteControlHost=10.0.2.2` on the emulator head's build.
+- The emulator head does not start when a device is attached too: `dotnet run` asks for `--device`
+  and `-p:AdbTarget=-e` does not answer it. Found on the device run; not fixed in this lot.
+- Lot 8: heads for physical Android and iOS devices. The iOS simulator head is in the stack below this lot.
+- With Carl: the certificate of a dev server that serves TLS and how a device trusts it; whether an
+  add-in can open listeners, for the reverse proxy that would cover WebViews, sign-in and streams.
+
+## Review
+
+*To write when the lot is done.*
+
+## Restack onto the iOS base
+
+The relay builds on the base's shared DevServer discovery and keeps the iOS simulator lifecycle and
+environment rules. The HTTP relay id is baked independently of the dashboard's telemetry destination.
+The bridge compile check compiles the mobile relay along with the telemetry bridge.
+
+## PR #3326 review follow-up
+
+- [x] Inventory open GitHub threads against the current head and group by root cause.
+- [x] Lock down header forwarding, lease expiry and removal, and diagnostic redaction.
+- [x] Bound caller waits and verify cancellation during an in-progress send; document the limits of per-relay serialization.
+- [x] Consolidate wire contracts; validate `HEAD`, bounded request buffering, and one-time bridge registration.
+- [x] Document cookie and HTTP version limits; verify response disposal before dismissing bot threads.
+- [x] Run Release Aspire suites, the bridge compile check and a package-backed build matrix.
+- Reply to each reviewed thread and resolve it after pushing the fixes.
+
+### Decisions
+
+Keep HTTP relay correctness and the allow-list lifetime in this PR. Cookie-container emulation is
+out of scope: a relayed request bypasses the platform transport, and copying cookies requires a
+platform-specific design with origin and redirect coverage. Keep the per-relay gates only where
+the DevServer transport requires serialized WebSocket writes; they don't serialize other scopes.
+
+### Review and validation
+
+- Eight regression cases failed before the fixes. Final Release suites: 126 client tests and 191
+  hosting tests passed; four hosting tests skipped. The bridge compile check and a generated app's
+  Debug/Release compilation using the packaged targets passed on Android, iOS and desktop. No
+  on-device run was performed.
+- The package-only solution restore with all platform heads disabled fails in the MAUI Skia
+  runtime project with `MSB4181` on the prior head as well. The Aspire package itself packed and
+  compiled in the generated app.
+- The review panel flagged normal disconnect noise and unclear stale-lease diagnostics; both were
+  addressed. The first registration wins, unrelated scopes do not share the HTTP send gates, and
+  missing relay files stay revoked until the head starts again.
+
+## Uno and MAUI architecture comparison (2026-12-08)
+
+- [x] Trace discovery, launch, environment delivery and telemetry in the Uno branch.
+- [x] Cross-check both MAUI guides against the Aspire hosting implementation and playground client.
+- [x] Record the [comparison](maui-comparison.md), distinguishing documented support, source behavior and device experiments; check source links.
+
+Review: checked the report’s references against local source, upstream files and the pinned Aspire Git tree. Compared the Android no-ID path with the v13.6.5 and v17.0.1 tags. Documentation only; no build, device or dashboard test was run for this comparison.
+
+## Replace Android loopback service discovery with the DevServer relay
+
+- [x] Reproduce the no-flag Android service address and alias contract in the hosting suite.
+- [x] Make local Android service endpoints relay-only; keep external endpoints direct and other heads unchanged.
+- [x] Update setup guidance and clarify physical device relay vs. orchestration evidence.
+- [x] Verify client, hosting, and build-target behaviors.
+
+Review: the Android build-output regression failed with the old loopback address before the fix and passed with only relay placeholders and the relay id. Release suites: 126 client tests passed; 186 hosting tests passed, four skipped. The package-only Release build completed with 1,531 warnings and no errors; not a warning-free build. No new physical-device run was performed.

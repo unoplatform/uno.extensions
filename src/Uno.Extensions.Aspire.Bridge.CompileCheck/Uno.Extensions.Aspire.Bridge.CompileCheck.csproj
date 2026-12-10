@@ -13,6 +13,7 @@
 	<ItemGroup>
 		<Compile Include="..\Uno.Extensions.Aspire\buildTransitive\*.cs" />
 		<PackageReference Include="Uno.WinUI.DevServer" />
+		<ProjectReference Include="..\Uno.Extensions.Aspire\Uno.Extensions.Aspire.csproj" />
 	</ItemGroup>
 
 </Project>

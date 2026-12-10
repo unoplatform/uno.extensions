@@ -9,6 +9,9 @@ internal sealed record BakePlan(
 	IReadOnlyDictionary<string, string> Variables,
 	IReadOnlyList<string> SecretNames)
 {
+	/// <summary>Placeholder origins and their local destinations; null for heads that do not use the HTTP relay.</summary>
+	public IReadOnlyDictionary<string, string>? RelayTargets { get; init; }
+
 	/// <summary>
 	/// Variables left out because their address is an <c>https</c> one on the host's loopback, which the head does not trust.
 	/// </summary>

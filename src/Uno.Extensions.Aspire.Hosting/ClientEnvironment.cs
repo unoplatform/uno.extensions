@@ -76,13 +76,27 @@ internal static class ClientEnvironment
 			var (name, (unprocessed, processed)) = variable;
 			return (Name: name, Unprocessed: (object?)unprocessed, Processed: processed);
 		});
-		var plan = BakedEnvironment.WithoutUnwritable(head.Name, forHead(BakedEnvironment.Plan(environment)));
-		if (addedVariables.Count > 0)
+		var resolved = BakedEnvironment.Plan(environment);
+		var plan = BakedEnvironment.WithoutUnwritable(head.Name, forHead(resolved));
+
+		var needsRelay = plan.RelayTargets is { Count: > 0 };
+		if (needsRelay && head.Project.DevServer is null)
+		{
+			throw new DistributedApplicationException($"The head '{head.Name}' references a local service and needs the Uno dev server. Enable {UnoDevServer.EnabledSetting} or supply a device-reachable service endpoint.");
+		}
+
+		if (addedVariables.Count > 0 || needsRelay)
 		{
 			var variables = new SortedDictionary<string, string>(plan.Variables.ToDictionary(), StringComparer.Ordinal);
 			foreach (var (name, value) in addedVariables)
 			{
 				variables[name] = value;
+			}
+
+			if (needsRelay)
+			{
+				// HTTP relay also works when the dashboard has no telemetry destination.
+				variables[ServiceRelay.RelayIdVariable] = head.TelemetryRelayId;
 			}
 
 			plan = plan with { Variables = variables };
@@ -94,6 +108,12 @@ internal static class ClientEnvironment
 	// Called under the app's build lock: two heads of one app with the same target framework share the file.
 	internal static void Write(UnoHeadResource head, (BakePlan Plan, string Values) resolved, ILogger logger)
 	{
+		// Before the values: the app that reads them may call a placeholder as soon as it starts.
+		if (head.Project.DevServer is not null && resolved.Plan.RelayTargets is { } targets)
+		{
+			ServiceRelay.Write(head, targets);
+		}
+
 		BakedEnvironment.Write(head.Name, BakedEnvironment.ValuesPath(head), resolved.Values);
 		head.WrittenClientEnvironment = resolved.Values;
 		LogPlan(logger, head.Name, resolved.Plan);
@@ -129,6 +149,14 @@ internal static class ClientEnvironment
 	private static void LogPlan(ILogger logger, string headName, BakePlan plan)
 	{
 		logger.LogInformation("Written into the app '{Head}': {Names}.", headName, plan.Variables.Keys);
+
+		if (plan.RelayTargets is { Count: > 0 } targets)
+		{
+			logger.LogInformation(
+				"The app '{Head}' calls these through the dev server when its build has the relay of Uno.Extensions.Aspire: {Placeholders}.",
+				headName,
+				targets.Keys);
+		}
 
 		var untrustedServices = plan.LeftOutUntrusted.Where(name => BakedEnvironment.IsServiceAddress(plan, name)).ToList();
 		if (untrustedServices.Count > 0)

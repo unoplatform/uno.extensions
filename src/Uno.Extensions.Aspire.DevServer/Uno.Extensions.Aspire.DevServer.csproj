@@ -17,6 +17,11 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<Compile Include="..\Uno.Extensions.Aspire\buildTransitive\Uno.Extensions.Aspire.HttpRelayRequests.cs" Link="HttpRelayRequests.cs" />
+		<Compile Include="..\Uno.Extensions.Aspire\HttpRelayResponseFrame.cs" Link="HttpRelayResponseFrame.cs" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<InternalsVisibleTo Include="Uno.Extensions.Aspire.Tests" />
 	</ItemGroup>
 

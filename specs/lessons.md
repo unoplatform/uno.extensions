@@ -364,3 +364,7 @@ Pass `"Attempts": 1` when diagnosing. The engine retries a failed test up to 3 t
 **Correct pattern:** relay through `utu:LoadableSource` (`Source` = the templated parent, presenter `Source="{Binding ElementName=...}"`). It forwards `ILoadable` state without touching its source's `DataContext`. When a test exercises a control whose `Source` users bind, bind it from an inherited `DataContext` the way an app does. A code-assigned `Source` skips the path that breaks.
 
 **Apply to:** any control template or test that hands a Toolkit loading control an element from its own ancestry, and any FeedView/MVUX UI test that sets `Source` imperatively.
+
+## Aspire: distinguish mobile transport from AppHost device orchestration
+
+For Android emulator services, the DevServer HTTP relay replaces the loopback-IP/cleartext setup; do not present it as an opt-in or preserve a silent cleartext fallback. When comparing physical device support, distinguish a verified request on an actual phone from automatic selection, deployment and shutdown by an AppHost resource. Check the relevant branch or PR in a stack before generalizing beyond the checkout.
