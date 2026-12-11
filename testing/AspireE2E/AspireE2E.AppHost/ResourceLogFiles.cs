@@ -17,7 +17,9 @@ internal static class ResourceLogFiles
 	internal static void WriteTo(IDistributedApplicationBuilder builder, string folder) =>
 		builder.Eventing.Subscribe<BeforeStartEvent>((@event, cancellationToken) =>
 		{
-			var stopping = @event.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
+			// Stopped and not Stopping: the resources stop after the AppHost begins to stop, and their last lines (the head's
+			// exit, the API's shutdown) are what a failed stop check needs.
+			var stopping = @event.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopped;
 			var logger = @event.Services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ResourceLogFiles));
 			var resourceLogs = @event.Services.GetRequiredService<ResourceLoggerService>();
 			var notifications = @event.Services.GetRequiredService<ResourceNotificationService>();

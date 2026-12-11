@@ -100,6 +100,11 @@ namespace AspireE2E.App
 		private const int ReportAttempts = 5;
 		private static readonly TimeSpan ReportRetryDelay = TimeSpan.FromSeconds(6);
 
+		// How long T00 waits for a first call to get through: a direct head starts after its API runs, a relayed head may wait
+		// for an emulator's first connection to its dev server, which took minutes in manual runs.
+		private static readonly TimeSpan DirectFirstCallBudget = TimeSpan.FromSeconds(90);
+		private static readonly TimeSpan RelayedFirstCallBudget = TimeSpan.FromMinutes(8);
+
 		public static readonly AsyncLocal<string?> CurrentTest = new();
 
 		// An iOS app with a relay id runs on a device: the simulator head calls the API directly.
@@ -224,9 +229,11 @@ namespace AspireE2E.App
 
 			Task Run(string id, string name, Func<Task<string>> test) => RunTestAsync(results, runId, id, name, test);
 
-			// T00: the dev server connection of an emulator can take minutes; the battery starts once a call gets through.
+			// T00: the battery starts once a call gets through. A relayed head waits for its dev server connection, which an
+			// emulator can take minutes to open; a head that calls the API directly starts after the API, so it is given little.
 			await Run("T00", "first call gets through", async () =>
 			{
+				var budget = Relayed ? RelayedFirstCallBudget : DirectFirstCallBudget;
 				var watch = Stopwatch.StartNew();
 				var attempts = 0;
 				string? firstError = null;
@@ -240,9 +247,15 @@ namespace AspireE2E.App
 						response.EnsureSuccessStatusCode();
 						return $"succeeded after {watch.Elapsed.TotalSeconds:F1}s and {attempts - 1} failed attempts; first error: {firstError ?? "(none)"}";
 					}
-					catch (Exception exception) when (watch.Elapsed < TimeSpan.FromMinutes(8))
+					catch (Exception exception) when (watch.Elapsed < budget)
 					{
-						firstError ??= Truncate($"{exception.GetType().Name}: {Flatten(exception)}", 250);
+						var error = Truncate($"{exception.GetType().Name}: {Flatten(exception)}", 250);
+						firstError ??= error;
+						if (attempts % 10 == 1)
+						{
+							Console.WriteLine($"E2E|T00|RETRY|{attempts}|{error}");
+						}
+
 						await Task.Delay(1000);
 					}
 				}
@@ -889,6 +902,8 @@ namespace AspireE2E.App
 		{
 			var watch = Stopwatch.StartNew();
 			CurrentTest.Value = id;
+			// The test script names the check that began and did not end when the battery hangs.
+			Console.WriteLine($"E2E|{id}|BEGIN|{name}");
 			string outcome;
 			string detail;
 			try

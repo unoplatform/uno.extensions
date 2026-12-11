@@ -39,6 +39,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -95,22 +96,44 @@ HEADS = {
 
 # The files a run writes into its output folder, next to the `resources` folder of the AppHost's logs.
 OUTPUT_FILES = (
-    "pack.log", "build.log", "build.binlog", "dev-certs.log", "devserver-cli.log", "apphost.log",
+    "pack.log", "build.log", "build.binlog", "dev-certs.log", "devserver-cli.log", "aspire-cli.log", "apphost.log",
     "state.json", "report.txt", "traces.json", "logs.json", "summary.txt")
 
-# States of a head that mean it will not report.
+# States of a resource that mean it ended: a head in one of them will not report, and the run cannot go on without the API
+# or the dev server.
 ENDED_STATES = ("FailedToStart", "Finished", "Exited", "RuntimeUnhealthy")
 
+# What the app writes to its console when it cannot go on: the run fails at once, with the lines that follow.
+APP_FAILURE_MARKERS = ("E2E|STARTUP|FAIL|", "E2E|PROBE|FAIL|", "E2E|REPORT|FAIL|")
+# What the app writes when a call needed another attempt. Never expected of a head that calls the API on this machine.
+APP_RETRY_MARKERS = ("E2E|T00|RETRY|", "E2E|REPORT|RETRY|", "E2E-HB|FAIL|")
+
 # Seconds.
+# The API is built with the AppHost and starts first: a cold agent took about a minute in manual runs.
 API_TIMEOUT = 300
+# The head builds the app, then runs the battery: a cold build took up to 3 minutes, the battery takes about 30 s on a
+# direct head and up to 8 minutes of T00 on a relayed one.
 REPORT_TIMEOUT = 900
+# The AppHost forwards the app's console a moment after the app wrote it: up to a few seconds in manual runs.
 HEAD_LOG_TIMEOUT = 30
+# The app exports its telemetry every second; the dashboard lists it within seconds.
 TELEMETRY_TIMEOUT = 120
+# A stop ends the app within a second or two; the orchestrator's own clean-up takes up to about 20 s.
 STOP_TIMEOUT = 60
+# A restart builds the app again, incrementally: about 5 s here, more on a cold agent.
 RESTART_TIMEOUT = 300
+# The Aspire CLI's commands answer within seconds; its first run unpacks a notice.
 CLI_TIMEOUT = 120
+# The sample's first build restores Uno and Aspire on a fresh agent.
 BUILD_TIMEOUT = 1200
+# --pack builds the whole package-only solution.
 PACK_TIMEOUT = 2400
+# What the watchdog gives the run past its time limit before it ends it: the clean-up takes up to about 2 minutes.
+WATCHDOG_MARGIN = 180
+# How long the head's log is given to show a failure marker once the head ended: the log lags the state.
+FAILURE_LOG_WAIT = 5
+# The lines quoted after a failure marker: an exception's stack.
+FAILURE_LINES = 20
 
 
 class Failure(Exception):
@@ -133,6 +156,12 @@ def log(message=""):
     print(message, flush=True)
 
 
+def issue(kind, text):
+    """An error or warning the pipeline shows on the run's page: one line, so a multi-line text is joined."""
+    if os.environ.get("TF_BUILD"):
+        log(f"##vso[task.logissue type={kind}]Aspire end-to-end: {' | '.join(str(text).splitlines())}")
+
+
 def step(title):
     log()
     log(f"=== {title}")
@@ -145,6 +174,9 @@ class Run:
         self.output = Path(arguments.output).resolve()
         self.resource_logs = self.output / "resources"
         self.started = time.monotonic()
+        # The clean-up runs once, from the run's end or from the watchdog.
+        self.clean_up_lock = threading.Lock()
+        self.cleaned_up = False
         self.deadline = self.started + arguments.timeout
         self.results = []
         self.apphost = None
@@ -159,6 +191,8 @@ class Run:
             "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
             "DOTNET_NOLOGO": "1",
             "ASPIRE_CLI_TELEMETRY_OPTOUT": "true",
+            # The checks read English output of the CLIs ("Build succeeded.").
+            "DOTNET_CLI_UI_LANGUAGE": "en",
         })
 
     # ----- results -------------------------------------------------------------------------
@@ -166,17 +200,20 @@ class Run:
     def record(self, name, passed, detail=""):
         self.results.append((name, passed, detail))
         log(f"[{'PASS' if passed else 'FAIL'}] {name}{': ' + detail if detail else ''}")
-        if not passed and os.environ.get("TF_BUILD"):
-            log(f"##vso[task.logissue type=error]Aspire end-to-end: {name}: {detail}")
+        if not passed:
+            issue("error", f"{name}: {detail}")
 
     def check(self, name, action):
-        """Runs one check; a failure is recorded and the run goes on to the next check."""
+        """Runs one check; a failure, or a bug of the check itself, is recorded and the run goes on to the next check."""
         try:
             detail = action()
         except TimeLimit:
             raise
         except Failure as failure:
             self.record(name, False, str(failure))
+            return False
+        except Exception:  # noqa: BLE001 - a bug of one check must not hide the others
+            self.record(name, False, f"the check itself failed:\n{traceback.format_exc().rstrip()}")
             return False
         self.record(name, True, detail or "")
         return True
@@ -189,8 +226,11 @@ class Run:
             raise TimeLimit(f"the time limit of {self.arguments.timeout} s was reached")
         return left
 
-    def wait_for(self, what, condition, timeout, interval=2, watch=None):
-        """Polls until the condition returns something; `watch` raises when waiting is pointless."""
+    def wait_for(self, what, condition, timeout, interval=2, watch=None, states=None):
+        """
+        Polls until the condition returns something; `watch` raises when waiting is pointless, and `states` describes, at the
+        timeout, what was waited on.
+        """
         end = time.monotonic() + min(timeout, self.remaining())
         while True:
             value = condition()
@@ -200,37 +240,53 @@ class Run:
                 watch()
             if time.monotonic() >= end:
                 self.remaining()
-                raise Failure(f"{what}: not within {timeout} s")
+                raise Failure(f"{what}: not within {timeout} s{f' (last states: {states()})' if states else ''}")
             time.sleep(interval)
 
     # ----- processes -----------------------------------------------------------------------
 
-    def execute(self, command, log_name=None, timeout=CLI_TIMEOUT, cwd=None, check=True):
-        """Runs a command to its end, its output in a log file of the output folder when named."""
+    def execute(self, command, log_name=None, timeout=CLI_TIMEOUT, cwd=None, check=True, append=False):
+        """
+        Runs a command to its end. Its output goes to a log file of the output folder as it comes when one is named (after
+        what the file holds when appending), and is returned in `stdout` either way.
+        """
         timeout = min(timeout, self.remaining())
+        command = [str(part) for part in command]
+        path = self.output / log_name if log_name else None
         try:
-            completed = subprocess.run(
-                [str(part) for part in command], cwd=str(cwd or REPO), env=self.environment,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=timeout)
-        except subprocess.TimeoutExpired as expired:
-            if log_name:
-                partial = expired.stdout or ""
-                (self.output / log_name).write_text(partial if isinstance(partial, str) else partial.decode(errors="replace"))
+            if path is None:
+                completed = subprocess.run(
+                    command, cwd=str(cwd or REPO), env=self.environment,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=timeout)
+            else:
+                with path.open("ab" if append else "wb") as file:
+                    file.write(f"$ {' '.join(command)}\n".encode())
+                    file.flush()
+                    start = file.tell()
+                    try:
+                        completed = subprocess.run(
+                            command, cwd=str(cwd or REPO), env=self.environment, stdout=file, stderr=subprocess.STDOUT, timeout=timeout)
+                    finally:
+                        file.flush()
+                completed.stdout = read_from(path, start)
+        except subprocess.TimeoutExpired:
+            if path is not None:
+                log(f"--- last lines of {log_name}\n{tail(read_from(path, start), 20)}")
             self.remaining()
-            raise Failure(f"`{' '.join(str(part) for part in command[:4])} ...` did not end within {int(timeout)} s")
+            raise Failure(f"`{preview(command)}` did not end within {int(timeout)} s{f': see {log_name}' if log_name else ''}")
         except FileNotFoundError:
             raise Failure(f"`{command[0]}` was not found on the PATH")
-        if log_name:
-            (self.output / log_name).write_text(completed.stdout)
         if check and completed.returncode != 0:
+            if path is not None:
+                log(f"--- last lines of {log_name}\n{tail(completed.stdout, 20)}")
             where = f"see {log_name}" if log_name else tail(completed.stdout, 15)
-            raise Failure(f"`{' '.join(str(part) for part in command[:4])} ...` exited with {completed.returncode}: {where}")
+            raise Failure(f"`{preview(command)}` exited with {completed.returncode}: {where}")
         return completed
 
     def aspire(self, *command, timeout=CLI_TIMEOUT, check=True):
         return self.execute(
             ["aspire", *command, "--apphost", APPHOST_PROJECT, "--non-interactive", "--nologo"],
-            timeout=timeout, cwd=SAMPLE, check=check)
+            log_name="aspire-cli.log", append=True, timeout=timeout, cwd=SAMPLE, check=check)
 
     def run_tree(self, table):
         """The AppHost, the processes that name it as the one they watch, and all their children; and how many each rule found."""
@@ -440,7 +496,10 @@ class Run:
     def warm_dev_server_cli(self):
         """The AppHost gives the dev server two minutes to register: the download of its CLI is taken out of them."""
         step("Dev server CLI")
-        uno_version = self.execute(["dotnet", "msbuild", APP_PROJECT, "-getProperty:UnoVersion", "-nologo"]).stdout.strip().splitlines()[-1]
+        printed = self.execute(["dotnet", "msbuild", APP_PROJECT, "-getProperty:UnoVersion", "-nologo"]).stdout.strip().splitlines()
+        uno_version = printed[-1].strip() if printed else ""
+        if not re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?", uno_version):
+            raise Failure(f"the app's UnoVersion could not be read: `dotnet msbuild -getProperty:UnoVersion` printed '{uno_version}'")
         self.execute(["dnx", "-y", f"uno.devserver@{uno_version}", "disco", "--json"], log_name="devserver-cli.log", timeout=600, cwd=SAMPLE)
         log(f"uno.devserver {uno_version} is available")
 
@@ -500,21 +559,55 @@ class Run:
         path = self.resource_logs / f"{self.head['resource']}.log"
         return path.read_text(errors="replace") if path.is_file() else ""
 
+    def last_state(self, resource):
+        states = self.resource_states(resource)
+        return states[-1] if states else "no state yet"
+
+    def states_text(self):
+        """The last state of each resource the head depends on, and of the head: for a message about a wait."""
+        return ", ".join(f"{resource} {self.last_state(resource)}" for resource in (API_RESOURCE, DEV_SERVER_RESOURCE, self.head["resource"]))
+
     def apphost_must_run(self):
         if self.apphost.poll() is not None:
             raise Failure(f"the AppHost exited with {self.apphost.returncode}: see apphost.log")
 
-    def head_must_run(self):
+    def dependencies_must_run(self):
+        """The AppHost, the API and the dev server: when one of them is gone, the head will not report."""
         self.apphost_must_run()
-        states = self.resource_states(self.head["resource"])
-        if states and states[-1].split(" ")[0] in ENDED_STATES:
-            raise Failure(f"the head {self.head['resource']} ended ({states[-1]}): see resources/{self.head['resource']}.log")
-        if re.search(r"UntrustedRoot|PartialChain|RemoteCertificate(NameMismatch|ChainErrors)|remote certificate is invalid", self.head_log()):
-            raise Failure("the app does not trust the API's development certificate: see the head's log")
+        for resource in (API_RESOURCE, DEV_SERVER_RESOURCE):
+            state = self.last_state(resource)
+            if state.split(" ")[0] in ENDED_STATES:
+                raise Failure(f"the resource {resource} ended ({state}): see resources/{resource}.log")
+
+    def app_failure(self):
+        """The first line of the head's log where the app says it cannot go on, with the lines after it; None if there is none."""
+        lines = self.head_log().splitlines()
+        for index, line in enumerate(lines):
+            if any(marker in line for marker in APP_FAILURE_MARKERS):
+                return "\n".join(lines[index:index + 1 + FAILURE_LINES])
+        return None
+
+    def head_must_run(self):
+        self.dependencies_must_run()
+        # Before the head's state: the app writes the line, then ends, and the line reaches the log after the state changed.
+        failure = self.app_failure()
+        if failure is None:
+            state = self.last_state(self.head["resource"])
+            if state.split(" ")[0] not in ENDED_STATES:
+                if re.search(r"UntrustedRoot|PartialChain|RemoteCertificate(NameMismatch|ChainErrors)|remote certificate is invalid", self.head_log()):
+                    raise Failure("the app does not trust the API's development certificate: see the head's log")
+                return
+            end = time.monotonic() + FAILURE_LOG_WAIT
+            while failure is None and time.monotonic() < end:
+                time.sleep(1)
+                failure = self.app_failure()
+            if failure is None:
+                raise Failure(f"the head {self.head['resource']} ended ({state}): see resources/{self.head['resource']}.log")
+        raise Failure(f"the app cannot go on (resources/{self.head['resource']}.log):\n{failure}")
 
     def wait_for_report(self):
         step("Battery")
-        self.wait_for("the API", self.try_state, API_TIMEOUT, watch=self.apphost_must_run)
+        self.wait_for("the API", self.try_state, API_TIMEOUT, watch=self.dependencies_must_run, states=self.states_text)
         log(f"The API answers on {self.api('')}")
         if self.head["explicit_start"]:
             self.aspire("resource", self.head["resource"], "start")
@@ -524,24 +617,28 @@ class Run:
             return state if state and state["reports"].get(self.head["report"]) else None
 
         try:
-            state = self.wait_for("the report of the head", report, self.arguments.report_timeout, watch=self.head_must_run)
+            state = self.wait_for(
+                "the report of the head", report, self.arguments.report_timeout, watch=self.head_must_run, states=self.states_text)
         except TimeLimit:
             raise
         except Failure as failure:
-            # What the head's own log says of how far it got.
-            head_log = self.head_log()
-            if "E2E|SUMMARY|" in head_log:
-                reached = "the battery ended but its report did not reach the API"
-            elif "E2E|START|" in head_log:
-                checks = re.findall(r"E2E\|(T\d\d)\|", head_log)
-                reached = f"the battery started and did not end; last check reported: {checks[-1] if checks else 'none'}"
-            else:
-                states = self.resource_states(self.head["resource"])
-                reached = f"the app never started its battery; state of the head: {states[-1] if states else 'unknown'}"
-            raise Failure(f"{failure}; {reached}")
+            raise Failure(f"{failure}; {self.battery_progress()}")
 
         (self.output / "state.json").write_text(json.dumps(state, indent=2))
         return state["reports"][self.head["report"]]
+
+    def battery_progress(self):
+        """What the head's own log says of how far the battery got."""
+        head_log = self.head_log()
+        if "E2E|SUMMARY|" in head_log:
+            return "the battery ended but its report did not reach the API"
+        if "E2E|START|" in head_log:
+            begun = re.findall(r"E2E\|(T\d\d)\|BEGIN\|", head_log)
+            ended = set(re.findall(r"E2E\|(T\d\d)\|(?:PASS|FAIL|NA)\|", head_log))
+            running = [check for check in begun if check not in ended]
+            return (f"the battery started and did not end; {len(ended)} checks ended, "
+                    f"{'still running: ' + running[-1] if running else 'none running'}")
+        return f"the app never started its battery; state of the head: {self.last_state(self.head['resource'])}"
 
     def print_report(self, report):
         lines = [
@@ -619,12 +716,23 @@ class Run:
             return [line for line in expected if line not in head_log]
 
         # The AppHost forwards the app's console a moment after the app wrote it: the report can be at the API first.
-        end = time.monotonic() + min(HEAD_LOG_TIMEOUT, self.remaining())
-        while missing() and time.monotonic() < end:
-            time.sleep(1)
-        if missing():
+        try:
+            self.wait_for("the head's log", lambda: not missing(), HEAD_LOG_TIMEOUT, interval=1)
+        except TimeLimit:
+            raise
+        except Failure:
             raise Failure(f"{missing()} not in the head's log (resources/{self.head['resource']}.log) within {HEAD_LOG_TIMEOUT} s")
         return "the build and the app's console output are in the head's log"
+
+    def no_retry_on_a_direct_head(self):
+        """
+        A head that calls the API on this machine has no reason to try a call twice: its first call, its report and its
+        heartbeats all get through the first time. A retry there hides what would otherwise fail.
+        """
+        retries = [line.strip() for line in self.head_log().splitlines() if any(marker in line for marker in APP_RETRY_MARKERS)]
+        if retries:
+            raise Failure(f"{len(retries)} calls of the app needed another attempt: " + " / ".join(retries[:5]))
+        return "the first call, the report and the heartbeats so far got through the first time"
 
     def dev_server_runs(self):
         states = self.resource_states(DEV_SERVER_RESOURCE)
@@ -713,14 +821,12 @@ class Run:
 
     def wait_for_the_end_of_owned(self, timeout):
         """Waits for the processes of the run to end; raises with the ones that did not."""
-        end = time.monotonic() + min(timeout, self.remaining())
-        while True:
-            running = self.still_running()
-            if not running:
-                return
-            if time.monotonic() >= end:
-                raise Failure("left running: " + "; ".join(f"{pid} {command[:120]}" for pid, command in running.items()))
-            time.sleep(1)
+        try:
+            self.wait_for("the end of the run's processes", lambda: not self.still_running(), timeout, interval=1)
+        except TimeLimit:
+            raise
+        except Failure:
+            raise Failure("left running: " + "; ".join(f"{pid} {command[:120]}" for pid, command in self.still_running().items()))
 
     def nothing_left_in_the_app(self):
         left = sorted(str(path.relative_to(VALUES_FOLDER)) for path in VALUES_FOLDER.rglob("*.proj")) if VALUES_FOLDER.is_dir() else []
@@ -743,6 +849,8 @@ class Run:
         self.print_report(report)
         step("Checks")
         self.check("the battery of calls", lambda: self.battery_passed(report))
+        if not self.head["relayed"]:
+            self.check("no call needed another attempt", self.no_retry_on_a_direct_head)
         self.check("what the app received", lambda: self.app_received(report))
         self.check("what is written into the app", self.values_file)
         self.check("the head's log", self.head_log_shows_the_app)
@@ -755,43 +863,64 @@ class Run:
         self.check("stopping the AppHost stops everything", self.stopping_the_apphost_stops_everything)
         self.check("nothing is left in the app", self.nothing_left_in_the_app)
 
-    def clean_up(self):
-        """Stops what the run started, whatever state it is in. Never raises."""
+    def clean_up(self, wait=None):
+        """
+        Stops what the run started, whatever state it is in, once: from the run's end or from the watchdog, which waits for
+        a clean-up under way at most `wait` seconds. Never raises.
+        """
+        if not self.clean_up_lock.acquire(timeout=-1 if wait is None else wait):
+            log("A clean-up is under way and did not end in time.")
+            return
         try:
-            if self.apphost is not None:
-                self.snapshot_owned()
-                if self.apphost.poll() is None:
-                    log(f"Stopping the AppHost (process {self.apphost.pid})")
-                    self.apphost.terminate()
-                    try:
-                        self.apphost.wait(timeout=20)
-                    except subprocess.TimeoutExpired:
-                        self.apphost.kill()
-                        self.apphost.wait(timeout=10)
-                # The orchestrator and the dev server end by themselves once the AppHost is gone.
-                end = time.monotonic() + 30
-                while self.still_running() and time.monotonic() < end:
-                    time.sleep(1)
-                for wanted in (signal.SIGTERM, signal.SIGKILL):
-                    running = self.still_running()
-                    if not running:
-                        break
-                    protected = ancestors(process_table(), os.getpid())
-                    for pid, command in running.items():
-                        if pid <= 1 or pid in protected:
-                            continue
-                        log(f"Ending a process the run left: {pid} {command[:120]}")
-                        try:
-                            os.kill(pid, wanted)
-                        except OSError:
-                            pass
-                    time.sleep(2)
-                if self.apphost_log is not None:
-                    self.apphost_log.close()
-        except Exception as problem:  # noqa: BLE001 - the summary and the exit code still follow
-            log(f"Clean-up of the AppHost: {problem!r}")
+            if self.cleaned_up or self.apphost is None:
+                return
+            self.cleaned_up = True
+            # Each step on its own: one that fails must not keep the next from running. The run's tree is read before the
+            # AppHost stops: once it is gone, the app and the API are no longer its descendants.
+            for what, action in (("listing the run's processes", self.snapshot_owned),
+                                 ("stopping the AppHost", self.stop_apphost),
+                                 ("ending what the run left", self.end_leftovers)):
+                try:
+                    action()
+                except Exception as problem:  # noqa: BLE001 - the summary and the exit code still follow
+                    log(f"Clean-up, {what}: {problem!r}")
+            if self.apphost_log is not None:
+                self.apphost_log.close()
+        finally:
+            self.clean_up_lock.release()
+
+    def stop_apphost(self):
+        if self.apphost.poll() is None:
+            log(f"Stopping the AppHost (process {self.apphost.pid})")
+            self.apphost.terminate()
+            try:
+                self.apphost.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                self.apphost.kill()
+                self.apphost.wait(timeout=10)
+
+    def end_leftovers(self):
+        # The orchestrator and the dev server end by themselves once the AppHost is gone.
+        end = time.monotonic() + 30
+        while self.still_running() and time.monotonic() < end:
+            time.sleep(1)
+        for wanted in (signal.SIGTERM, signal.SIGKILL):
+            running = self.still_running()
+            if not running:
+                break
+            protected = ancestors(process_table(), os.getpid())
+            for pid, command in running.items():
+                if pid <= 1 or pid in protected:
+                    continue
+                log(f"Ending a process the run left: {pid} {command[:120]}")
+                try:
+                    os.kill(pid, wanted)
+                except OSError:
+                    pass
+            time.sleep(2)
 
     def summary(self, problem):
+        """Prints and writes the results; returns whether the run failed."""
         step("Summary")
         lines = [f"{'PASS' if passed else 'FAIL'}  {name}{': ' + detail if detail else ''}" for name, passed, detail in self.results]
         if problem:
@@ -804,7 +933,8 @@ class Run:
         except OSError:
             pass
         if failed:
-            for name in ("apphost.log", f"resources/{self.head['resource']}.log", f"resources/{DEV_SERVER_RESOURCE}.log"):
+            for name in ("apphost.log", f"resources/{self.head['resource']}.log", f"resources/{DEV_SERVER_RESOURCE}.log",
+                         f"resources/{API_RESOURCE}.log"):
                 path = self.output / name
                 if path.is_file():
                     log(f"\n--- last lines of {name}")
@@ -873,6 +1003,18 @@ def attribute(value):
     return escape(value, {'"': "&quot;"})
 
 
+def read_from(path, offset):
+    """A file's text from a byte offset."""
+    with path.open("rb") as file:
+        file.seek(offset)
+        return file.read().decode("utf-8", errors="replace")
+
+
+def preview(command):
+    """The start of a command line, for a message."""
+    return " ".join(str(part) for part in command[:4]) + (" ..." if len(command) > 4 else "")
+
+
 def tail(text, lines):
     return "\n".join((text or "").splitlines()[-lines:])
 
@@ -899,11 +1041,14 @@ def main():
 
     # Should the checks of the deadline be bypassed by a call that does not return: the last resort.
     def last_resort():
-        log("The run did not end after its time limit: ending it.")
-        run.clean_up()
+        problem = f"the run did not end {WATCHDOG_MARGIN} s after its time limit of {arguments.timeout} s: ended by its watchdog"
+        log(problem)
+        issue("error", problem)
+        run.clean_up(wait=60)
+        run.summary(problem)
         os._exit(124)
 
-    watchdog = threading.Timer(arguments.timeout + 180, last_resort)
+    watchdog = threading.Timer(arguments.timeout + WATCHDOG_MARGIN, last_resort)
     watchdog.daemon = True
     watchdog.start()
 
@@ -916,16 +1061,16 @@ def main():
         problem, code = str(limit), 124
     except Failure as failure:
         problem, code = str(failure), 1 if run.apphost is not None else 2
-    except Exception as unexpected:  # noqa: BLE001 - reported as a failed run, after the clean-up
-        problem, code = f"{type(unexpected).__name__}: {unexpected}", 1
+    except Exception:  # noqa: BLE001 - reported as a failed run, after the clean-up
+        problem, code = f"the script itself failed:\n{traceback.format_exc().rstrip()}", 1
     finally:
         # A second signal must not end the clean-up half-way.
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         run.clean_up()
 
-    if problem and os.environ.get("TF_BUILD"):
-        log(f"##vso[task.logissue type=error]Aspire end-to-end: {problem}")
+    if problem:
+        issue("error", problem)
     failed = run.summary(problem)
     watchdog.cancel()
     sys.exit(code if code else (1 if failed else 0))
