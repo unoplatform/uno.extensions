@@ -516,9 +516,11 @@ class Run:
 
     def start_apphost(self):
         step("AppHost")
-        for name, variable in (("dashboard", "ASPIRE_E2E_DASHBOARD_PORT"), ("otlp", "ASPIRE_E2E_OTLP_PORT"), ("resource", "ASPIRE_E2E_RESOURCE_PORT"),
-                               ("http", "ASPIRE_E2E_API_HTTP_PORT"), ("https", "ASPIRE_E2E_API_HTTPS_PORT")):
-            self.ports[name] = int(os.environ[variable]) if os.environ.get(variable) else free_port()
+        variables = (("dashboard", "ASPIRE_E2E_DASHBOARD_PORT"), ("otlp", "ASPIRE_E2E_OTLP_PORT"), ("resource", "ASPIRE_E2E_RESOURCE_PORT"),
+                     ("http", "ASPIRE_E2E_API_HTTP_PORT"), ("https", "ASPIRE_E2E_API_HTTPS_PORT"))
+        free = iter(free_ports(sum(1 for _, variable in variables if not os.environ.get(variable))))
+        for name, variable in variables:
+            self.ports[name] = int(os.environ[variable]) if os.environ.get(variable) else next(free)
         log(f"Ports: {self.ports}")
 
         environment = dict(self.environment)
@@ -1023,10 +1025,18 @@ def descendants(table, roots):
     return found
 
 
-def free_port():
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+def free_ports(count):
+    """Free ports of the loopback, each held until all are chosen, so no two are the same."""
+    probes = []
+    try:
+        for _ in range(count):
+            probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            probes.append(probe)
+            probe.bind(("127.0.0.1", 0))
+        return [probe.getsockname()[1] for probe in probes]
+    finally:
+        for probe in probes:
+            probe.close()
 
 
 def json_array(text):
