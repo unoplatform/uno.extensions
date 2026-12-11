@@ -81,6 +81,11 @@ HEADS = {
     },
 }
 
+# The files a run writes into its output folder, next to the `resources` folder of the AppHost's logs.
+OUTPUT_FILES = (
+    "pack.log", "build.log", "build.binlog", "dev-certs.log", "devserver-cli.log", "apphost.log",
+    "state.json", "report.txt", "traces.json", "logs.json", "summary.txt")
+
 # States of a head that mean it will not report.
 ENDED_STATES = ("FailedToStart", "Finished", "Exited", "RuntimeUnhealthy")
 
@@ -238,11 +243,10 @@ class Run:
 
     def prepare_output(self):
         self.output.mkdir(parents=True, exist_ok=True)
-        # Only what this script writes: a folder of packages given under the output is kept.
+        # Only what an earlier run of this script wrote: the folder may hold anything else.
         shutil.rmtree(self.resource_logs, ignore_errors=True)
-        for pattern in ("*.log", "*.json", "*.txt", "*.binlog"):
-            for stale in self.output.glob(pattern):
-                stale.unlink()
+        for name in OUTPUT_FILES:
+            (self.output / name).unlink(missing_ok=True)
 
     def check_tools(self):
         step("Tools")
@@ -257,7 +261,10 @@ class Run:
             raise Failure(
                 f"the Aspire CLI is not on the PATH. The AppHost is on Aspire {aspire_version}, which takes its orchestrator "
                 f"and dashboard from the CLI: dotnet tool install -g Aspire.Cli --version {aspire_version}")
-        cli_version = self.execute(["aspire", "--version"]).stdout.strip().split("+")[0]
+        # The version is looked for in the output: a first run of the CLI may print a notice with it.
+        printed = self.execute(["aspire", "--version"]).stdout
+        found = re.search(r"^\s*(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\+\S*)?\s*$", printed, re.MULTILINE)
+        cli_version = found.group(1) if found else f"unknown ({tail(printed, 2)})"
         log(f"Aspire: the AppHost is on {aspire_version}, the CLI is {cli_version}")
         if cli_version != aspire_version:
             raise Failure(
@@ -424,7 +431,7 @@ class Run:
         states = self.resource_states(self.head["resource"])
         if states and states[-1].split(" ")[0] in ENDED_STATES:
             raise Failure(f"the head {self.head['resource']} ended ({states[-1]}): see resources/{self.head['resource']}.log")
-        if re.search(r"UntrustedRoot|RemoteCertificate(NameMismatch|ChainErrors)", self.head_log()):
+        if re.search(r"UntrustedRoot|PartialChain|RemoteCertificate(NameMismatch|ChainErrors)|remote certificate is invalid", self.head_log()):
             raise Failure("the app does not trust the API's development certificate: see the head's log")
 
     def wait_for_report(self):
@@ -750,15 +757,16 @@ def free_port():
 
 
 def json_array(text):
-    """The JSON array a CLI wrote, which may follow other lines; None when there is none."""
-    start = text.find("[")
-    if start < 0:
-        return None
-    try:
-        parsed = json.loads(text[start:])
-    except ValueError:
-        return None
-    return parsed if isinstance(parsed, list) else None
+    """The JSON array a CLI wrote, which other lines may precede or follow; None when there is none."""
+    decoder = json.JSONDecoder()
+    for start in re.finditer(r"^\s*\[", text, re.MULTILINE):
+        try:
+            parsed, _ = decoder.raw_decode(text, start.end() - 1)
+        except ValueError:
+            continue
+        if isinstance(parsed, list):
+            return parsed
+    return None
 
 
 def tail(text, lines):
