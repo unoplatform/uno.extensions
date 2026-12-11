@@ -305,7 +305,7 @@ class Run:
         self.packages.mkdir(parents=True, exist_ok=True)
         log(f"Packing {PACKAGE_SOLUTION.name} as {version}")
         self.execute(
-            ["dotnet", "build", PACKAGE_SOLUTION, "-c", "Release", "-r", "-v:m",
+            ["dotnet", "build", PACKAGE_SOLUTION, "-c", "Release", "-v:m",
              f"-p:PackageOutputPath={self.packages}", f"-p:PackageVersion={version}"],
             log_name="pack.log", timeout=PACK_TIMEOUT)
 
@@ -694,7 +694,7 @@ class Run:
         if problem:
             lines.append(f"FAIL  {problem}")
         failed = bool(problem) or any(not passed for _, passed, _ in self.results)
-        lines.append(f"{'FAILED' if failed else 'PASSED'} in {int(time.monotonic() - self.started)} s; head {self.arguments.head}, Uno.Extensions {self.version}")
+        lines.append(f"{'FAILED' if failed else 'PASSED'} in {int(time.monotonic() - self.started)} s; head {self.arguments.head}, Uno.Extensions {self.version or '(not found)'}")
         log("\n".join(lines))
         try:
             (self.output / "summary.txt").write_text("\n".join(lines) + "\n")
