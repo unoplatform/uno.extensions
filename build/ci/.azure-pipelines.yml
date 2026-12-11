@@ -146,6 +146,15 @@ stages:
   - template: stage-runtime-tests-android.yml
   - template: stage-runtime-tests-ios.yml
 
+# A real AppHost with the desktop head of testing/AspireE2E, against the packages the Packages
+# stage built: discovery, resilience, telemetry and the head's lifecycle, which the unit tests
+# cannot see. Skipped with Packages when only docs files changed.
+- stage: Aspire_E2E
+  displayName: Aspire End-to-End
+  dependsOn: Packages
+  jobs:
+  - template: stage-aspire-e2e.yml
+
 ##
 ## Publishing
 ##

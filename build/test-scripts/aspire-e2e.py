@@ -16,7 +16,8 @@ The same script runs on a CI agent and on a developer machine (Linux and macOS):
 
 It needs a .NET 10 SDK with `dnx` (the AppHost starts the dev server through it), the Aspire
 CLI of the AppHost's Aspire version (Aspire 17 takes its orchestrator and dashboard from the
-CLI's bundle), a trusted ASP.NET Core development certificate and, on Linux, Xvfb.
+CLI's bundle), a trusted ASP.NET Core development certificate and, on Linux, a display: run it
+under `xvfb-run` where there is none.
 
 Ports come from ASPIRE_E2E_DASHBOARD_PORT, ASPIRE_E2E_OTLP_PORT, ASPIRE_E2E_RESOURCE_PORT,
 ASPIRE_E2E_API_HTTP_PORT and ASPIRE_E2E_API_HTTPS_PORT; a port not given is a free one.
@@ -41,6 +42,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 REPO = Path(__file__).resolve().parents[2]
 SAMPLE = REPO / "testing" / "AspireE2E"
@@ -122,7 +124,6 @@ class Run:
         self.results = []
         self.apphost = None
         self.apphost_log = None
-        self.xvfb = None
         self.owned = {}
         self.version = None
         self.packages = None
@@ -251,7 +252,13 @@ class Run:
         cli_version = self.execute(["aspire", "--version"]).stdout.strip().split("+")[0]
         log(f"Aspire: the AppHost is on {aspire_version}, the CLI is {cli_version}")
         if cli_version != aspire_version:
-            log(f"WARNING: the Aspire CLI ({cli_version}) is not the AppHost's version ({aspire_version})")
+            raise Failure(
+                f"the Aspire CLI is {cli_version} and the AppHost is on Aspire {aspire_version}: the run would use the "
+                f"orchestrator and dashboard of another version. Install the CLI of version {aspire_version}.")
+
+        # The desktop head is a window: without a display server it ends at start.
+        if sys.platform == "linux" and not (self.environment.get("DISPLAY") or self.environment.get("WAYLAND_DISPLAY")):
+            raise Failure("no display (DISPLAY is not set): run the script under `xvfb-run --auto-servernum`")
 
     def locate_packages(self):
         step("Packages")
@@ -259,10 +266,12 @@ class Run:
         if self.arguments.pack:
             self.pack(self.arguments.pack)
 
+        # A downloaded build artifact may hold the packages in a folder of its own.
         prefix, suffix = f"{HOSTING_PACKAGE}.", ".nupkg"
-        hosting = sorted(self.packages.glob(f"{prefix}*{suffix}"))
+        hosting = sorted(self.packages.rglob(f"{prefix}*{suffix}"))
         if len(hosting) != 1:
             raise Failure(f"{self.packages} holds {len(hosting)} {HOSTING_PACKAGE} packages, expected one")
+        self.packages = hosting[0].parent
         self.version = hosting[0].name[len(prefix):-len(suffix)]
         if not (self.packages / f"{CLIENT_PACKAGE}.{self.version}.nupkg").is_file():
             raise Failure(f"{self.packages} has no {CLIENT_PACKAGE} {self.version}")
@@ -282,8 +291,8 @@ class Run:
             "<Project>\n"
             "\t<!-- Written by build/test-scripts/aspire-e2e.py. Not checked in. -->\n"
             "\t<PropertyGroup>\n"
-            f"\t\t<AspireE2EPackageVersion>{self.version}</AspireE2EPackageVersion>\n"
-            f"\t\t<AspireE2EPackageSource>{self.packages}</AspireE2EPackageSource>\n"
+            f"\t\t<AspireE2EPackageVersion>{escape(self.version)}</AspireE2EPackageVersion>\n"
+            f"\t\t<AspireE2EPackageSource>{escape(str(self.packages))}</AspireE2EPackageSource>\n"
             "\t</PropertyGroup>\n"
             "</Project>\n")
 
@@ -334,24 +343,6 @@ class Run:
         # with the certificate trusted for .NET: the battery's first call is what tells.
         trusted = self.execute(["dotnet", "dev-certs", "https", "--trust"], log_name="dev-certs.log", check=False)
         log(f"dotnet dev-certs https --trust exited with {trusted.returncode}")
-
-    def start_display(self):
-        if sys.platform != "linux" or self.environment.get("DISPLAY"):
-            return
-        step("Display")
-        if shutil.which("Xvfb") is None:
-            raise Failure("no DISPLAY and no Xvfb: the desktop head needs a display server (apt-get install xvfb)")
-        number = next((n for n in range(99, 200) if not Path(f"/tmp/.X11-unix/X{n}").exists() and not Path(f"/tmp/.X{n}-lock").exists()), None)
-        if number is None:
-            raise Failure("no free X display number between 99 and 199")
-        self.xvfb = subprocess.Popen(
-            ["Xvfb", f":{number}", "-screen", "0", "1280x1024x24", "-nolisten", "tcp"],
-            stdout=(self.output / "xvfb.log").open("w"), stderr=subprocess.STDOUT)
-        self.wait_for("the Xvfb display", lambda: Path(f"/tmp/.X11-unix/X{number}").exists() or self.xvfb.poll() is not None, 30, interval=0.5)
-        if self.xvfb.poll() is not None:
-            raise Failure(f"Xvfb exited with {self.xvfb.returncode}: see xvfb.log")
-        self.environment["DISPLAY"] = f":{number}"
-        log(f"Xvfb on display :{number}")
 
     def warm_dev_server_cli(self):
         """The AppHost gives the dev server two minutes to register: the download of its CLI is taken out of them."""
@@ -620,16 +611,16 @@ class Run:
             self.apphost.wait(timeout=min(STOP_TIMEOUT, self.remaining()))
         except subprocess.TimeoutExpired:
             raise Failure(f"the AppHost still runs {STOP_TIMEOUT} s after `aspire stop` (exit code {stopped.returncode}): {tail(stopped.stdout, 3)}")
-        self.left_running(STOP_TIMEOUT)
+        self.wait_for_the_end_of_owned(STOP_TIMEOUT)
         return f"the AppHost exited with {self.apphost.returncode}; all {len(owned)} processes of the run ended"
 
-    def left_running(self, timeout):
+    def wait_for_the_end_of_owned(self, timeout):
         """Waits for the processes of the run to end; raises with the ones that did not."""
         end = time.monotonic() + min(timeout, self.remaining())
         while True:
             running = self.still_running()
             if not running:
-                return False
+                return
             if time.monotonic() >= end:
                 raise Failure("left running: " + "; ".join(f"{pid} {command[:120]}" for pid, command in running.items()))
             time.sleep(1)
@@ -648,7 +639,6 @@ class Run:
         self.locate_packages()
         self.build()
         self.check_certificate()
-        self.start_display()
         self.warm_dev_server_cli()
         self.start_apphost()
 
@@ -695,14 +685,8 @@ class Run:
                     time.sleep(2)
                 if self.apphost_log is not None:
                     self.apphost_log.close()
-        except Exception as problem:  # noqa: BLE001 - the clean-up goes on to the display
+        except Exception as problem:  # noqa: BLE001 - the summary and the exit code still follow
             log(f"Clean-up of the AppHost: {problem!r}")
-        try:
-            if self.xvfb is not None and self.xvfb.poll() is None:
-                self.xvfb.terminate()
-                self.xvfb.wait(timeout=10)
-        except Exception as problem:  # noqa: BLE001
-            log(f"Clean-up of Xvfb: {problem!r}")
 
     def summary(self, problem):
         step("Summary")
