@@ -1,19 +1,22 @@
 <Project>
 	<!--
 		An Aspire AppHost using Uno.Extensions.Aspire.Hosting writes the environment of a WebAssembly, Android or iOS head here while it runs.
-		Debug builds read it, so the head's build and an IDE build carry the same values. Other builds and publishes never do.
+		Debug builds read it, so the head's build and an IDE build carry the same values, except for device sessions:
+		only a qualified device build reads its session's isolated file. Other builds and publishes never do.
 		The file name carries the format version; Uno.Extensions.Aspire.Hosting writes the same one.
 		The AppHost renews the file every minute while it runs: an older file was left by one that no longer does.
 		The lease is part of the format: changing it changes the version in the file name.
 	-->
 	<PropertyGroup>
+		<_UnoAspireDeviceSessionIsValid>$([System.Text.RegularExpressions.Regex]::IsMatch('$(UnoAspireDeviceSession)', '\A[0-9a-f]{32}\z'))</_UnoAspireDeviceSessionIsValid>
 		<_UnoAspireEnvironmentFolder>$(MSBuildProjectDirectory)\obj\uno-aspire</_UnoAspireEnvironmentFolder>
+		<_UnoAspireEnvironmentFolder Condition="'$(_UnoAspireDeviceSessionIsValid)' == 'true'">$(_UnoAspireEnvironmentFolder)\devices\$(UnoAspireDeviceSession)</_UnoAspireEnvironmentFolder>
 		<_UnoAspireEnvironmentFile>$(_UnoAspireEnvironmentFolder)\$(TargetFramework).v1.values.proj</_UnoAspireEnvironmentFile>
 		<_UnoAspireEnvironmentLeaseMinutes>5</_UnoAspireEnvironmentLeaseMinutes>
 	</PropertyGroup>
 
 	<Target Name="_UnoAspireReadEnvironment"
-			Condition="'$(Configuration)' == 'Debug' and '$(Optimize)' != 'true' and '$(_IsPublishing)' != 'true'">
+			Condition="'$(Configuration)' == 'Debug' and '$(Optimize)' != 'true' and '$(_IsPublishing)' != 'true' and ('$(UnoAspireDeviceSession)' == '' or ('$(_UnoAspireDeviceSessionIsValid)' == 'true' and ('$(TargetPlatformIdentifier)' == 'android' or ('$(TargetPlatformIdentifier)' == 'ios' and '$(_SdkIsSimulator)' == 'false'))))">
 		<ItemGroup>
 			<_UnoAspireOtherFormat Include="$(_UnoAspireEnvironmentFolder)\$(TargetFramework).*.values.proj" Exclude="$(_UnoAspireEnvironmentFile)" />
 		</ItemGroup>
@@ -84,13 +87,13 @@
 
 	<!--
 		iOS: the variables the bundler compiles into the app, as its setenv option in MtouchExtraArgs adds them. In the app, not in
-		the launch, so an app started by an IDE or by hand gets them too. Only on a simulator, which shares the host's loopback:
-		on a device, localhost is the device itself.
+		the launch, so an app started by an IDE or by hand gets them too. A simulator shares the host's loopback;
+		a real device must instead be qualified by an AppHost device session, whose isolated values use the relay.
 	-->
 	<Target Name="_UnoAspireAppleEnvironment"
 			AfterTargets="_ParseBundlerArguments"
 			DependsOnTargets="_UnoAspireReadEnvironment"
-			Condition="'$(_SdkIsSimulator)' != 'false'">
+			Condition="'$(_SdkIsSimulator)' != 'false' or '$(_UnoAspireDeviceSessionIsValid)' == 'true'">
 		<ItemGroup>
 			<!-- The bundler fails on a name given twice, for example by a setenv option of the project: the AppHost's value wins. -->
 			<_BundlerEnvironmentVariables Remove="@(_UnoAspireEnvironment)" />
@@ -107,7 +110,7 @@
 	<Target Name="_UnoAspireCheckAppleEnvironment"
 			AfterTargets="Build"
 			DependsOnTargets="_UnoAspireReadEnvironment"
-			Condition="'$(TargetPlatformIdentifier)' == 'ios' and '$(IsMacEnabled)' != 'false' and '$(_SdkIsSimulator)' != 'false' and ('$(RuntimeIdentifiers)' == '' or '$(RuntimeIdentifier)' != '') and '$(BuildSessionId)' == '' and '$(_CanOutputAppBundle)' != 'false'">
+			Condition="'$(TargetPlatformIdentifier)' == 'ios' and '$(IsMacEnabled)' != 'false' and ('$(_SdkIsSimulator)' != 'false' or '$(_UnoAspireDeviceSessionIsValid)' == 'true') and ('$(RuntimeIdentifiers)' == '' or '$(RuntimeIdentifier)' != '') and '$(BuildSessionId)' == '' and '$(_CanOutputAppBundle)' != 'false'">
 		<PropertyGroup>
 			<_UnoAspireAppleOptionsText Condition="'$(_CustomLinkerOptionsFile)' != '' and Exists('$(_CustomLinkerOptionsFile)')">$([System.IO.File]::ReadAllText('$(_CustomLinkerOptionsFile)'))</_UnoAspireAppleOptionsText>
 		</PropertyGroup>

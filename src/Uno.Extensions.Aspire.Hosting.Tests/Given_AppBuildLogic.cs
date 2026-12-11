@@ -253,6 +253,127 @@ public class Given_AppBuildLogic
 		log.Should().NotContain("warning").And.NotContain("gets these values");
 	}
 
+	private const string DeviceSession = "0123456789abcdef0123456789abcdef";
+	private const string OtherDeviceSession = "fedcba9876543210fedcba9876543210";
+
+	// Write the AppHost's wire format directly: these tests exercise the consumer's isolation,
+	// independently of the device head that produces the file.
+	private void WriteBuildEnvironment(string targetFramework, string value, string? session = null)
+	{
+		var folder = Path.Join(_solution.AppFolder, "obj", "uno-aspire");
+		if (session is not null)
+		{
+			folder = Path.Join(folder, "devices", session);
+		}
+
+		Directory.CreateDirectory(folder);
+		new XElement("Project",
+			new XElement("ItemGroup", new XElement("_UnoAspireEnvironment", new XAttribute("Include", "SOURCE"), new XAttribute("Value", value))),
+			new XElement("Target", new XAttribute("Name", "GetEnvironment"), new XAttribute("Returns", "@(_UnoAspireEnvironment)")))
+			.Save(Path.Join(folder, $"{targetFramework}.v1.values.proj"));
+	}
+
+	[TestMethod]
+	[DataRow("android", "android-arm64")]
+	[DataRow("ios", "ios-arm64")]
+	public async Task When_DeviceSessionIsQualified_Then_OnlyItsIsolatedFileIsRead(string platform, string runtimeIdentifier)
+	{
+		var framework = $"net{Environment.Version.Major}.0-{platform}";
+		WriteBuildEnvironment(framework, "legacy");
+		WriteBuildEnvironment(framework, "device", DeviceSession);
+		WriteBuildEnvironment(framework, "another-device", OtherDeviceSession);
+
+		var (environment, log) = await BuildAppAsync($"TargetFramework={framework};RuntimeIdentifier={runtimeIdentifier};UnoAspireDeviceSession={DeviceSession}", PlatformTarget);
+
+		environment.Should().BeEquivalentTo(platform == "ios"
+			? new[] { "MONO_COMPRESSED_INTERFACE_BITMAP=1|", "SOURCE=device|true" }
+			: new[] { "SOURCE=device" });
+		log.Should().NotContain("warning");
+	}
+
+	[TestMethod]
+	[DataRow("android", "android-arm64")]
+	[DataRow("ios", "ios-arm64")]
+	public async Task When_DeviceSessionFileIsMissing_Then_NoLegacyOrOtherSessionIsRead(string platform, string runtimeIdentifier)
+	{
+		var framework = $"net{Environment.Version.Major}.0-{platform}";
+		WriteBuildEnvironment(framework, "legacy");
+		WriteBuildEnvironment(framework, "another-device", OtherDeviceSession);
+
+		var (environment, log) = await BuildAppAsync($"TargetFramework={framework};RuntimeIdentifier={runtimeIdentifier};UnoAspireDeviceSession={DeviceSession}", PlatformTarget);
+
+		environment.Should().BeEquivalentTo(platform == "ios" ? new[] { "MONO_COMPRESSED_INTERFACE_BITMAP=1|" } : Array.Empty<string>());
+		log.Should().NotContain("gets these values").And.NotContain("warning");
+	}
+
+	[TestMethod]
+	[DataRow("android", "android-arm64", "", "SOURCE=legacy")]
+	[DataRow("ios", "iossimulator-arm64", "", "SOURCE=legacy|true")]
+	[DataRow("ios", "ios-arm64", "", null)]
+	[DataRow("ios", "iossimulator-arm64", DeviceSession, null)]
+	[DataRow("ios", "", DeviceSession, null)]
+	[DataRow("browserwasm", "", DeviceSession, null)]
+	public async Task When_BuildIsNotAQualifiedDevice_Then_ItCannotReadDeviceValues(string platform, string runtimeIdentifier, string session, string? expected)
+	{
+		var framework = $"net{Environment.Version.Major}.0-{platform}";
+		WriteBuildEnvironment(framework, "legacy");
+		WriteBuildEnvironment(framework, "device", DeviceSession);
+
+		var (environment, _) = await BuildAppAsync($"TargetFramework={framework};RuntimeIdentifier={runtimeIdentifier};UnoAspireDeviceSession={session}", PlatformTarget);
+
+		var values = environment.Where(line => !line.StartsWith("MONO_COMPRESSED_INTERFACE_BITMAP=", StringComparison.Ordinal));
+		values.Should().Equal(expected is null ? Array.Empty<string>() : new[] { expected });
+	}
+
+	[TestMethod]
+	[DataRow("android", "../escape")]
+	[DataRow("ios", "../escape")]
+	[DataRow("android", "0123456789ABCDEF0123456789ABCDEF")]
+	[DataRow("ios", "0123456789abcdef0123456789abcdef0")]
+	[DataRow("android", "0123456789abcdef0123456789abcde")]
+	[DataRow("ios", "01234567-89ab-cdef-0123-456789abcdef")]
+	public async Task When_DeviceSessionIsInvalid_Then_ItCannotReadAnyValues(string platform, string session)
+	{
+		var framework = $"net{Environment.Version.Major}.0-{platform}";
+		WriteBuildEnvironment(framework, "legacy");
+		// For ../escape this file sits outside devices, and would be read by unchecked path concatenation.
+		WriteBuildEnvironment(framework, "invalid-session", session);
+
+		var (environment, log) = await BuildAppAsync($"TargetFramework={framework};RuntimeIdentifier={platform}-arm64;UnoAspireDeviceSession={session}", PlatformTarget);
+
+		environment.Should().BeEquivalentTo(platform == "ios" ? new[] { "MONO_COMPRESSED_INTERFACE_BITMAP=1|" } : Array.Empty<string>());
+		log.Should().NotContain("gets these values");
+	}
+
+	[TestMethod]
+	[DataRow("android", "Configuration=Release")]
+	[DataRow("ios", "Configuration=Release")]
+	[DataRow("android", "Optimize=true")]
+	[DataRow("ios", "Optimize=true")]
+	[DataRow("android", "_IsPublishing=true")]
+	[DataRow("ios", "_IsPublishing=true")]
+	public async Task When_DeviceBuildIsReleaseOptimizedOrPublished_Then_ItCannotReadValues(string platform, string property)
+	{
+		var framework = $"net{Environment.Version.Major}.0-{platform}";
+		WriteBuildEnvironment(framework, "legacy");
+		WriteBuildEnvironment(framework, "device", DeviceSession);
+
+		var (environment, log) = await BuildAppAsync($"TargetFramework={framework};RuntimeIdentifier={platform}-arm64;UnoAspireDeviceSession={DeviceSession};{property}", PlatformTarget);
+
+		environment.Should().BeEquivalentTo(platform == "ios" ? new[] { "MONO_COMPRESSED_INTERFACE_BITMAP=1|" } : Array.Empty<string>());
+		log.Should().NotContain("gets these values").And.NotContain("warning");
+	}
+
+	[TestMethod]
+	public async Task When_QualifiedIOSDeviceSdkIgnoresValues_Then_TheBuildWarns()
+	{
+		WriteBuildEnvironment(TestSolution.IOSTargetFramework, "device", DeviceSession);
+
+		var (_, log) = await BuildAppAsync($"TargetFramework={TestSolution.IOSTargetFramework};RuntimeIdentifier=ios-arm64;UnoAspireDeviceSession={DeviceSession};SdkIgnoresBundlerEnvironment=true", PlatformTarget);
+
+		log.Should().Contain("warning UNOASPIRE104").And.Contain("(SOURCE)");
+	}
+
 	[TestMethod]
 	[DataRow("RuntimeIdentifiers=iossimulator-arm64", DisplayName = "The outer build of a multi-RID build")]
 	[DataRow("BuildSessionId=paired", DisplayName = "A build paired to a Mac, which writes the options there")]

@@ -79,7 +79,12 @@ internal static partial class BakedEnvironment
 	/// <summary>
 	/// Replaces local service addresses with DevServer placeholders. The emulator never gets a direct loopback route.
 	/// </summary>
-	internal static BakePlan ForAndroidEmulator(BakePlan plan)
+	internal static BakePlan ForAndroid(BakePlan plan) => ForRelayedMobile(plan, android: true);
+
+	/// <summary>On physical iOS, relay local origins but preserve case and the Apple bundler constraints.</summary>
+	internal static BakePlan ForIOSDevice(BakePlan plan) => ForRelayedMobile(plan, android: false) with { UnwritableValueCharacters = "\\" };
+
+	private static BakePlan ForRelayedMobile(BakePlan plan, bool android)
 	{
 		var relay = ForTheDevServer(plan);
 		var variables = new SortedDictionary<string, string>(StringComparer.Ordinal);
@@ -110,7 +115,7 @@ internal static partial class BakedEnvironment
 					: placeholder + uri.PathAndQuery + uri.Fragment;
 			}
 
-			if (!variables.TryAdd(name.ToUpperInvariant(), baked))
+			if (!variables.TryAdd(android ? name.ToUpperInvariant() : name, baked))
 			{
 				throw new DistributedApplicationException($"The environment variable '{name}' cannot be written into the Android app: another one differs from it only by case.");
 			}
@@ -240,7 +245,9 @@ internal static partial class BakedEnvironment
 	/// and change <see cref="FormatVersion"/> with the format so a mismatched client warns instead of reading it.
 	/// </summary>
 	internal static string ValuesPath(UnoHeadResource head) =>
-		Path.Join(head.Project.ProjectDirectory, "obj", "uno-aspire", $"{head.TargetFramework}.{FormatVersion}.values.proj");
+		Path.Join(head.Project.ProjectDirectory, "obj", "uno-aspire",
+			head is UnoDeviceResource ? Path.Join("devices", head.TelemetryRelayId) : string.Empty,
+			$"{head.TargetFramework}.{FormatVersion}.values.proj");
 
 	/// <summary>
 	/// The project that returns the values, called by the app's build.
@@ -334,6 +341,12 @@ internal static partial class BakedEnvironment
 			foreach (var temporaryPath in Directory.EnumerateFiles(folder, $"{Path.GetFileName(path)}.*{TemporarySuffix}"))
 			{
 				File.Delete(temporaryPath);
+			}
+
+			// A device head's folder belongs to this AppHost run only: no later run knows its name.
+			if (head is UnoDeviceResource && !Directory.EnumerateFileSystemEntries(folder).Any())
+			{
+				Directory.Delete(folder);
 			}
 		}
 		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

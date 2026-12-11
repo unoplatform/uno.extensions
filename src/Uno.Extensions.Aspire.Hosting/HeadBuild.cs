@@ -105,7 +105,7 @@ internal static class HeadBuild
 	// The options of dotnet build that change what it produces or where, in their joined (-p:A=1, -c:Release) and
 	// separate (-p A=1, -c Release) forms.
 	private static readonly string[] BuildOptions =
-		["-p", "/p", "--property", "-property", "-c", "--configuration", "-r", "--runtime", "-a", "--arch", "--os"];
+		["-p", "/p", "--property", "-property", "-c", "--configuration", "-r", "--runtime", "-a", "--arch", "--os", "--artifacts-path"];
 
 	internal static IReadOnlyList<string> SelectBuildArguments(IReadOnlyList<string> runArguments)
 	{

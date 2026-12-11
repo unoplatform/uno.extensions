@@ -8,7 +8,7 @@ uid: Uno.Extensions.Aspire.Overview
 An Uno Platform app runs on several platforms from one project, and some of those platforms do not behave like an ordinary .NET process. This page explains how Uno.Extensions connects an Uno app to Aspire, and what changes on each target platform. To set it up, follow [How-To: Run an app with its backend under Aspire](xref:Uno.Extensions.Aspire.HowToAspire).
 
 > [!NOTE]
-> The AppHost API is experimental (`UNOASPIRE001`). Desktop, WebAssembly, the Android emulator and the iOS simulator are supported. There are no AppHost heads for physical devices, Mac Catalyst or Windows (WinAppSDK). The mobile HTTP relay has been exercised on both Android and iOS phones using manual launch/build setup.
+> The AppHost API is experimental (`UNOASPIRE001`). The head API covers desktop, WebAssembly, the Android emulator, the iOS simulator and physical Android and iOS devices. Mac Catalyst and Windows (WinAppSDK) have no heads. Physical-device registration uses the name-first, optional-ID contract specified in lot 8. Dashboard runs verified GET/POST, logs and traces on USB phones, with explicit IDs and with name-only implicit selection; a zero-argument hardware run and Wi-Fi deployment have not been smoke-tested.
 
 ## Why an Uno app needs an integration
 
@@ -24,10 +24,10 @@ Three things stop an Uno app from joining an Aspire solution on its own:
 |---|---|---|
 | `Uno.Extensions.Aspire` | In the app | `UseAspire()`: service discovery, resilience and OpenTelemetry on the app's host. Ships the build logic that writes Aspire's values into the app, and the bridge to the dev server. |
 | `Uno.Extensions.Aspire.Hosting` | In the AppHost | `AddUnoProject()` and one method per platform (`AddDesktop()`, `AddWebAssembly()`, …). Builds and runs each platform as a resource, and delivers its environment. |
-| Dev server add-in | In the Uno dev server | Ships inside `Uno.Extensions.Aspire`. Forwards the app's telemetry to the dashboard, and the Android head's local API calls to the services. |
+| Dev server add-in | In the Uno dev server | Ships inside `Uno.Extensions.Aspire`. Forwards the app's telemetry to the dashboard, and mobile heads' relayed API calls to the services. |
 | `uno-devserver` | On your machine | The Uno dev server, for Hot Reload. The AppHost reuses the one already running for the solution, an IDE's for example, or starts one. |
 
-Each platform the AppHost runs is called a **head**: `app-desktop`, `app-wasm`, `app-android` and `app-ios` for an app named `app`.
+Each platform the AppHost runs is called a **head**: `app-desktop`, `app-wasm`, `app-android`, `app-ios`, `app-android-device` and `app-ios-device` for an app named `app`. Give device heads distinct names to run multiple phones from the same project.
 
 ```mermaid
 flowchart TB
@@ -48,7 +48,7 @@ flowchart TB
     App -->|"API calls"| Api
     DevServer -->|"reads"| Files
     DevServer -->|"telemetry, with the dashboard key"| Dashboard
-    DevServer -.->|"Android local API calls"| Api
+    DevServer -.->|"Mobile loopback API calls"| Api
 ```
 
 ## Code
@@ -94,7 +94,9 @@ api.WithEnvironment("Cors__Origin", wasm.GetEndpoint("http"));
 
 ## How a head starts
 
-Every head runs `dotnet run` on the app's project for one target framework. The desktop head starts with the AppHost. The other heads start when you start them from the dashboard, so a run does not build every platform, and the Android and iOS heads need a running emulator or simulator.
+Every head runs `dotnet run` on the app's project for one target framework. The desktop head starts with the AppHost. The other heads start when you start them from the dashboard, so a run does not build every platform. Physical-device heads require an eligible connected phone.
+
+All four mobile heads — Android emulator, iOS simulator, physical Android and physical iOS — select targets at Start. Without a pin, the only eligible target is selected automatically; multiple eligible targets open a picker in the Aspire dashboard. No eligible targets, a canceled or invalid choice, or unavailable dashboard interaction when a choice is required stops the start safely, before building or writing a relay lease. No arbitrary target is launched and there is no console prompt. Each Start reevaluates implicit selection for that head. An explicit pin bypasses the picker; an unavailable pinned target fails rather than falling back.
 
 ```mermaid
 sequenceDiagram
@@ -117,7 +119,7 @@ sequenceDiagram
 - **One build at a time.** The heads share the project's `obj` folder, and two builds of it at once fail. So the AppHost builds each head under a lock held per app, then runs it with `--no-build`. The build output is in the head's console log.
 - **The dev server port** reaches the build as `-p:UnoRemoteControlPort=<port>`, the property an IDE sets. The Uno.Sdk turns it into the address the app connects to, so every head gets Hot Reload with or without an IDE.
 - **The environment.** Aspire's variables are set on `dotnet run`. The desktop app inherits them. The other heads get theirs written into the app before the build, see below.
-- **Stopping** a head ends the app, on the emulator or simulator too.
+- **Stopping** an emulator or simulator head ends its app. For a physical-device head, stopping ends the AppHost launch tooling; it does not guarantee that the app terminates on the phone.
 
 ## How the app finds its services
 
@@ -131,14 +133,16 @@ The app's endpoint keeps a logical address, `https+http://api`. Service discover
 flowchart TB
     AppHost["AppHost resolves the head's environment"]
     AppHost -->|"desktop"| Process["Process environment of dotnet run"]
-    AppHost -->|"WebAssembly, Android, iOS"| Values["obj/uno-aspire/#lt;target framework#gt;.v1.values.proj"]
+    AppHost -->|"WebAssembly, emulator, simulator"| Values["obj/uno-aspire/#lt;target framework#gt;.v1.values.proj"]
+    AppHost -->|"physical devices"| Scoped["Head-scoped build and environment"]
+    Scoped --> Logic
     Values --> Logic["Build logic of Uno.Extensions.Aspire<br/>Debug builds only"]
     Logic -->|"WebAssembly"| Wasm["WasmShellMonoEnvironment<br/>bootstrapper configuration"]
     Logic -->|"Android"| Android["RuntimeEnvironmentVariable<br/>environment file in the APK"]
     Logic -->|"iOS"| Ios["Bundler environment variables<br/>compiled into the app"]
 ```
 
-For WebAssembly, Android and iOS, the AppHost writes the head's values into the app's own `obj/uno-aspire` folder before the build. The build logic of `Uno.Extensions.Aspire` reads them and hands them to the platform. Nothing is passed on the command line, so a build your IDE makes while the AppHost runs gets the same values, and you can debug the app from the IDE.
+For WebAssembly, Android and iOS, the AppHost writes the head's values into the app's own `obj/uno-aspire` folder before the build. The build logic of `Uno.Extensions.Aspire` reads them and hands them to the platform. For WebAssembly, emulator and simulator heads, an ordinary IDE Debug build can read the per-target-framework values while the AppHost runs. Physical-device builds and environments are scoped to the selected head: an ordinary IDE build does not automatically receive a phone head's values.
 
 - **What is written.** The AppHost writes the head's environment, including service addresses and values added with `.WithEnvironment(...)`. Anyone who opens the page or unpacks the app can read these values: don't add secrets. The dashboard's API key is never written into the app.
 - **Debug builds only.** Release builds, optimized builds and publishes never read the file.
@@ -200,7 +204,7 @@ sequenceDiagram
 
 ### API calls through the dev server
 
-The Android emulator calls local HTTP and HTTPS services through its dev server connection. No Android cleartext policy, service relay setting, or certificate installation is required. The dev server, not the emulator, validates the API's certificate.
+The Android emulator and physical Android and iOS heads call loopback HTTP and HTTPS services through their dev server connection. No Android cleartext policy, service relay setting, or certificate installation is required. The dev server validates the API's certificate.
 
 ```mermaid
 sequenceDiagram
@@ -219,9 +223,9 @@ sequenceDiagram
     Handler-->>Client: 200 OK
 ```
 
-- **Placeholders.** The AppHost writes a placeholder address for each service endpoint, such as `https://api-https-0.uno-relay.invalid`, instead of a direct address. A placeholder never resolves on the network, so an app without the relay fails on the name instead of calling another machine.
+- **Placeholders.** The AppHost writes a placeholder address for each relayed loopback service endpoint, such as `https://api-https-0.uno-relay.invalid`, instead of a direct address. A placeholder never resolves on the network, so an app without the relay fails on the name instead of calling another machine.
 - **Allow-list.** The add-in calls only the addresses the AppHost listed for that relay id, in a file in your user profile. The app never names the real address.
-- **Only Android and iOS apps have it.** Only those apps can run where your machine's loopback is not theirs. Their Debug builds compile the relay. Every other app, and every optimized build, leaves it out. Today only the Android emulator head gets placeholders.
+- **Only Android and iOS apps have it.** Only those apps can run where your machine's loopback is not theirs. Their Debug builds compile the relay. Every other app, and every optimized build, leaves it out. The Android emulator and physical-device heads get placeholders for referenced loopback services; non-loopback endpoints remain direct. The standard iOS simulator path is unchanged.
 - **Limits.** A call needs the dev server connection; there is no cleartext fallback. Bodies of up to 16 MB, sent whole: streams, server-sent events, WebSockets and SignalR do not go through. The relay does not support gRPC (including unary calls) or HTTP/2-only endpoints. It bypasses the platform's cookie container; only explicit cookie headers are carried. Only clients from `IHttpClientFactory` use it: a WebView, the browser of a sign-in or a `new HttpClient()` cannot resolve a placeholder.
 
 ## Platforms
@@ -230,7 +234,7 @@ sequenceDiagram
 |---|---|---|---|---|
 | AppHost method | `AddDesktop()` | `AddWebAssembly()` | `AddAndroidEmulator()` | `AddiOSSimulator()` |
 | Starts | With the AppHost | From the dashboard | From the dashboard | From the dashboard |
-| Runs | `dotnet run` | `dotnet run`, served on the head's `http` endpoint | `dotnet run -p:AdbTarget=-e`, on the running emulator | `dotnet run -p:Device=<udid>`, on the booted simulator |
+| Runs | `dotnet run` | `dotnet run`, served on the head's `http` endpoint | `dotnet run`, targeting the selected emulator serial | `dotnet run -p:Device=<udid>`, on the selected simulator |
 | Gets its environment | From the process | Written into the bootstrapper configuration | Written into the APK's environment file | Compiled into the app by the bundler |
 | Reaches your machine at | `localhost` | `localhost`, from the browser | Dev server connection | `localhost` |
 | Service addresses | As Aspire passes them | As Aspire passes them | Local HTTP(S) through the dev server; remote endpoints direct | `http` only |
@@ -284,6 +288,7 @@ flowchart LR
     DevServer -->|"HTTP or HTTPS"| Api["Local API"]
 ```
 
+- The picker offers running Android emulators and installed Android Virtual Devices (AVDs); selecting a stopped AVD starts it before deployment. Use `AddAndroidEmulator().WithDevice("emulator-5554")` to pin a running emulator by its exact `adb devices` serial. This pin is not an AVD name.
 - The emulator's factory-created clients call local services through the [HTTP relay](#api-calls-through-the-dev-server). The service addresses in the APK are placeholders, not loopback aliases. Endpoints on other machines keep their addresses.
 - Variable names are written in upper case, because the Android runtime drops lowercase ones. Configuration keys ignore case, so the app reads them as usual.
 
@@ -301,8 +306,20 @@ flowchart LR
 ```
 
 - The simulator shares your machine's loopback, so addresses keep `localhost`, but over `http` only: the simulator does not trust your development certificate either. It needs no relay.
-- The head runs on the one booted simulator, or the simulator selected with `WithDevice(...)` by name or UDID. Its log shows which simulator it picked.
+- `AddiOSSimulator()` selects among eligible available simulators using the dashboard picker rules above. Use `AddiOSSimulator().WithDevice(nameOrUdid)` to pin a simulator by name or UDID.
 - A value with a backslash cannot be written: the bundler writes values into C source without escaping them.
+
+### Physical Android and iOS devices
+
+Use `AddAndroidDevice([ResourceName] string? name = null, string? deviceId = null)` or `AddiOSDevice([ResourceName] string? name = null, string? deviceId = null)`. Their default names are `<app>-android-device` and `<app>-ios-device`. Both take the resource name first: `AddAndroidDevice()` / `AddiOSDevice()` use default names; `AddAndroidDevice("phone")` / `AddiOSDevice("phone")` change only the name. Use `deviceId:` to pin hardware, for example `AddAndroidDevice(deviceId: androidSerial)` or `AddiOSDevice(deviceId: iosUdid)`. Multiple device heads require distinct names, with references and environment configured independently on each. Pin IDs when each head must consistently target a particular phone.
+
+- Without an ID, the only eligible physical phone is selected automatically; multiple eligible phones prompt in the Aspire dashboard. Zero eligible phones, cancellation, or unavailable interaction when a choice is required stops startup safely. Android implicit selection is USB-only and excludes emulators and paired Wi-Fi targets. Pin the exact `adb devices` identifier with `deviceId:` for paired Wi-Fi. Android never applies the emulator flag `AdbTarget=-e`.
+- iOS selects among eligible physical phones when the ID is omitted; an explicit ID is a hardware UDID, not a simulator identifier or name. The AppHost runs on macOS with Xcode; the phone must be paired, trusted, in Developer Mode, and covered by the app's signing and provisioning configuration.
+- These are explicit-start, run-only heads, excluded from deployment manifests. Their builds and baked environment belong to the selected head, with no automatic injection into ordinary IDE builds.
+- The phone must reach the Uno dev server. Referenced loopback HTTP(S) services and OTLP use its relay; non-loopback services stay direct. No cleartext policy or emulator address rewrite is added. The relay's existing protocol limits and network trust boundary still apply.
+- Stop ends the AppHost launch tooling, without promising termination of the installed app on physical hardware.
+
+Keep device IDs in local configuration rather than shared source, and do not log secrets or include them in client environment values. See [physical-device setup](xref:Uno.Extensions.Aspire.HowToAspire#physical-android-and-ios-devices).
 
 ## Resilience and Kiota
 
@@ -314,7 +331,7 @@ flowchart LR
 
 | Setting | Default | Effect |
 |---|---|---|
-| `Uno:DevServer:Enabled` | `true` | `false` adds no dev server: Hot Reload works only through an IDE's dev server, the desktop head sends its telemetry straight to the dashboard, and the other heads send none. The Android head cannot start with referenced local services. |
+| `Uno:DevServer:Enabled` | `true` | `false` adds no dev server: Hot Reload works only through an IDE's dev server, the desktop head sends its telemetry straight to the dashboard, and the other heads send none. The Android emulator and physical-device heads cannot start with referenced loopback services. |
 
 Set it in the AppHost's environment, such as `Uno__DevServer__Enabled=false`, or in its `appsettings.json`.
 
@@ -322,7 +339,7 @@ Set it in the AppHost's environment, such as `Uno__DevServer__Enabled=false`, or
 
 | File | Written by | Read by | Holds |
 |---|---|---|---|
-| `obj/uno-aspire/<target framework>.v1.values.proj` in the app's project folder | AppHost, before a WebAssembly, Android or iOS head builds | The app's Debug build | The variables written into the app |
+| `obj/uno-aspire/<target framework>.v1.values.proj` in the app's project folder | AppHost, before a WebAssembly, emulator or simulator head builds | The app's Debug build | The variables written into the app; physical-device heads require separate head-scoped build/environment delivery |
 | `telemetry/<relay id>.v1.json` under `Uno Platform/Aspire` in your local application data | AppHost, before a head builds | Dev server add-in | The dashboard's endpoint, protocol and key |
 | `services/<relay id>.v1.json` in the same folder | AppHost, when the relay is on | Dev server add-in | Each placeholder and the address it stands for |
 

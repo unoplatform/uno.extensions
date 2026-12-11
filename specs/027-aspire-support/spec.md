@@ -1,7 +1,7 @@
 # 027 - Aspire support for Uno apps
 
 **Status: lots 1 to 4 and 6 in progress (code done; open items listed below), lot 7 in progress (see
-`progress.md`), lot 5 not started.**
+`progress.md`), lot 5 not started. Lot 8 physical-device contract specified below; explicit-ID and name-only dashboard GET/POST, logs, traces and launcher stop exercised; a zero-argument hardware run and paired Wi-Fi deployment remain open.**
 
 The design is extracted from a working sample: an Uno app on desktop, WebAssembly and Android, an
 ASP.NET Core API and a PostgreSQL container under one AppHost. The sample is local and not in the
@@ -224,7 +224,9 @@ app.AddiOSSimulator().WithReference(api).WaitFor(api);
 | `AddWebAssembly(string? name = null)` | `IResourceBuilder<UnoWebAssemblyResource>` |
 | `AddAndroidEmulator(string? name = null)` | `IResourceBuilder<UnoAndroidEmulatorResource>` |
 | `AddiOSSimulator(string? name = null)` | `IResourceBuilder<UnoiOSSimulatorResource>` |
-| `WithDevice(string device)` | the iOS head it was called on |
+| `AddAndroidDevice([ResourceName] string? name = null, string? deviceId = null)` | `IResourceBuilder<UnoAndroidDeviceResource>` |
+| `AddiOSDevice([ResourceName] string? name = null, string? deviceId = null)` | `IResourceBuilder<UnoiOSDeviceResource>` |
+| `WithDevice(string device)` | the iOS simulator head it was called on |
 | `WithTargetFramework(string tfm)` | the head it was called on |
 | `WithLaunchProfile(string profileName)` | the desktop head it was called on |
 
@@ -238,7 +240,7 @@ app.AddiOSSimulator().WithReference(api).WaitFor(api);
   has the same shape: a project path that starts no process, with one resource per platform.
 - The API is in the `Aspire.Hosting` namespace, as Aspire integrations are, and is marked
   experimental under the diagnostic id `UNOASPIRE001`.
-- Default head names are `<app>-desktop`, `<app>-wasm`, `<app>-android` and `<app>-ios`.
+- Default head names are `<app>-desktop`, `<app>-wasm`, `<app>-android`, `<app>-ios`, `<app>-android-device` and `<app>-ios-device`. Multiple physical devices require distinct explicit head names and device IDs, each with its own references and environment.
 - References are declared per head, because the address a head can use differs per head.
 
 ### How a head runs
@@ -249,6 +251,8 @@ app.AddiOSSimulator().WithReference(api).WaitFor(api);
 | WebAssembly | the same, plus an HTTP endpoint for the served app | Baked into the bootstrapper at build time |
 | Android emulator | the same, plus `-p:AdbTarget=-e` | Baked into the APK at build time |
 | iOS simulator | the same, plus `-p:Device=<udid>` and `-p:_DeviceName=:v2:udid=<udid>` | Baked into the app bundle at build time |
+| Android device | Explicit serial selection; no emulator flag | Baked into the APK by the selected head's scoped build |
+| iOS device | Explicit hardware UDID selection on macOS/Xcode | Baked into the device app by the selected head's scoped build |
 
 - **Target framework.** The one of the head's platform in the project file's `TargetFramework` or
   `TargetFrameworks`, read without evaluating the project. When the file names none or computes
@@ -274,12 +278,13 @@ app.AddiOSSimulator().WithReference(api).WaitFor(api);
   serialized with these. This follows the build queue of Aspire's own MAUI integration, which holds
   its lock until an Android app ends.
 - **Start.** The desktop head starts with the AppHost. The WebAssembly, Android and iOS heads start
-  from the dashboard, so a run does not build every head, and an Android or iOS head needs an
-  emulator or a simulator.
+  from the dashboard, so a run does not build every head. Emulator/simulator heads need a running
+  emulator/simulator; physical-device heads need the selected connected hardware.
   Aspire's own `WithExplicitStart()` turns automatic start off for the desktop head.
-- **Stop.** Stopping a head ends the app, not only `dotnet run`, whether the head or the whole
+- **Stop (non-device heads).** Stopping a head ends the app, not only `dotnet run`, whether the head or the whole
   AppHost is stopped. For the Android head, the app on the emulator ends too. No code of the integration does this: it is Aspire's process handling,
-  verified on Windows and *unproven* on macOS and Linux.
+  verified on Windows and *unproven* on macOS and Linux. Physical-device stop ends AppHost launch
+  tooling only; it does not guarantee termination of the app on hardware.
 - **Publish.** In publish mode the project file is not checked, so a publish runs where the app
   is not checked out.
 - **Not published.** A head is left out of the deployment manifest.
@@ -416,7 +421,8 @@ the dashboard too. Not verified: macOS, Linux, and a dev server Visual Studio or
   would be written into the app.
 - **A dev tunnel**, as Aspire's MAUI integration does. Every developer signs in to the tunnel
   service, the traffic leaves the machine, and an anonymous tunnel exposes the dashboard endpoint
-  publicly. It remains the option for a physical device, which this does not cover.
+  publicly. A reachable trusted endpoint remains an alternative for a physical device; lot 8 uses
+  the Uno dev server relay for loopback services and OTLP.
 
 ### API calls through the dev server
 
@@ -425,11 +431,11 @@ server connection, as its telemetry does. It needs no dev tunnel, no sign-in and
 the device, and the app keeps `https` addresses. The app opens no connection to the service, so no
 cleartext exception applies to it, and the dev server connection needed none on the emulator.
 
-**Default and only local Android API route.** No feature setting or Android cleartext policy. If the AppHost disables the dev server, an Android head that references a local HTTP(S) service fails at startup with guidance to enable it or supply a reachable endpoint. External endpoints stay direct.
+**Default and only loopback API route for Android emulator and physical-device heads.** No feature setting or cleartext policy. If the AppHost disables the dev server, one of these heads referencing a loopback HTTP(S) service fails at startup with guidance to enable it or supply a reachable endpoint. Non-loopback endpoints stay direct.
 
-**Which heads.** The Android emulator, the only head today whose services are on a loopback it
-cannot reach. Desktop, WebAssembly and the iOS simulator reach the host's loopback and call it
-directly. A head for a physical Android or iOS device (lot 8) uses the same relay.
+**Which heads.** The Android emulator and physical Android/iOS devices (lot 8) use the relay for
+referenced loopback services. Desktop, WebAssembly and the standard iOS simulator keep their
+existing direct service paths. Adding device heads must not alter simulator selection or routing.
 
 ```text
 app: HttpClient ─► resilience, discovery, authentication … ─► DevServerHttpHandler
@@ -565,12 +571,13 @@ dev server: HttpRelayProcessor ─► allow-list of the head's relay file ─►
   Without the port, the app found no dev server and each call failed with the message that names
   it. So an iOS head (lot 8) needs a way to write the environment into the app, which `--setenv`
   gives, and the dev server port on its build.
-- With an emulator and a device attached, `dotnet run` refused to pick one ("multiple devices are
-  available"): `-p:AdbTarget=-e` does not answer it, so the emulator head does not start. Lot 8 has
-  to pass `--device`.
+- In the historical prototype, with an emulator and a device attached, `dotnet run` refused to pick one ("multiple devices are
+  available"): `-p:AdbTarget=-e` does not answer it, so that prototype emulator head did not start. This is not the current
+  physical-device selection contract; lot 8 selects physical hardware separately.
 - *Unproven:* Refit and Kiota clients on a device (a Kiota client is covered by a test with a
   stand-in for the connection), real authentication, Hot Reload running beside the calls, and the
-  span in the dashboard.
+  span in the dashboard in these lot 7 runs. Later explicit-ID dashboard GET/POST traces were
+  verified in lot 8 below; the other gaps remain.
 
 **Known limits.**
 
@@ -619,8 +626,10 @@ when it exists and turns the pairs into what the platform understands: `WasmShel
 items for WebAssembly; for Android, the `RuntimeEnvironmentVariable` items `dotnet run -e` adds,
 added before .NET for Android's `_GenerateEnvironmentFiles`, which writes them into the app's own
 environment file; for iOS, the environment variables .NET for iOS compiles into the app (see
-*iOS simulator*). Nothing is passed on the command line, so every build of the app finds it: the
-head's own, and the one an IDE makes while the AppHost runs.
+*iOS simulator*). For these non-device heads, nothing is passed on the command line, so their Debug builds find it: the
+head's own, and the one an IDE makes while the AppHost runs. This shared per-TFM mechanism
+serves WebAssembly, emulator and simulator heads only. Lot 8 requires head-scoped device builds
+and environment delivery; ordinary IDE builds must not automatically consume phone-head values.
 
 **Alternatives considered.**
 
@@ -637,7 +646,7 @@ head's own, and the one an IDE makes while the AppHost runs.
 - **A push over the Uno dev server's channel:** no rebuild and nothing in the build output, but
   the addresses arrive after startup, and it requires a running dev server.
 
-A consequence: a WebAssembly or Android app started from the IDE gets the addresses only once its
+A consequence: a WebAssembly or Android emulator app started from the IDE gets the addresses only once its
 head has been started from the dashboard in this AppHost run.
 
 What depends on the head kind is decided by the AppHost, which knows it: what is left out below,
@@ -647,7 +656,7 @@ logic only maps.
 The file is valid while the AppHost runs:
 
 - It is written at every start of the head, never in publish mode, right before its build and under
-  the app's build lock: two heads of one app with the same target framework share the file, so each
+  the app's build lock: non-device heads of one app with the same target framework share the file, so each
   build reads its own head's values. When the environment fails to resolve, or a value cannot be
   written, the start fails before it waits for the lock, and the last file stays: a partial
   environment would overwrite good values. Whether a value changed in the dashboard during a run reaches the
@@ -785,10 +794,11 @@ simulator launcher with the iOS 27.1 workload pack only; the 26.0 pack ignored i
   is given one. The `Device` property is what its `--device` option sets, read by the iOS SDK 26.2
   and later; `_DeviceName` is the one every SDK reads. The UDID is in upper case, as .NET for iOS
   compares it.
-- The head takes the one booted iOS simulator, found with `xcrun simctl list devices --json` when
-  it starts, and logs its UDID; an unavailable one, left by a runtime Xcode no longer has, is left
-  out, since its build would succeed and its launch fail; none, or several, stop the start with a
-  message naming them.
+- Without `WithDevice`, the head lists the available iOS simulators with `xcrun simctl list
+  devices --json` at each Start; an unavailable one, left by a runtime Xcode no longer has, is left
+  out, since its build would succeed and its launch fail. One simulator is taken; several go to the
+  dashboard picker, booted ones first (see [Mobile target picker](#mobile-target-picker-all-four-mobile-heads));
+  none stops the start with guidance.
   `WithDevice` names one instead, by name, such as `iPhone 17`, which works on every Mac, or by
   UDID, which only works on the Mac that created the simulator. The name or UDID is checked against
   that list before the build, and the start fails when no simulator has it; a name on several
@@ -808,8 +818,9 @@ simulator launcher with the iOS 27.1 workload pack only; the 26.0 pack ignored i
   the bundler writes values into C source without escaping it.
 - The build logic adds the values to the environment variables .NET for iOS compiles into the app,
   the ones `--setenv` in `MtouchExtraArgs` adds, after its `_ParseBundlerArguments` target. They
-  are in the app, not in its launch, so an app an IDE starts gets them too. A build for a device
-  gets none: there, `localhost` is the device itself. A variable of the same
+  are in the app, not in its launch, so a simulator app an IDE starts gets them too. An ordinary
+  IDE device build gets none of these simulator values: there, `localhost` is the device itself.
+  Lot 8 supplies a physical head's own environment only to its scoped device build. A variable of the same
   name set by the project is replaced, since the bundler refuses a name given twice. Neither the
   target nor the item is public: after the build, the build logic checks that the bundler's options
   carry every value, in the format of .NET 10 or of .NET 9, and warns (`UNOASPIRE104`) naming the
@@ -826,12 +837,95 @@ simulator launcher with the iOS 27.1 workload pack only; the 26.0 pack ignored i
   Xcode 27.1 and the 27.1 pack, Hot Reload did not apply to the app the head started: not
   root-caused. *Unproven:* App Transport Security for `http` to the host.
 
+### Physical-device heads (lot 8)
+
+This is the name-first, optional-ID device-head contract added by [PR #3337](https://github.com/unoplatform/uno.extensions/pull/3337). The manual phone runs recorded in lot 7 remain historical transport evidence. The explicit-ID dashboard runs below exercised orchestration, GET/POST, logs, traces and launcher stop; the name-only verification below covers implicit hardware selection.
+
+- **API and identity.** `AddAndroidDevice([ResourceName] string? name = null, string? deviceId = null)` and
+  `AddiOSDevice([ResourceName] string? name = null, string? deviceId = null)` return separate device resources. Defaults are
+  `<app>-android-device` and `<app>-ios-device`. Distinct explicit names allow multiple heads of
+  the same platform and project, each with independent references, waits and environment.
+  `AddAndroidDevice()` / `AddiOSDevice()` use default names and implicit selection;
+  `AddAndroidDevice("phone")` / `AddiOSDevice("phone")` change only the resource name.
+  Pin hardware with `AddAndroidDevice(deviceId: serial)` / `AddiOSDevice(deviceId: udid)`, or
+  supply both `name:` and `deviceId:`. Multiple heads require distinct names; pin IDs to bind each head to a particular device.
+  An omitted/null ID requests implicit selection; reject explicitly blank IDs and duplicate names
+  with actionable diagnostics. A single eligible device is selected automatically; several open
+  the dashboard picker (see [Mobile target picker](#mobile-target-picker-all-four-mobile-heads)); none fails with
+  guidance to connect one or pin an ID.
+  Recommend IDs from local AppHost configuration rather than hard-coded machine-specific values.
+- **Android selection.** With no ID, consider only authorized USB physical phones, excluding
+  emulators and paired Wi-Fi targets. For pinned selection, use the exact authorized serial listed
+  by `adb devices`; paired Wi-Fi requires this explicit `deviceId`. Never apply the
+  emulator flag `AdbTarget=-e` or rewrite loopback to an emulator address. No cleartext policy is
+  required or generated for the relay route.
+- **iOS selection.** With no ID, consider only available physical iOS devices, excluding simulators.
+  An explicit ID is the hardware UDID, not a simulator name or simulator UDID. Require macOS,
+  Xcode, device pairing/trust, Developer Mode, and valid app signing/provisioning for that phone.
+  Device builds target hardware. Do not reuse simulator discovery, simulator runtime selection or
+  `simctl terminate` for device heads. `AddiOSSimulator()` and `WithDevice(...)` keep their API; their
+  implicit selection follows the Mobile target picker.
+- **Lifecycle.** Both device heads require explicit start and are run-only, excluded from publish
+  deployment manifests. Start builds and deploys to the selected hardware. Stop (including AppHost
+  shutdown) ends the AppHost-owned launch tooling. It must not promise termination of the installed
+  app on physical hardware; the app may remain running after the tooling exits.
+- **Build and environment isolation.** Scope phone builds, artifacts and environment to the head.
+  Two named heads using the same TFM must not consume or overwrite one another's baked values or
+  launch an artifact built with another head's configuration. Serialize shared project build work
+  where needed. Never expose a phone head's environment through the ordinary per-TFM IDE import;
+  ordinary IDE builds receive no automatic physical-head injection, even while AppHost runs.
+  Preserve existing WebAssembly/emulator/simulator behavior. Debug-only, non-publish guards and
+  lease cleanup apply to device environment delivery too.
+- **Services and telemetry.** Referenced loopback HTTP(S) services use the lot 7 allow-listed relay;
+  OTLP uses the existing telemetry relay with dashboard credentials kept host-side. The phone must
+  reach the Uno dev server over a reachable host address/network or paired-device connection.
+  Deployment connectivity alone is insufficient. Non-loopback service endpoints remain direct.
+  There is no cleartext, emulator-address or direct-loopback fallback. Disabled DevServer plus a
+  loopback reference fails with actionable guidance. Existing relay limits and the unencrypted
+  dev server trust boundary still apply; host-side HTTPS does not secure the phone-to-host leg.
+- **Diagnostics.** Explain missing/unauthorized devices, unreachable dev server and signing errors
+  without logging secrets, tokens, environment values or secret-bearing command lines. Client
+  artifacts are readable by anyone who has them; backend secrets must not be baked into them.
+
+**Historical explicit-ID USB verification ([#3337](https://github.com/unoplatform/uno.extensions/pull/3337)):** On a Pixel 10 Pro and a paired iPhone, disposable native .NET apps
+used the Uno client build targets and the AppHost device APIs with explicit hardware IDs. Each harness published the
+real head pre-start event, executed the resolved SDK run command and read back the head-scoped
+environment value from the running app. Android selected the phone while an emulator was also
+online; iOS signed for hardware with an existing development profile. The iOS smoke used a
+one-run `ValidateXcodeVersion=false` override because Xcode 27.2 did not match the installed
+workload; this is not a product setting or a supported-toolchain claim. These initial smokes did not drive the dashboard or make a service request.
+
+**Historical explicit-ID dashboard and relay verification ([#3337](https://github.com/unoplatform/uno.extensions/pull/3337)):** In a separate run, the Aspire 13.6.5 dashboard's
+Start button for each named head, configured with an explicit hardware ID, deployed a disposable Uno app to the USB-connected Pixel and
+iPhone. Both builds had `uno-relay.invalid` service addresses. A backend bound exclusively to
+`127.0.0.1` received each phone's unique GET and POST, including its matching POST body. The
+live dashboard's **Structured logs** displayed each resource's `GET_POST_OK` marker; **Traces**
+displayed GET and POST under each resource. No host-side probe request or fake OTLP receiver was
+used. The app used Uno 7.0.29; the DevServer selected by the CLI on this Mac was 7.1.0-dev.671.
+The iOS toolchain caveat above applies. USB was used for deployment; this is not a Wi-Fi-only
+deployment test or proof that the phones' DevServer connections traveled over USB.
+
+The dashboard's Stop button ended each SDK launcher. Aspire described each exit (143/SIGTERM)
+as unexpected, and both phone apps continued sending requests until cleanup. Stopping a head
+is therefore not a substitute for closing the app on the phone. Both test apps were uninstalled.
+
+**Name-only USB verification:** `AddAndroidDevice("pixel")` and `AddiOSDevice("iphone")` were started from the dashboard without IDs. The Pixel was selected with an emulator online; the iPhone was selected with Xcode. The loopback-only backend recorded GET and POST with each phone’s marker and matching POST body. Each resource reported success in Structured logs and GET/POST spans in Traces. The iOS harness used the same one-run Xcode version-check override noted above. Zero-argument registration was unit-tested; a separate zero-argument hardware run and paired Wi-Fi deployment were not tested.
+
+**Acceptance checklist:** zero-argument, name-only, named `deviceId`, default-name and multiple-named-head
+coverage; zero-device failures and non-interactive multiple-device failures; USB-only Android implicit selection excluding
+emulators and Wi-Fi; physical-only iOS implicit selection; explicit-start/run-only metadata; exact Android serial selection including paired Wi-Fi
+and absence of emulator flags; hardware iOS selection/signing diagnostics; isolated build outputs
+and environments for two heads sharing a TFM; no ordinary IDE phone injection; loopback relay and
+non-loopback direct routing; OTLP credential isolation; unchanged pinned-simulator behavior; stop cancels
+launch tooling without claiming hardware app termination. Repeat real-device GET/POST and OTLP
+smokes through the name-first public APIs, covering implicit single-phone selection and explicit IDs,
+recording Android USB/pinned Wi-Fi and iOS prerequisites separately.
+
 ## Out of scope
 
-- Physical iOS and Android devices, and a WinAppSDK head of its own. A device reaches the API
-  through the dev server (lot 7) once it has a head (lot 8), or behind an authenticated tunnel.
+- A WinAppSDK head of its own or a Mac Catalyst head.
 - Publishing or deploying an Uno head through Aspire. This is the local development loop only.
-- Booting an emulator from the dashboard.
+- Booting an iOS simulator from the AppHost: `dotnet run` launches on the selected UDID.
 - A server-side service defaults project: the Aspire template covers it.
 - Evaluating the project to find its target frameworks.
 
@@ -893,3 +987,7 @@ the host's loopback, so it needs no relay. Its bundler hook is what a physical i
   a connection, overlapping requests, and the span.
 - `Given_AppBuildLogic`, in the same project, runs the client package's build logic with MSBuild in
   a process, on a project that stands in for the app, against the file the AppHost wrote.
+
+### Mobile target picker (all four mobile heads)
+
+At Start, enumerate only the head's target kind. Select a single candidate automatically; when several are eligible, offer an Aspire dashboard choice before building or writing a relay lease. List running emulators and booted simulators first, so the target already in use is the top choice. The Android emulator head also offers installed AVDs that are not running; selecting one starts it (quick boot from its snapshot when it has one), waits up to three minutes for `sys.boot_completed`, and leaves it running when the head or the AppHost stops. While a selection is pending, a second Start or Restart of the same head is refused rather than opening a second picker. The head's log says when selection begins and names the chosen emulator or simulator; a physical device is not named, since its serial or UDID identifies a person's hardware. No candidates, canceled or invalid choices must never launch an arbitrary target. Non-interactive ambiguous starts must give pinning guidance. A configured device ID, emulator serial or simulator name/UDID bypasses the picker. Reevaluate an implicit selection at every Start; never let selection for one head affect another. Preserve physical-device build isolation and relay defaults.

@@ -10,6 +10,7 @@ namespace Aspire.Hosting;
 /// <summary>
 /// Extensions that add an Uno Platform app and its heads to an Aspire application model.
 /// </summary>
+#pragma warning disable ASPIREINTERACTION001 // Mobile pre-start callbacks use Aspire’s experimental dashboard interaction service.
 [Experimental(UnoAppDiagnostics.ExperimentalId)]
 public static class UnoProjectBuilderExtensions
 {
@@ -127,7 +128,7 @@ public static class UnoProjectBuilderExtensions
 	/// An Android app does not inherit the environment of <c>dotnet run</c>, so the head's environment variables are written
 	/// into the app when it is built, as for <see cref="AddWebAssembly"/>. Local services are called through the Uno dev server. The emulator needs neither a cleartext policy nor trust
 	/// in the host's development certificate. Endpoints outside the host's loopback are called directly.
-	/// Exactly one emulator has to be running; booting it is not part of the head.
+	/// Select an Android Virtual Device at Start, or pin a running emulator serial with WithDevice.
 	/// </remarks>
 	/// <param name="builder">The app builder.</param>
 	/// <param name="name">The name of the head, <c>&lt;app&gt;-android</c> when omitted.</param>
@@ -141,14 +142,107 @@ public static class UnoProjectBuilderExtensions
 
 		var head = new UnoAndroidEmulatorResource(name ?? $"{builder.Resource.Name}-android", builder.Resource);
 
-		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForAndroidEmulator)
+		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForAndroid, SelectEmulatorAsync)
 			.WithArgs(context =>
 			{
 				AddRunArguments(head, context.Args);
-				context.Args.Add(EmulatorTargetArgument);
+				if ((head.SelectedDevice ?? head.Device) is { } serial)
+				{
+					context.Args.Add($"{DevicePropertyPrefix}{serial}");
+					context.Args.Add($"-p:AdbTarget=-s {serial}");
+				}
+				else
+				{
+					context.Args.Add(EmulatorTargetArgument);
+				}
 			})
-			// Started by hand: it needs a running emulator.
+			// Selection happens at Start, not while constructing the AppHost.
 			.WithExplicitStart();
+	}
+
+	/// <summary>Adds a dashboard-started Android head for a physical device. Local services use the Uno dev server.</summary>
+	/// <param name="builder">The app builder.</param>
+	/// <param name="name">The resource name, or <c>&lt;app&gt;-android-device</c> by default.</param>
+	/// <param name="deviceId">An adb serial, including a paired wireless device, or <c>null</c> to select from authorized USB phones at Start.</param>
+	/// <returns>A builder for the device head.</returns>
+	[Experimental(UnoAppDiagnostics.ExperimentalId)]
+	public static IResourceBuilder<UnoAndroidDeviceResource> AddAndroidDevice(
+		this IResourceBuilder<UnoProjectResource> builder, [ResourceName] string? name = null, string? deviceId = null)
+	{
+		ArgumentNullException.ThrowIfNull(builder);
+		if (deviceId is not null && !PhysicalDeviceId.IsAndroid(deviceId))
+		{
+			throw new ArgumentException("Use a physical device serial from adb devices.", nameof(deviceId));
+		}
+
+		var head = new UnoAndroidDeviceResource(name ?? $"{builder.Resource.Name}-android-device", builder.Resource, deviceId);
+		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForAndroid, SelectPhysicalDeviceAsync)
+			.WithArgs(context =>
+			{
+				AddDeviceRunArguments(head, context.Args);
+				if (head.SelectedDevice is { } serial)
+				{
+					context.Args.Add($"{DevicePropertyPrefix}{serial}");
+					context.Args.Add($"-p:AdbTarget=-s {serial}");
+				}
+				else
+				{
+					context.Args.Add("-p:AdbTarget=-d");
+				}
+			})
+			.WithExplicitStart();
+	}
+
+	/// <summary>Adds a dashboard-started iOS head for a physical device paired with the AppHost's Mac.</summary>
+	/// <param name="builder">The app builder.</param>
+	/// <param name="name">The resource name, or <c>&lt;app&gt;-ios-device</c> by default.</param>
+	/// <param name="deviceId">A hardware UDID from Xcode, or <c>null</c> to select from available physical iOS devices at Start.</param>
+	/// <returns>A builder for the device head.</returns>
+	[Experimental(UnoAppDiagnostics.ExperimentalId)]
+	public static IResourceBuilder<UnoiOSDeviceResource> AddiOSDevice(
+		this IResourceBuilder<UnoProjectResource> builder, [ResourceName] string? name = null, string? deviceId = null)
+	{
+		ArgumentNullException.ThrowIfNull(builder);
+		if (deviceId is not null && !PhysicalDeviceId.IsIOS(deviceId))
+		{
+			throw new ArgumentException("Use a physical iOS hardware UDID from Xcode.", nameof(deviceId));
+		}
+
+		var head = new UnoiOSDeviceResource(name ?? $"{builder.Resource.Name}-ios-device", builder.Resource, deviceId);
+		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForIOSDevice, SelectPhysicalDeviceAsync)
+			.WithArgs(context =>
+			{
+				AddDeviceRunArguments(head, context.Args);
+				context.Args.Add("-r");
+				context.Args.Add("ios-arm64");
+				if (head.SelectedDevice is { } udid)
+				{
+					context.Args.Add($"{DevicePropertyPrefix}{udid}");
+					context.Args.Add($"-p:_DeviceName={udid}");
+				}
+			})
+			.WithExplicitStart();
+	}
+
+	private static Task<string> SelectEmulatorAsync(UnoAndroidEmulatorResource head, IInteractionService interactions, CancellationToken cancellationToken) =>
+		head.Device is { } pin ? Task.FromResult(pin) : AndroidEmulators.SelectAsync(interactions, cancellationToken);
+
+	private static Task<string> SelectPhysicalDeviceAsync(UnoDeviceResource head, IInteractionService interactions, CancellationToken cancellationToken)
+	{
+		if (head.IsIOS && !OperatingSystem.IsMacOS())
+		{
+			throw new DistributedApplicationException($"'{head.Name}' needs a macOS AppHost with Xcode to deploy to an iOS device.");
+		}
+
+		return head.SelectDeviceAsync((ios, ct) => PhysicalDeviceSelector.SelectAsync(ios, interactions, ct), cancellationToken);
+	}
+
+	private static void AddDeviceRunArguments(UnoDeviceResource head, IList<object> args)
+	{
+		AddRunArguments(head, args);
+		args.Add("--artifacts-path");
+		args.Add(head.ArtifactsPath);
+		args.Add($"-p:UnoAspireDeviceSession={head.TelemetryRelayId}");
 	}
 
 	/// <summary>
@@ -158,8 +252,7 @@ public static class UnoProjectBuilderExtensions
 	/// The AppHost has to run on macOS, with Xcode. An iOS app does not inherit the environment of <c>dotnet run</c>, so the
 	/// head's environment variables are written into the app when it is built, as for <see cref="AddWebAssembly"/>. The
 	/// simulator shares the host's loopback, so an address there is kept, but only over <c>http</c>, since the simulator
-	/// does not trust the development certificate. The head runs on the one booted simulator; use <see cref="WithDevice"/> to
-	/// choose another one. Booting it is not part of the head.
+	/// does not trust the development certificate. Choose an available iOS simulator at Start, or pin a name or UDID with WithDevice.
 	/// </remarks>
 	/// <param name="builder">The app builder.</param>
 	/// <param name="name">The name of the head, <c>&lt;app&gt;-ios</c> when omitted.</param>
@@ -178,7 +271,7 @@ public static class UnoProjectBuilderExtensions
 			CloseTheAppWithTheAppHost(builder.ApplicationBuilder, head);
 		}
 
-		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForIOSSimulator, PrepareSimulatorAsync, RecordTheAppAsync)
+		return builder.ApplicationBuilder.AddHead(head, BakedEnvironment.ForIOSSimulator, SelectSimulatorAsync, RecordTheAppAsync)
 			.WithArgs(context =>
 			{
 				AddRunArguments(head, context.Args);
@@ -191,7 +284,7 @@ public static class UnoProjectBuilderExtensions
 			})
 			.OnResourceStopped((head, @event, cancellationToken) =>
 				IOSSimulators.TerminateAsync(head, @event.Services.GetRequiredService<ResourceLoggerService>().GetLogger(head), cancellationToken))
-			// Started by hand: it needs a booted simulator.
+			// Started by hand so selection does not block AppHost startup.
 			.WithExplicitStart();
 	}
 
@@ -217,9 +310,27 @@ public static class UnoProjectBuilderExtensions
 			return Task.CompletedTask;
 		});
 
+	/// <summary>Skips the target picker and runs the Android head on an already running emulator.</summary>
+	/// <param name="builder">The emulator head builder.</param>
+	/// <param name="device">An adb emulator serial, for example <c>emulator-5554</c>.</param>
+	/// <returns>The same head builder.</returns>
+	[Experimental(UnoAppDiagnostics.ExperimentalId)]
+	public static IResourceBuilder<UnoAndroidEmulatorResource> WithDevice(this IResourceBuilder<UnoAndroidEmulatorResource> builder, string device)
+	{
+		ArgumentNullException.ThrowIfNull(builder);
+		const string prefix = "emulator-";
+		if (device is null || !device.StartsWith(prefix, StringComparison.Ordinal) || !ushort.TryParse(device.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var port) || port == 0)
+		{
+			throw new ArgumentException("Specify a running adb emulator serial, such as emulator-5554.", nameof(device));
+		}
+
+		builder.Resource.Device = device;
+		return builder;
+	}
+
 	/// <summary>
-	/// Runs the head on the simulator with this name or UDID, as <c>xcrun simctl list devices</c> shows them, instead of the
-	/// one booted. A name, such as <c>iPhone 17</c>, works on every Mac; a UDID only on the Mac that created the simulator.
+	/// Runs the head on the simulator with this name or UDID, as <c>xcrun simctl list devices</c> shows them, instead of
+	/// choosing at Start. A name, such as <c>iPhone 17</c>, works on every Mac; a UDID only on the Mac that created the simulator.
 	/// </summary>
 	/// <param name="builder">The head builder.</param>
 	/// <param name="device">The name or UDID of the simulator. The head's start fails when no simulator of this Mac has it.</param>
@@ -275,13 +386,13 @@ public static class UnoProjectBuilderExtensions
 	/// <param name="clientEnvironment">
 	/// For a head without a process environment, what of its environment is written into the app before it is built.
 	/// </param>
-	/// <param name="prepare">What the head does first when it starts, before its run arguments are read.</param>
+	/// <param name="selectTarget">Selects the mobile deployment target before Start or Restart is committed.</param>
 	/// <param name="afterBuild">What the head does once it is built, with the options of its build, before it runs.</param>
 	private static IResourceBuilder<T> AddHead<T>(
 		this IDistributedApplicationBuilder builder,
 		T head,
 		Func<BakePlan, BakePlan>? clientEnvironment = null,
-		Func<T, ILogger, CancellationToken, Task>? prepare = null,
+		Func<T, IInteractionService, CancellationToken, Task<string>>? selectTarget = null,
 		Func<T, IReadOnlyList<string>, ILogger, CancellationToken, Task>? afterBuild = null)
 		where T : UnoHeadResource
 	{
@@ -311,14 +422,35 @@ public static class UnoProjectBuilderExtensions
 			TelemetryRelay.RemoveOutsideTheRun(builder, head);
 		}
 
+		MobileTargetCommand? selection = null;
+		if (selectTarget is not null)
+		{
+			selection = new((services, ct) => selectTarget(head, services.GetRequiredService<IInteractionService>(), ct));
+			// Aspire has added the standard executable commands by the time it initializes this resource.
+			resource.OnInitializeResource((head, _, _) =>
+			{
+				selection.Attach(head);
+				return Task.CompletedTask;
+			});
+		}
+
 		resource.OnBeforeResourceStarted(async (head, @event, cancellationToken) =>
 		{
 			var logger = @event.Services.GetRequiredService<ResourceLoggerService>().GetLogger(head);
 			var executionContext = @event.Services.GetRequiredService<DistributedApplicationExecutionContext>();
 			var notifications = @event.Services.GetRequiredService<ResourceNotificationService>();
-			if (prepare is not null)
+			if (selection is not null)
 			{
-				await prepare(head, logger, cancellationToken).ConfigureAwait(false);
+				await head.ResolveTargetAsync(ct => selection.TargetForStartAsync(@event.Services, ct), cancellationToken).ConfigureAwait(false);
+				// Hardware serials and UDIDs identify a person's device: name only emulators and simulators.
+				if (head is UnoDeviceResource)
+				{
+					logger.LogInformation("Deploying to the selected physical device.");
+				}
+				else
+				{
+					logger.LogInformation("Deploying to {Target}.", head.SelectedDevice);
+				}
 			}
 
 			if (head.Project.DevServer is { } devServer)
@@ -355,13 +487,10 @@ public static class UnoProjectBuilderExtensions
 		return resource;
 	}
 
-	private static async Task PrepareSimulatorAsync(UnoiOSSimulatorResource head, ILogger logger, CancellationToken cancellationToken)
+	private static Task<string> SelectSimulatorAsync(UnoiOSSimulatorResource head, IInteractionService interactions, CancellationToken cancellationToken)
 	{
 		IOSSimulators.EnsureHost(head.Name);
-		// Cleared first: a selection that fails leaves none from the last run.
-		head.SelectedDevice = null;
-		head.SelectedDevice = await IOSSimulators.SelectAsync(head.Name, head.Device, cancellationToken).ConfigureAwait(false);
-		logger.LogInformation("Running on the iOS simulator {Udid}.", head.SelectedDevice);
+		return IOSSimulators.SelectAsync(head.Name, head.Device, interactions, cancellationToken);
 	}
 
 	// What closes the app when the head or the AppHost stops: the run that follows launches it there.
@@ -400,3 +529,4 @@ public static class UnoProjectBuilderExtensions
 		args.Add(head.LaunchProfile);
 	}
 }
+#pragma warning restore ASPIREINTERACTION001

@@ -182,16 +182,31 @@ What to know:
 * **Build warning `UNOASPIRE101`:** the AppHost wrote the values in a format this version of `Uno.Extensions.Aspire` does not read. Update both packages to the same version.
 * **Publishing:** do not publish with `--no-build` after a build started by the AppHost. That copies the development address into the output.
 
+## Mobile target selection
+
+All four mobile heads (`AddAndroidEmulator()`, `AddiOSSimulator()`, `AddAndroidDevice()` and `AddiOSDevice()`) select a target when you start the head. Without a pin, the only eligible target is selected automatically; multiple eligible targets prompt in the **Aspire dashboard**. Running emulators and booted simulators are listed first. Canceling the picker leaves the head in its previous state. For a new head this is **Not started**; click **Start** to choose again. Canceling **Restart** leaves the running head alone. No build or relay setup begins until selection succeeds. An invalid choice, no eligible targets, or unavailable interaction when a choice is required is a command error. There is no console prompt or arbitrary-target fallback. Implicit selection is reevaluated independently for each head on every Start. While a head is selecting its target, including while a stopped emulator boots, another **Start** or **Restart** of that head is refused.
+
+Pinning a target bypasses the picker. If the pinned target is unavailable, startup fails rather than selecting another target. Use the emulator/simulator `WithDevice(...)` examples below or the physical head's optional `deviceId:` argument for unattended starts.
+
 ## Android emulator
 
 An Android app does not inherit the environment of the command that deploys it, so the address of the API is written into the app when it is built, as for WebAssembly. The `Uno.Extensions.Aspire` package from step 1 does this.
 
-* Start an Android emulator. The AppHost deploys to the one running; it does not boot one.
+* Make a running Android emulator or an installed Android Virtual Device (AVD) available. The picker offers both running emulators and installed AVDs; selecting a stopped AVD starts it before deployment.
 * Add the head in the AppHost's `Program.cs`:
 
     ```csharp
     app.AddAndroidEmulator().WithReference(api).WaitFor(api);
     ```
+
+    To pin a **running emulator serial**, use this registration instead:
+
+    ```csharp
+    app.AddAndroidEmulator().WithDevice("emulator-5554")
+        .WithReference(api).WaitFor(api);
+    ```
+
+    Use the exact serial from `adb devices`, not an AVD name. Select an installed AVD through the dashboard to start it.
 
 * Keep the Uno dev server enabled (the default). Local HTTP and HTTPS services use its relay; do **not** add an Android cleartext policy or install the host's development certificate for them. Remove any manifest exception added solely for the old emulator route.
 
@@ -219,7 +234,7 @@ Local `services__*` addresses and matching endpoint aliases are written as `.uno
 
 ### If the Android app cannot reach the API
 
-* **The head stops right away:** check that exactly one emulator runs: `adb devices`.
+* **Target selection stops startup:** check running emulators with `adb devices` and installed AVDs with `emulator -list-avds`. With multiple eligible targets, choose one in the Aspire dashboard or pin a running serial with `WithDevice(...)`. A canceled picker, unavailable interaction, or unavailable pin does not launch another emulator.
 * **Build warning `UNOASPIRE102`, saying the SDK did not write the environment:** update the Android workload, `dotnet workload update`.
 * **The build output has no `Uno.Extensions.Aspire: the app's build gets these values from the running Aspire AppHost` line:** the app does not reference `Uno.Extensions.Aspire`; the head's log warns about it too.
 * **A call fails saying the dev server is not connected**: the app has not reached its dev server yet. Check the `uno-devserver` resource in the dashboard, and wait for Hot Reload to connect in the app.
@@ -229,14 +244,21 @@ Local `services__*` addresses and matching endpoint aliases are written as `.uno
 
 An iOS app does not inherit the environment of the command that starts it either, so the address of the API is written into the app when it is built. The `Uno.Extensions.Aspire` package from step 1 does this. The AppHost has to run on a Mac with Xcode.
 
-* Boot an iOS simulator. The AppHost runs the app on the one booted; it does not boot one.
+* Make an eligible iOS simulator available in Xcode. The only eligible simulator is selected automatically; multiple eligible simulators prompt in the Aspire dashboard.
 * Add the head in the AppHost's `Program.cs`:
 
     ```csharp
     app.AddiOSSimulator().WithReference(api).WaitFor(api);
     ```
 
-    To run on another simulator, name it with `.WithDevice("iPhone 17")`, or by its UDID; `xcrun simctl list devices available` lists them. A name works on every Mac, a UDID only on yours. The head's log names the simulator it runs on.
+    To pin a simulator, use `AddiOSSimulator().WithDevice(nameOrUdid)`, for example:
+
+    ```csharp
+    app.AddiOSSimulator().WithDevice("iPhone 17")
+        .WithReference(api).WaitFor(api);
+    ```
+
+    `xcrun simctl list devices available` lists the names and UDIDs on this Mac. A name must identify an eligible simulator on the current Mac; a UDID identifies that Mac's simulator.
 
 * Start `app-ios` from the dashboard. The first start builds the app, which takes a few minutes. Stopping the head, or the AppHost, closes the app on the simulator.
 
@@ -246,12 +268,12 @@ What to know:
 * As for WebAssembly, every variable set on the head reaches the app, and anyone who unpacks the app can read them. A variable with a backslash in its value is left out, and the log warns.
 * The app's telemetry reaches the dashboard through the dev server, in Debug builds. Its HTTP calls show as traces only when the endpoint sets `UseNativeHandler = false`: the native iOS handler skips .NET's HTTP tracing. The `ApiClient:UseNativeHandler` setting is read only when the app passes no `EndpointOptions`.
 * The iOS workload has to match Xcode: a 26.x workload needs Xcode 26, and with a newer Xcode it refuses to build (`requires Xcode 26.0`).
-* As for WebAssembly, the address is in every Debug build for a simulator made while the AppHost runs, and in no build for a device, Release build or publish: on a device, `localhost` is the device itself. It replaces a variable of the same name set with `--setenv` in `MtouchExtraArgs`.
+* As for WebAssembly, the address is in every Debug build for a simulator made while the AppHost runs, and in no ordinary IDE device build, Release build or publish. Physical-device heads use their own scoped environment: on a device, `localhost` is the device itself. It replaces a variable of the same name set with `--setenv` in `MtouchExtraArgs`.
 
 ### If the iOS app cannot reach the API
 
 * **Build warning `UNOASPIRE104`, saying the SDK did not pass the environment to the bundler:** update the iOS workload, `dotnet workload update`.
-* **The head stops right away, saying it found no booted simulator or several:** boot exactly one, or name one with `.WithDevice`.
+* **Target selection stops startup:** check `xcrun simctl list devices available`. With multiple eligible simulators, choose one in the Aspire dashboard or pin one with `WithDevice(nameOrUdid)`. No eligible simulator, cancellation, or unavailable interaction when a choice is required stops startup safely.
 * **The head stops right away, saying it found no simulator with the name you gave:** `xcrun simctl list devices available` lists the ones on this Mac. A simulator of a runtime Xcode no longer has is not one of them.
 * **The head's log warns that the app gets no address for a service:** the API offers only `https` on your machine. Give it an `http` endpoint.
 * **The API answers with a redirect to `https`:** it calls `UseHttpsRedirection()`. Skip that call in Development, or the simulator ends on the untrusted certificate.
@@ -259,12 +281,60 @@ What to know:
 * **The head's log warns that stopping it will leave the app running:** the warning says why. Most often the project sets no `ApplicationId`, for example when the bundle identifier is only in `Info.plist`: set `ApplicationId` in the project.
 * **The app's log says App Transport Security blocked the request:** allow local networking in `Info.plist` with `NSAppTransportSecurity` / `NSAllowsLocalNetworking`.
 
+## Physical Android and iOS devices
+
+Register a physical device with `AddAndroidDevice([ResourceName] string? name = null, string? deviceId = null)` or `AddiOSDevice([ResourceName] string? name = null, string? deviceId = null)`. The ID is optional: omit it for automatic selection of the only eligible phone or a dashboard choice among multiple eligible phones. A single positional string names the resource; it is **not** a device ID.
+
+Choose one registration form per phone:
+
+```csharp
+// No arguments: default resource name, automatic selection or dashboard picker.
+app.AddAndroidDevice().WithReference(api).WaitFor(api);
+app.AddiOSDevice().WithReference(api).WaitFor(api);
+
+// Alternatively, name only: same selection, custom dashboard resource name.
+app.AddAndroidDevice("android-phone").WithReference(api).WaitFor(api);
+app.AddiOSDevice("ios-phone").WithReference(api).WaitFor(api);
+```
+
+The default names are `app-android-device` and `app-ios-device` for a project registered as `app`. Without an ID, the only eligible physical phone is selected automatically; multiple eligible phones prompt in the Aspire dashboard. No eligible phones, cancellation, or unavailable dashboard interaction when a choice is required stops startup safely. Android implicit selection is **USB-only** and excludes emulators and paired Wi-Fi targets. To use a paired Wi-Fi Android phone, pin its exact `adb devices` identifier with `deviceId:`. iOS implicit selection considers physical devices, not simulators.
+
+For multiple phone heads, give each head a distinct resource name. Pin an explicit ID to bind each head to a particular phone and bypass the picker. Keep machine-specific IDs in local AppHost configuration (for example, environment variables `Devices__AndroidSerial` and `Devices__iOSUdid`) rather than committing them:
+
+```csharp
+var androidSerial = builder.Configuration["Devices:AndroidSerial"]
+    ?? throw new InvalidOperationException("Configure Devices:AndroidSerial.");
+var iosUdid = builder.Configuration["Devices:iOSUdid"]
+    ?? throw new InvalidOperationException("Configure Devices:iOSUdid.");
+
+app.AddAndroidDevice(name: "android-phone", deviceId: androidSerial)
+    .WithReference(api).WaitFor(api);
+app.AddiOSDevice(name: "ios-phone", deviceId: iosUdid)
+    .WithReference(api).WaitFor(api);
+
+// To pin a phone while keeping the default resource name:
+// app.AddAndroidDevice(deviceId: androidSerial);
+// app.AddiOSDevice(deviceId: iosUdid);
+```
+
+Add only the heads you intend to use. Android requires the Android SDK and an authorized device listed by `adb devices`. Device launch must not use the emulator flag `AdbTarget=-e`.
+
+iOS requires macOS, Xcode, a paired and trusted phone with Developer Mode enabled, and valid signing/provisioning for the app and device. Use the physical hardware UDID shown by Xcode's Devices and Simulators window, not a simulator UDID. Simulator selection is separate: use `AddiOSSimulator().WithDevice(nameOrUdid)` to pin a simulator.
+
+Start each phone head explicitly in the dashboard. These heads are run-only and are excluded from deployment manifests. The phone build and baked environment are scoped to that head; two named heads can have different service references and environment without overwriting each other's settings. Ordinary IDE builds do not automatically consume a device head's environment.
+
+The phone must be able to reach the Uno dev server over the selected network or paired-device connection. USB or Wi-Fi deployment alone does not prove that connection works. Referenced loopback HTTP(S) services and OTLP go through the dev server relay; non-loopback services keep their direct addresses. Do not add a cleartext policy, an emulator flag or a loopback alias for this route. Keep the dev server enabled for relayed services: there is no direct loopback fallback. The [relay limits](#android-emulator) still apply, and host-side HTTPS does not encrypt an unencrypted dev server connection.
+
+Stopping the head or AppHost ends its launch tooling. It does **not** guarantee termination of the app on the physical phone; close it on the device when needed. Do not log secrets, tokens or environment values, and never put backend secrets into the inspectable client environment.
+
 ## Debugging the app
 
 The heads are processes the AppHost starts; your IDE does not attach to them. To debug the app, keep the AppHost running for the backend and start the app from your IDE:
 
 * **Desktop:** the app reads the address from the environment or from a `services` section, see below.
-* **WebAssembly, Android and iOS:** a Debug build reads the address the AppHost wrote, once the head has been started from the dashboard in this AppHost run. Stop the head, then start the app from your IDE.
+* **WebAssembly, Android emulator and iOS simulator:** a Debug build reads the address the AppHost wrote, once the head has been started from the dashboard in this AppHost run. Stop the head, then start the app from your IDE.
+
+Physical-device heads do not automatically inject their environment into ordinary IDE builds. Debugging a separately built phone app requires deliberate configuration for that app; Hot Reload connectivity is not debugger attachment.
 
 ## Running the app without the AppHost
 
@@ -296,7 +366,7 @@ Under the AppHost, the addresses Aspire passes for a service replace that servic
 
 ## Limits
 
-* Supported heads: desktop, WebAssembly, the Android emulator and the iOS simulator. There are no AppHost heads for Mac Catalyst, Windows (WinAppSDK) or physical phones. The HTTP relay itself has carried API requests on both Android and iOS phones in manual runs; the AppHost does not select, deploy to or stop those devices.
+* The head contract covers desktop, WebAssembly, the Android emulator, the iOS simulator and physical Android/iOS devices. There are no heads for Mac Catalyst or Windows (WinAppSDK). Device heads are run-only; stopping their launch tooling does not guarantee the app stops on physical hardware.
 * The AppHost API is experimental (`UNOASPIRE001`).
 
 ## Resilience

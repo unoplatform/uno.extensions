@@ -3,7 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 namespace Aspire.Hosting.ApplicationModel;
 
 /// <summary>
-/// The iOS head of an Uno Platform app, run on a booted simulator. Its environment is written into the app at build time.
+/// The iOS head of an Uno Platform app, run on a selected simulator. Its environment is written into the app at build time.
 /// </summary>
 [Experimental(UnoAppDiagnostics.ExperimentalId)]
 public sealed class UnoiOSSimulatorResource : UnoHeadResource
@@ -16,14 +16,9 @@ public sealed class UnoiOSSimulatorResource : UnoHeadResource
 	}
 
 	/// <summary>
-	/// The name or UDID of the simulator the head runs on, or <c>null</c> to use the one booted simulator.
+	/// The name or UDID of the simulator the head runs on, or <c>null</c> to select an available simulator at Start.
 	/// </summary>
 	public string? Device { get; internal set; }
-
-	/// <summary>
-	/// The UDID of the simulator of the current run: <see cref="Device"/>, else the one booted when the head started.
-	/// </summary>
-	internal string? SelectedDevice { get; set; }
 
 	/// <summary>
 	/// Records the app the head's run is about to launch, once its build succeeded.

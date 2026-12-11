@@ -37,6 +37,27 @@ public class Given_AndroidEmulatorHead
 	}
 
 	[TestMethod]
+	public async Task When_AnEmulatorIsPinned_Then_TheSdkAndAdbUseTheSameSerial()
+	{
+		var builder = _solution.CreateBuilder();
+		var head = _solution.AddAndroidEmulator(builder).WithDevice("emulator-5556");
+		var result = await ExecutionConfiguration.ResolveAsync(builder, head.Resource);
+		result.Arguments.Select(argument => argument.Value).Should().Contain("-p:Device=emulator-5556")
+			.And.Contain("-p:AdbTarget=-s emulator-5556").And.NotContain("-p:AdbTarget=-e");
+	}
+
+	[TestMethod]
+	[DataRow("5554")]
+	[DataRow("emulator-0")]
+	[DataRow("emulator-5554;foo")]
+	public void When_ThePinIsNotAnEmulatorSerial_Then_RegistrationFails(string device)
+	{
+		var head = _solution.AddAndroidEmulator(_solution.CreateBuilder());
+		Action configure = () => head.WithDevice(device);
+		configure.Should().Throw<ArgumentException>();
+	}
+
+	[TestMethod]
 	public async Task When_TheDevServerHasAPort_Then_TheDeployKeepsIt()
 	{
 		var builder = _solution.CreateBuilder(withDevServer: true);
@@ -193,7 +214,7 @@ public class Given_AndroidEmulatorHead
 			["Feature__Url"] = "https://localhost:5000/a%20b?q=abc",
 		}, []);
 
-		BakedEnvironment.ForAndroidEmulator(plan).Variables["FEATURE__URL"].Should().Be("https://api-https-0.uno-relay.invalid/a%20b?q=abc");
+		BakedEnvironment.ForAndroid(plan).Variables["FEATURE__URL"].Should().Be("https://api-https-0.uno-relay.invalid/a%20b?q=abc");
 	}
 
 	[TestMethod]
@@ -236,7 +257,7 @@ public class Given_AndroidEmulatorHead
 	{
 		var plan = new BakePlan(new Dictionary<string, string> { ["services__api__http__0"] = value }, []);
 
-		var planned = BakedEnvironment.ForAndroidEmulator(plan);
+		var planned = BakedEnvironment.ForAndroid(plan);
 
 		planned.Variables.Should().Equal(new Dictionary<string, string> { ["SERVICES__API__HTTP__0"] = expected });
 	}

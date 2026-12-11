@@ -12,4 +12,7 @@ public sealed class UnoAndroidEmulatorResource : UnoHeadResource
 		: base(name, project, "android")
 	{
 	}
+
+	/// <summary>A pinned running emulator serial, or <c>null</c> to select at Start.</summary>
+	public string? Device { get; internal set; }
 }

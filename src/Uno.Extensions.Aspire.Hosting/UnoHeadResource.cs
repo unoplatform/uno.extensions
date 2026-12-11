@@ -43,6 +43,15 @@ public abstract class UnoHeadResource : ExecutableResource
 	/// </summary>
 	public string? LaunchProfile { get; internal set; }
 
+	// Only assigned in pre-start, where DCP serializes launches for the same head.
+	internal string? SelectedDevice { get; set; }
+
+	internal async Task ResolveTargetAsync(Func<CancellationToken, Task<string>> select, CancellationToken cancellationToken)
+	{
+		SelectedDevice = null;
+		SelectedDevice = await select(cancellationToken).ConfigureAwait(false);
+	}
+
 	/// <summary>
 	/// What this run last wrote into the app, which the lease renewal writes again if a build removed it.
 	/// </summary>

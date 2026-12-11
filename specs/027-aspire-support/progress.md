@@ -128,3 +128,36 @@ Review: checked the report’s references against local source, upstream files a
 - [x] Verify client, hosting, and build-target behaviors.
 
 Review: the Android build-output regression failed with the old loopback address before the fix and passed with only relay placeholders and the relay id. Release suites: 126 client tests passed; 186 hosting tests passed, four skipped. The package-only Release build completed with 1,531 warnings and no errors; not a warning-free build. No new physical-device run was performed.
+
+## Physical Android and iOS heads (stacked on #3326)
+
+- [x] Add explicit physical targets without changing emulator or simulator selection.
+- [x] Scope build artifacts, relay leases and baked environment to each device head; verify simulator and ordinary IDE builds cannot consume phone values.
+- [x] Test CLI arguments, service/telemetry configuration, build/publish gates and error cases.
+- [x] Document pairing, signing, connectivity, shutdown behavior and verification limits; publish the stacked draft PR.
+
+Review: Release suites passed (230 hosting, four platform skips; 126 client). The package-only Release build had zero errors and 1,531 warnings, the same count as the parent control. Android ARM64 SDK smoke build included the isolated value in `__environment__.txt`. USB deployment, launch and in-app scoped environment passed on a Pixel and iPhone via each real pre-start event and resolved run command. A separate dashboard run verified both heads: backend GET and POST with per-device markers, structured OTLP logs, and GET/POST traces. Dashboard Stop ended each launcher with code 143; both apps continued running on hardware. See the [lot 8 verification boundaries](spec.md#physical-device-heads-lot-8) and [stacked draft PR](https://github.com/unoplatform/uno.extensions/pull/3337).
+
+## Align device registration with MAUI
+
+- [x] Cover parameterless, name-only and explicitly pinned device registrations.
+- [x] Make selection optional, keep physical and virtual targets distinct, and update examples.
+- [x] Verify both device paths on hardware and update the stacked PR.
+
+Review: The Release hosting suite passed 269 tests (four platform skips); the client suite passed 126. Package-only Release build: zero errors, 1,531 warnings, as on the parent. From the dashboard, name-only registrations selected the USB Pixel (with an emulator online) and the paired iPhone, without a prompt. The loopback-only backend received fresh marked GET/POST requests and matching bodies from both. Both resources emitted success logs and GET/POST traces. No Stop action was requested for this run.
+
+## Dashboard target selection for every mobile head
+
+- [x] Discover eligible Android/iOS targets separately for emulator, simulator and physical heads.
+- [x] Resolve at Start: honor a pin, auto-select one, prompt for multiple, stop on cancel, zero or invalid choice.
+- [x] Exercise dashboard choices, run the hosting regressions, document scope, and update #3337 without stopping the user's AppHost.
+
+Review: A separate Aspire 13.6.5 dashboard offered 36 real Xcode simulators. Cancel produced no build; selecting the second simulator passed its UDID through `Device` and `_DeviceName`. In the same harness, two authorized Android phone fixtures and two running emulator fixtures produced separate pickers; the selected second serial reached the guarded SDK build in each case. The probe intentionally stopped before deployment. Multiple physical iPhones and cold AVD boot were covered with deterministic discovery/tooling tests, not live hardware. The original dashboard and phone apps were not restarted.
+
+### Canceling a mobile Start
+
+- [x] Reproduce the resource state on cancellation and locate the Aspire lifecycle boundary.
+- [x] Distinguish a dismissed picker from discovery or build failure; keep Start available for a retry.
+- [x] Verify state and retry in a separate dashboard session before updating the PR.
+
+Review: The old DCP log showed `Failed to start resource` for `OperationCanceledException` after Cancel. Verified on Aspire 13.6.5 with the real command service, DCP, Xcode simulator discovery and scripted interaction answers: cancellation returned `Canceled`, the resource remained `NotStarted`, and the build marker was absent. A confirmed retry reached the guarded SDK build with two prompts total across both attempts. The separate headless dashboard run observed Not started; its full retry sequence was inconclusive because Fluent UI intermittently failed to focus the choice dialog. Start/Restart regressions passed; Release hosting tests: 316 passed, four platform skips. Incremental package-only Release build: no errors or warnings.
