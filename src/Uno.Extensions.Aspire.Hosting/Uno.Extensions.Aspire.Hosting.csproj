@@ -11,6 +11,10 @@
 
 	<ItemGroup>
 		<PackageReference Include="Aspire.Hosting" />
+		<!-- Aspire.Hosting 13.6.5 asks for System.Text.Json 10.0.14, which GHSA-jhxf-6qff-p2jg covers. Transitive pinning
+		     is off here, so the fixed version is referenced directly. NU1510: an SDK that prunes the package says the
+		     reference is not needed; an SDK that does not prune it (CI's) restores 10.0.14 without it. -->
+		<PackageReference Include="System.Text.Json" NoWarn="NU1510" />
 	</ItemGroup>
 
 	<ItemGroup>
