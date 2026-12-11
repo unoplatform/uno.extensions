@@ -3,10 +3,13 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
+using AspireE2E.Contracts;
 using Microsoft.Kiota.Abstractions;
 using Refit;
 
@@ -79,6 +82,14 @@ namespace AspireE2E.App
 
 	internal sealed class CheckFailedException(string message) : Exception(message);
 
+	// What the page shows: the progress of the battery, or the last heartbeat. The one that did not change is null.
+	internal sealed class ProbeStatusEventArgs(string? battery, string? heartbeat) : EventArgs
+	{
+		public string? Battery { get; } = battery;
+
+		public string? Heartbeat { get; } = heartbeat;
+	}
+
 	// Test-only: runs a battery of calls to the API through every kind of client the app has, reports what happened to the
 	// API (POST /e2e/report) and to the console, then keeps a heartbeat going so the test run can see the app alive.
 	internal static class Probe
@@ -101,15 +112,13 @@ namespace AspireE2E.App
 		// Test-only: the id of a check to fail on purpose, which proves that a failed check fails the test run.
 		private static string? FailCheck { get; } = Environment.GetEnvironmentVariable("E2E_FAIL_CHECK");
 
-		public static event Action<string?, string?>? StatusChanged;
+		public static event EventHandler<ProbeStatusEventArgs>? StatusChanged;
 
 		// The AppHost gives the relay id only to a head whose local services are placeholders.
 		private static bool Relayed => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("UNO_ASPIRE_HTTP_RELAY"));
 
 		// The iOS simulator head is given the http address only: the simulator does not trust the development certificate.
 		private static string ExpectedScheme => OperatingSystem.IsIOS() && !Relayed ? "http" : "https";
-
-		private sealed record TestResult(string Test, string Name, string Outcome, string Detail, double Seconds);
 
 		public static async Task RunForeverAsync(IHost host)
 		{
@@ -120,7 +129,7 @@ namespace AspireE2E.App
 				await RunBatteryAsync(host, ++run);
 
 				var n = 0;
-				var failures = new List<Dictionary<string, object>>();
+				var failures = new List<HeartbeatFailure>();
 				while (true)
 				{
 					await Task.Delay(3000);
@@ -129,45 +138,42 @@ namespace AspireE2E.App
 					try
 					{
 						CurrentTest.Value = "HB";
-						using var content = new StringContent(JsonSerializer.Serialize(new Dictionary<string, object> { ["failures"] = failures, ["label"] = BeatLabel() }), Encoding.UTF8, "application/json");
+						using var content = new StringContent(JsonSerializer.Serialize(new Heartbeat(failures, BeatLabel()), E2EJson.Default.Heartbeat), Encoding.UTF8, "application/json");
 						// POST: never retried, so a failure is one attempt and its duration is the relay's own.
 						using var response = await typed.PostAsync($"/e2e/heartbeat?head={Head}&n={n}", content);
 						response.EnsureSuccessStatusCode();
-						using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+						var reply = await JsonAsync(response, E2EJson.Default.HeartbeatReply);
 						if (failures.Count > 0)
 						{
 							Console.WriteLine($"E2E-HB|RECOVERED|n={n}|after {failures.Count} failed beats");
 						}
 
 						failures.Clear();
-						StatusChanged?.Invoke(null, $"{BeatLabel()} {n} ok in {watch.Elapsed.TotalSeconds:F2}s");
-						var command = json.RootElement.TryGetProperty("command", out var value) ? value.GetString() : null;
-						if (command == "rerun")
+						Status(heartbeat: $"{BeatLabel()} {n} ok in {watch.Elapsed.TotalSeconds:F2}s");
+						if (reply.Command == "rerun")
 						{
 							await RunBatteryAsync(host, ++run);
 						}
-						else if (command == "exit")
+						else if (reply.Command == "exit")
 						{
 							Application.Current.Exit();
 						}
 					}
 					catch (Exception exception)
 					{
-						var failure = new Dictionary<string, object>
-						{
-							["n"] = n,
-							["utc"] = DateTime.UtcNow.ToString("O"),
-							["seconds"] = Math.Round(watch.Elapsed.TotalSeconds, 2),
-							["type"] = exception.GetType().Name,
-							["message"] = Truncate(Flatten(exception), 300),
-						};
+						var failure = new HeartbeatFailure(
+							n,
+							DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+							Math.Round(watch.Elapsed.TotalSeconds, 2),
+							exception.GetType().Name,
+							Truncate(Flatten(exception), 300));
 						if (failures.Count < 200)
 						{
 							failures.Add(failure);
 						}
 
-						Console.WriteLine($"E2E-HB|FAIL|n={n}|{failure["seconds"]}s|{failure["type"]}|{failure["message"]}");
-						StatusChanged?.Invoke(null, $"heartbeat {n} FAILED in {watch.Elapsed.TotalSeconds:F2}s: {failure["type"]}");
+						Console.WriteLine($"E2E-HB|FAIL|n={n}|{failure.Seconds}s|{failure.Type}|{failure.Message}");
+						Status(heartbeat: $"heartbeat {n} FAILED in {watch.Elapsed.TotalSeconds:F2}s: {failure.Type}");
 					}
 					finally
 					{
@@ -183,7 +189,7 @@ namespace AspireE2E.App
 
 		private static async Task RunBatteryAsync(IHost host, int runId)
 		{
-			var results = new List<TestResult>();
+			var results = new List<CheckResult>();
 			var started = DateTime.UtcNow;
 			var total = Stopwatch.StartNew();
 			var typed = host.Services.GetRequiredService<ITypedApi>().Client;
@@ -196,7 +202,7 @@ namespace AspireE2E.App
 			var environment = host.Services.GetRequiredService<IHostEnvironment>().EnvironmentName;
 
 			Console.WriteLine($"E2E|START|run={runId}|head={Head}|relayed={Relayed}|environment={environment}|typedBase={typed.BaseAddress}");
-			StatusChanged?.Invoke($"run {runId}: waiting for the API", null);
+			Status(battery: $"run {runId}: waiting for the API");
 
 			Task Run(string id, string name, Func<Task<string>> test) => RunTestAsync(results, runId, id, name, test);
 
@@ -228,16 +234,16 @@ namespace AspireE2E.App
 			{
 				using var response = await typed.GetAsync("/e2e/echo/hello");
 				Check(response.StatusCode == HttpStatusCode.OK, $"status {(int)response.StatusCode}");
-				var echo = await JsonAsync(response);
-				var scheme = echo.GetProperty("scheme").GetString();
-				var hostName = echo.GetProperty("host").GetString() ?? "";
+				var echo = await EchoAsync(response);
+				var scheme = echo.Scheme;
+				var hostName = echo.Host ?? "";
 				Check(scheme == ExpectedScheme, $"the API saw scheme '{scheme}', expected {ExpectedScheme}");
 				Check(hostName.StartsWith("localhost:", StringComparison.Ordinal), $"the API saw host '{hostName}'");
 				Check(response.Headers.TryGetValues("X-Reply", out var reply) && reply.Single() == "one", "X-Reply missing");
 				var multi = response.Headers.TryGetValues("X-Reply-Multi", out var values) ? string.Join(",", values).Replace(" ", "") : "";
 				Check(multi == "a,b", $"X-Reply-Multi is '{multi}'");
 				Check(response.RequestMessage?.RequestUri is not null, "no request message on the response");
-				return $"scheme={scheme} host={hostName} protocol={echo.GetProperty("protocol").GetString()} requestUri={response.RequestMessage!.RequestUri} version={response.Version}";
+				return $"scheme={scheme} host={hostName} protocol={echo.Protocol} requestUri={response.RequestMessage!.RequestUri} version={response.Version}";
 			});
 
 			await Run("T02", "POST JSON with non-ASCII text", async () =>
@@ -245,11 +251,11 @@ namespace AspireE2E.App
 				const string body = "{\"name\":\"héllo wörld ✓ 日本\",\"n\":42}";
 				using var content = new StringContent(body, Encoding.UTF8, "application/json");
 				using var response = await typed.PostAsync("/e2e/echo/post", content);
-				var echo = await JsonAsync(response);
-				Check(echo.GetProperty("method").GetString() == "POST", "method");
-				Check(echo.GetProperty("bodyText").GetString() == body, $"body came back as '{echo.GetProperty("bodyText").GetString()}'");
-				Check((echo.GetProperty("contentType").GetString() ?? "").StartsWith("application/json", StringComparison.Ordinal), "content type");
-				return $"bodyLength={echo.GetProperty("bodyLength").GetInt32()} contentType={echo.GetProperty("contentType").GetString()}";
+				var echo = await EchoAsync(response);
+				Check(echo.Method == "POST", "method");
+				Check(echo.BodyText == body, $"body came back as '{echo.BodyText}'");
+				Check((echo.ContentType ?? "").StartsWith("application/json", StringComparison.Ordinal), "content type");
+				return $"bodyLength={echo.BodyLength} contentType={echo.ContentType}";
 			});
 
 			await Run("T03", "PUT, PATCH, DELETE", async () =>
@@ -258,9 +264,9 @@ namespace AspireE2E.App
 				{
 					using var request = new HttpRequestMessage(method, "/e2e/echo/method") { Content = new StringContent($"body of {method}", Encoding.UTF8, "text/plain") };
 					using var response = await typed.SendAsync(request);
-					var echo = await JsonAsync(response);
-					Check(echo.GetProperty("method").GetString() == method.Method, $"{method} arrived as {echo.GetProperty("method").GetString()}");
-					Check(echo.GetProperty("bodyText").GetString() == $"body of {method}", $"{method} body");
+					var echo = await EchoAsync(response);
+					Check(echo.Method == method.Method, $"{method} arrived as {echo.Method}");
+					Check(echo.BodyText == $"body of {method}", $"{method} body");
 				}
 
 				return "all three echoed with their bodies";
@@ -283,8 +289,8 @@ namespace AspireE2E.App
 			{
 				const string target = "/e2e/echo/a%20b/c%2Fd?x=1&y=%C3%A9&z=a+b&empty=&q=%3F%26%3D";
 				using var response = await typed.GetAsync(target);
-				var echo = await JsonAsync(response);
-				var seen = echo.GetProperty("rawTarget").GetString();
+				var echo = await EchoAsync(response);
+				var seen = echo.RawTarget;
 				Check(seen == target, $"the API saw '{seen}'");
 				return seen!;
 			});
@@ -297,8 +303,8 @@ namespace AspireE2E.App
 				request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "e2e-token-123");
 				request.Headers.AcceptLanguage.ParseAdd("fr-CA");
 				using var response = await typed.SendAsync(request);
-				var headers = (await JsonAsync(response)).GetProperty("headers");
-				string Header(string name) => headers.EnumerateObject().Where(header => string.Equals(header.Name, name, StringComparison.OrdinalIgnoreCase)).Select(header => string.Join(",", header.Value.EnumerateArray().Select(item => item.GetString())).Replace(" ", "")).FirstOrDefault() ?? "(none)";
+				var echo = await EchoAsync(response);
+				string Header(string name) => RequestHeader(echo, name) ?? "(none)";
 				Check(Header("X-E2E-Custom") == "v1", $"X-E2E-Custom={Header("X-E2E-Custom")}");
 				Check(Header("X-E2E-Multi") == "m1,m2", $"X-E2E-Multi={Header("X-E2E-Multi")}");
 				Check(Header("Authorization") == "Bearere2e-token-123", $"Authorization={Header("Authorization")}");
@@ -356,8 +362,8 @@ namespace AspireE2E.App
 				Check(location is { IsAbsoluteUri: true } && location.Host.EndsWith(".uno-relay.invalid", StringComparison.Ordinal), $"Location is '{location}'");
 				Check(location!.AbsolutePath == "/e2e/echo/redirected", $"Location path is '{location.AbsolutePath}'");
 				using var followed = await typed.GetAsync(location);
-				var echo = await JsonAsync(followed);
-				Check(followed.StatusCode == HttpStatusCode.OK && echo.GetProperty("path").GetString() == "/e2e/echo/redirected", "following the placeholder failed");
+				var echo = await EchoAsync(followed);
+				Check(followed.StatusCode == HttpStatusCode.OK && echo.Path == "/e2e/echo/redirected", "following the placeholder failed");
 				return $"302 Location={location}; followed by hand: 200";
 			});
 
@@ -407,17 +413,17 @@ namespace AspireE2E.App
 			await Run("T14", "plain IHttpClientFactory client", async () =>
 			{
 				using var response = await raw.GetAsync("/e2e/echo/raw");
-				var echo = await JsonAsync(response);
-				Check(echo.GetProperty("scheme").GetString() == ExpectedScheme, $"scheme {echo.GetProperty("scheme").GetString()}");
-				return $"host={echo.GetProperty("host").GetString()}";
+				var echo = await EchoAsync(response);
+				Check(echo.Scheme == ExpectedScheme, $"scheme {echo.Scheme}");
+				return $"host={echo.Host}";
 			});
 
 			await Run("T15", "http-only logical address (http://api)", async () =>
 			{
 				using var response = await rawHttp.GetAsync("/e2e/echo/http-only");
-				var echo = await JsonAsync(response);
-				Check(echo.GetProperty("scheme").GetString() == "http", $"scheme {echo.GetProperty("scheme").GetString()}");
-				return $"host={echo.GetProperty("host").GetString()} requestUri={response.RequestMessage?.RequestUri}";
+				var echo = await EchoAsync(response);
+				Check(echo.Scheme == "http", $"scheme {echo.Scheme}");
+				return $"host={echo.Host} requestUri={response.RequestMessage?.RequestUri}";
 			});
 
 			await Run("T16", "1 MB download", () => DownloadAsync(typed, Megabyte, HttpMethod.Get));
@@ -495,20 +501,20 @@ namespace AspireE2E.App
 				using var content = new StreamContent(new ForwardOnlyStream(bytes));
 				content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
 				using var response = await typed.PostAsync("/e2e/hash", content);
-				var json = await JsonAsync(response);
-				Check(json.GetProperty("sha256").GetString() == Sha(bytes), $"the API got {json.GetProperty("length").GetInt32()} bytes with another hash");
-				return $"length={json.GetProperty("length").GetInt32()} apiSawContentLength={json.GetProperty("hasContentLength").GetBoolean()}";
+				var hashed = await JsonAsync(response, E2EJson.Default.Hashed);
+				Check(hashed.Sha256 == Sha(bytes), $"the API got {hashed.Length} bytes with another hash");
+				return $"length={hashed.Length} apiSawContentLength={hashed.HasContentLength}";
 			});
 
 			await Run("T25", "empty POST bodies", async () =>
 			{
 				using var none = await typed.PostAsync("/e2e/echo/empty", null);
-				var first = await JsonAsync(none);
-				Check(first.GetProperty("bodyLength").GetInt32() == 0 && first.GetProperty("method").GetString() == "POST", "no content");
+				var first = await EchoAsync(none);
+				Check(first.BodyLength == 0 && first.Method == "POST", "no content");
 				using var empty = await typed.PostAsync("/e2e/echo/empty", new StringContent("", Encoding.UTF8, "text/plain"));
-				var second = await JsonAsync(empty);
-				Check(second.GetProperty("bodyLength").GetInt32() == 0, "empty content");
-				return $"contentType of the empty content at the API: {second.GetProperty("contentType").GetString() ?? "(none)"}";
+				var second = await EchoAsync(empty);
+				Check(second.BodyLength == 0, "empty content");
+				return $"contentType of the empty content at the API: {second.ContentType ?? "(none)"}";
 			});
 
 			await Run("T26", "content headers, binary body and 304", async () =>
@@ -553,7 +559,7 @@ namespace AspireE2E.App
 				var answers = await Task.WhenAll(ids.Select(async id =>
 				{
 					using var response = await typed.GetAsync($"/e2e/delay?ms=600&id={id}");
-					return (await JsonAsync(response)).GetProperty("id").GetString();
+					return (await JsonAsync(response, E2EJson.Default.Delayed)).Id;
 				}));
 				Check(answers.SequenceEqual(ids), "an answer went to the wrong request");
 				Check(watch.Elapsed < TimeSpan.FromSeconds(8), $"took {watch.Elapsed.TotalSeconds:F1}s: not in parallel");
@@ -653,8 +659,7 @@ namespace AspireE2E.App
 			await Run("T33", "trace context", async () =>
 			{
 				using var response = await typed.GetAsync("/e2e/echo/trace");
-				var headers = (await JsonAsync(response)).GetProperty("headers");
-				var traceParent = headers.TryGetProperty("traceparent", out var value) ? value[0].GetString() ?? "" : "";
+				var traceParent = RequestHeader(await EchoAsync(response), "traceparent") ?? "";
 				var parts = traceParent.Split('-');
 				if (parts.Length != 4 || parts[1].Length != 32)
 				{
@@ -724,7 +729,7 @@ namespace AspireE2E.App
 					using var request = new HttpRequestMessage(HttpMethod.Get, "/e2e/echo/host");
 					request.Headers.Host = "evil.example";
 					using var response = await typed.SendAsync(request);
-					var seen = (await JsonAsync(response)).GetProperty("host").GetString() ?? "";
+					var seen = (await EchoAsync(response)).Host ?? "";
 					Check(seen.StartsWith("localhost:", StringComparison.Ordinal), $"the API saw Host '{seen}'");
 					return $"the API saw Host '{seen}'";
 				});
@@ -807,38 +812,29 @@ namespace AspireE2E.App
 			}
 
 			var passed = results.Count(result => result.Outcome == "PASS");
-			var failed = results.Where(result => result.Outcome == "FAIL").Select(result => result.Test).ToArray();
+			var failed = results.Where(result => result.Outcome == "FAIL").Select(result => result.Id).ToArray();
 			var summary = $"run {runId} on {Head}: {passed} passed, {failed.Length} failed{(failed.Length > 0 ? $" ({string.Join(",", failed)})" : "")}, {results.Count(result => result.Outcome == "NA")} n/a in {total.Elapsed.TotalSeconds:F0}s";
 			Console.WriteLine($"E2E|SUMMARY|{summary}");
-			StatusChanged?.Invoke(summary, null);
+			Status(battery: summary);
 
 			try
 			{
 				CurrentTest.Value = "REPORT";
-				var report = new Dictionary<string, object>
-				{
-					["head"] = Head,
-					["run"] = runId,
-					["relayed"] = Relayed,
-					["environment"] = environment,
-					["startedUtc"] = started.ToString("O"),
-					["seconds"] = Math.Round(total.Elapsed.TotalSeconds, 1),
-					["passed"] = passed,
-					["failed"] = failed,
-					["runtime"] = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
-					["os"] = System.Runtime.InteropServices.RuntimeInformation.OSDescription,
-					["processId"] = Environment.ProcessId,
-					["variables"] = Variables(),
-					["results"] = results.Select(result => new Dictionary<string, object>
-					{
-						["id"] = result.Test,
-						["name"] = result.Name,
-						["outcome"] = result.Outcome,
-						["seconds"] = result.Seconds,
-						["detail"] = result.Detail,
-					}).ToArray(),
-				};
-				var json = JsonSerializer.Serialize(report);
+				var report = new ProbeReport(
+					Head,
+					runId,
+					Relayed,
+					environment,
+					started.ToString("O", CultureInfo.InvariantCulture),
+					Math.Round(total.Elapsed.TotalSeconds, 1),
+					passed,
+					failed,
+					RuntimeInformation.FrameworkDescription,
+					RuntimeInformation.OSDescription,
+					Environment.ProcessId,
+					Variables(),
+					[.. results]);
+				var json = JsonSerializer.Serialize(report, E2EJson.Default.ProbeReport);
 
 				// A POST is not retried by the client, and a circuit breaker the battery opened closes again in seconds:
 				// the report is what the test run reads, so it is sent again rather than lost.
@@ -869,7 +865,7 @@ namespace AspireE2E.App
 			}
 		}
 
-		private static async Task RunTestAsync(List<TestResult> results, int runId, string id, string name, Func<Task<string>> test)
+		private static async Task RunTestAsync(List<CheckResult> results, int runId, string id, string name, Func<Task<string>> test)
 		{
 			var watch = Stopwatch.StartNew();
 			CurrentTest.Value = id;
@@ -890,10 +886,10 @@ namespace AspireE2E.App
 				CurrentTest.Value = null;
 			}
 
-			var result = new TestResult(id, name, outcome, Truncate(detail, 700), Math.Round(watch.Elapsed.TotalSeconds, 2));
+			var result = new CheckResult(id, name, outcome, Math.Round(watch.Elapsed.TotalSeconds, 2), Truncate(detail, 700));
 			results.Add(result);
 			Console.WriteLine($"E2E|{id}|{outcome}|{result.Seconds}s|{name}|{result.Detail}");
-			StatusChanged?.Invoke($"run {runId}: {results.Count} done, {results.Count(item => item.Outcome == "FAIL")} failed (last {id})", null);
+			Status(battery: $"run {runId}: {results.Count} done, {results.Count(item => item.Outcome == "FAIL")} failed (last {id})");
 		}
 
 		private static async Task<string> DownloadAsync(HttpClient client, int size, HttpMethod method)
@@ -916,9 +912,9 @@ namespace AspireE2E.App
 			content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
 			using var response = await client.PostAsync("/e2e/hash", content);
 			response.EnsureSuccessStatusCode();
-			var json = await JsonAsync(response);
-			Check(json.GetProperty("length").GetInt32() == size, $"the API got {json.GetProperty("length").GetInt32()} bytes of {size}");
-			Check(json.GetProperty("sha256").GetString() == Sha(bytes), "the bytes differ at the API");
+			var hashed = await JsonAsync(response, E2EJson.Default.Hashed);
+			Check(hashed.Length == size, $"the API got {hashed.Length} bytes of {size}");
+			Check(hashed.Sha256 == Sha(bytes), "the bytes differ at the API");
 			return $"{size} bytes identical at the API in {watch.Elapsed.TotalSeconds:F1}s";
 		}
 
@@ -929,7 +925,7 @@ namespace AspireE2E.App
 			while (watch.Elapsed < wait)
 			{
 				var state = await StateAsync(client);
-				if (state.GetProperty("aborted").EnumerateArray().Any(item => item.GetString() == id))
+				if (state.Aborted.Contains(id))
 				{
 					return watch.Elapsed.TotalSeconds;
 				}
@@ -975,39 +971,43 @@ namespace AspireE2E.App
 			return null;
 		}
 
-		private static async Task<JsonElement> StateAsync(HttpClient client)
+		private static async Task<ApiState> StateAsync(HttpClient client)
 		{
 			using var response = await client.GetAsync($"/e2e/state?head={Head}");
-			return await JsonAsync(response);
+			return await JsonAsync(response, E2EJson.Default.ApiState);
 		}
 
-		private static int Hits(JsonElement state, string test, string method)
+		private static int Hits(ApiState state, string test, string method)
 		{
-			var count = 0;
-			foreach (var entry in state.GetProperty("hitCounts").EnumerateObject())
-			{
-				if (entry.Name.StartsWith($"{Head}|{test}|{method}|", StringComparison.Ordinal))
-				{
-					count += entry.Value.GetInt32();
-				}
-			}
-
-			return count;
+			var prefix = $"{Head}|{test}|{method}|";
+			return state.HitCounts.Where(entry => entry.Key.StartsWith(prefix, StringComparison.Ordinal)).Sum(entry => entry.Value);
 		}
 
-		private static async Task<JsonElement> JsonAsync(HttpResponseMessage response)
+		private static Task<Echo> EchoAsync(HttpResponseMessage response) => JsonAsync(response, E2EJson.Default.Echo);
+
+		private static async Task<T> JsonAsync<T>(HttpResponseMessage response, JsonTypeInfo<T> type)
+			where T : class
 		{
 			var text = await response.Content.ReadAsStringAsync();
 			try
 			{
-				using var document = JsonDocument.Parse(text);
-				return document.RootElement.Clone();
+				return JsonSerializer.Deserialize(text, type) ?? throw new JsonException("the body is the JSON null");
 			}
 			catch (JsonException)
 			{
-				throw new CheckFailedException($"status {(int)response.StatusCode} with a body that is not JSON: '{Truncate(text, 200)}'");
+				throw new CheckFailedException($"status {(int)response.StatusCode} with a body that is not the expected JSON: '{Truncate(text, 200)}'");
 			}
 		}
+
+		// A request header as the API saw it, its values joined; null when it did not arrive.
+		private static string? RequestHeader(Echo echo, string name) =>
+			echo.Headers
+				.Where(header => string.Equals(header.Key, name, StringComparison.OrdinalIgnoreCase))
+				.Select(header => string.Join(",", header.Value).Replace(" ", "", StringComparison.Ordinal))
+				.FirstOrDefault();
+
+		private static void Status(string? battery = null, string? heartbeat = null) =>
+			StatusChanged?.Invoke(null, new ProbeStatusEventArgs(battery, heartbeat));
 
 		// The same bytes as the API's E2EApi.Pattern.
 		private static byte[] Pattern(int size, int seed)

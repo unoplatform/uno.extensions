@@ -3,8 +3,7 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
-using System.Text.Json.Nodes;
+using AspireE2E.Contracts;
 using Microsoft.AspNetCore.Http.Features;
 
 namespace AspireE2E.Api;
@@ -12,12 +11,10 @@ namespace AspireE2E.Api;
 // Test-only endpoints for the end-to-end test of Uno.Extensions.Aspire: every hit is recorded with what the API saw.
 internal static class E2EApi
 {
-	private sealed record Hit(int Seq, DateTime Utc, string Head, string Test, string Method, string Scheme, string Host, string Protocol, string Path, string Query, bool HasTraceParent, string? TraceParent);
-
 	private static int _seq;
 	private static readonly ConcurrentQueue<Hit> Hits = new();
-	private static readonly ConcurrentDictionary<string, JsonNode?> Reports = new();
-	private static readonly ConcurrentDictionary<string, JsonObject> Heartbeats = new();
+	private static readonly ConcurrentDictionary<string, ProbeReport> Reports = new();
+	private static readonly ConcurrentDictionary<string, HeartbeatState> Heartbeats = new();
 	private static readonly ConcurrentDictionary<string, ConcurrentQueue<string>> Commands = new();
 	private static readonly ConcurrentQueue<string> Aborted = new();
 	private static readonly ConcurrentQueue<string> Completed = new();
@@ -87,23 +84,22 @@ internal static class E2EApi
 			await request.Body.CopyToAsync(buffer, context.RequestAborted);
 			var body = buffer.ToArray();
 			var isText = (request.ContentType ?? "").Contains("json") || (request.ContentType ?? "").Contains("text");
-			await context.Response.WriteAsJsonAsync(new
-			{
-				method = request.Method,
-				scheme = request.Scheme,
-				host = request.Host.Value,
-				protocol = request.Protocol,
-				rawTarget = context.Features.Get<IHttpRequestFeature>()?.RawTarget,
-				path = request.Path.Value,
-				query = request.QueryString.Value,
-				headers = request.Headers.ToDictionary(header => header.Key, header => header.Value.ToArray()),
-				bodyLength = body.Length,
-				bodySha256 = Sha(body),
-				bodyText = isText && body.Length < 8192 ? Encoding.UTF8.GetString(body) : null,
-				contentType = request.ContentType,
-				hasContentLength = request.ContentLength is not null,
-				transferEncoding = request.Headers.TransferEncoding.ToString(),
-			}, context.RequestAborted);
+			var echo = new Echo(
+				request.Method,
+				request.Scheme,
+				request.Host.Value,
+				request.Protocol,
+				context.Features.Get<IHttpRequestFeature>()?.RawTarget,
+				request.Path.Value,
+				request.QueryString.Value,
+				request.Headers.ToDictionary(header => header.Key, header => header.Value.Select(value => value ?? "").ToArray()),
+				body.Length,
+				Sha(body),
+				isText && body.Length < 8192 ? Encoding.UTF8.GetString(body) : null,
+				request.ContentType,
+				request.ContentLength is not null,
+				request.Headers.TransferEncoding.ToString());
+			await context.Response.WriteAsJsonAsync(echo, E2EJson.Default.Echo, cancellationToken: context.RequestAborted);
 		});
 
 		app.MapMethods("/e2e/status/{code:int}", ["GET", "POST", "PUT", "DELETE"], async (int code, HttpContext context) =>
@@ -137,7 +133,7 @@ internal static class E2EApi
 			using var buffer = new MemoryStream();
 			await context.Request.Body.CopyToAsync(buffer, context.RequestAborted);
 			var body = buffer.ToArray();
-			return Results.Json(new { length = body.Length, sha256 = Sha(body), contentType = context.Request.ContentType, hasContentLength = context.Request.ContentLength is not null });
+			return Results.Json(new Hashed(body.Length, Sha(body), context.Request.ContentType, context.Request.ContentLength is not null), E2EJson.Default.Hashed);
 		});
 
 		// Always gzip, whatever Accept-Encoding says: whoever makes the call has to decompress it.
@@ -169,7 +165,7 @@ internal static class E2EApi
 			}
 
 			Completed.Enqueue(id ?? "?");
-			return Results.Json(new { id, ms });
+			return Results.Json(new Delayed(id, ms), E2EJson.Default.Delayed);
 		});
 
 		// No Content-Length: chunks sent over time, then the end.
@@ -221,35 +217,30 @@ internal static class E2EApi
 
 		app.MapPost("/e2e/report", async (HttpContext context, string head) =>
 		{
-			Reports[head] = await JsonNode.ParseAsync(context.Request.Body);
+			if (await context.Request.ReadFromJsonAsync(E2EJson.Default.ProbeReport, context.RequestAborted) is not { } report)
+			{
+				return Results.BadRequest("no report in the body");
+			}
+
+			Reports[head] = report;
 			return Results.NoContent();
 		});
 
 		// The app's heartbeat: carries the failures since its last success, and takes the next command for the head.
 		app.MapPost("/e2e/heartbeat", async (HttpContext context, string head, int n) =>
 		{
-			var body = await JsonNode.ParseAsync(context.Request.Body) as JsonObject ?? [];
-			body["n"] = n;
-			body["utc"] = DateTime.UtcNow.ToString("O");
-			if (Heartbeats.TryGetValue(head, out var previous) && previous["allFailures"] is JsonArray all)
+			if (await context.Request.ReadFromJsonAsync(E2EJson.Default.Heartbeat, context.RequestAborted) is not { } beat)
 			{
-				previous.Remove("allFailures");
-				body["allFailures"] = all;
+				return Results.BadRequest("no heartbeat in the body");
 			}
 
-			var failures = body["allFailures"] as JsonArray ?? [];
-			body["allFailures"] = failures;
-			if (body["failures"] is JsonArray fresh)
-			{
-				foreach (var failure in fresh)
-				{
-					failures.Add(failure?.DeepClone());
-				}
-			}
-
-			Heartbeats[head] = body;
+			var utc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+			Heartbeats.AddOrUpdate(
+				head,
+				_ => new HeartbeatState(n, utc, beat.Label, beat.Failures, beat.Failures),
+				(_, previous) => new HeartbeatState(n, utc, beat.Label, beat.Failures, [.. previous.AllFailures, .. beat.Failures]));
 			var command = Commands.TryGetValue(head, out var queue) && queue.TryDequeue(out var next) ? next : null;
-			return Results.Json(new { command });
+			return Results.Json(new HeartbeatReply(command), E2EJson.Default.HeartbeatReply);
 		});
 
 		app.MapPost("/e2e/command", (string head, string cmd) =>
@@ -258,20 +249,20 @@ internal static class E2EApi
 			return Results.NoContent();
 		});
 
-		app.MapGet("/e2e/state", (string? head, bool? hits) => Results.Json(new
-		{
-			reports = Reports.Where(report => head is null || report.Key == head).ToDictionary(report => report.Key, report => report.Value),
-			heartbeats = Heartbeats.Where(beat => head is null || beat.Key == head).ToDictionary(beat => beat.Key, beat => (JsonNode?)beat.Value.DeepClone()),
-			processes = Processes.Where(process => head is null || process.Key == head).ToDictionary(process => process.Key, process => process.Value),
-			apiProcess = Environment.ProcessId,
-			aborted = Aborted.ToArray(),
-			completed = Completed.Count,
-			hitCounts = Hits.Where(hit => head is null || hit.Head == head)
-				.GroupBy(hit => $"{hit.Head}|{hit.Test}|{hit.Method}|{hit.Scheme}|{hit.Host}|{hit.Protocol}|trace={hit.HasTraceParent}")
-				.OrderBy(group => group.Key)
-				.ToDictionary(group => group.Key, group => group.Count()),
-			hits = hits == true ? Hits.Where(hit => head is null || hit.Head == head).ToArray() : null,
-		}, new JsonSerializerOptions { WriteIndented = true }));
+		app.MapGet("/e2e/state", (string? head, bool? hits) => Results.Json(
+			new ApiState(
+				Reports.Where(report => head is null || report.Key == head).ToDictionary(report => report.Key, report => report.Value),
+				Heartbeats.Where(beat => head is null || beat.Key == head).ToDictionary(beat => beat.Key, beat => beat.Value),
+				Processes.Where(process => head is null || process.Key == head).ToDictionary(process => process.Key, process => process.Value),
+				Environment.ProcessId,
+				Aborted.ToArray(),
+				Completed.Count,
+				Hits.Where(hit => head is null || hit.Head == head)
+					.GroupBy(hit => $"{hit.Head}|{hit.Test}|{hit.Method}|{hit.Scheme}|{hit.Host}|{hit.Protocol}|trace={hit.HasTraceParent}")
+					.OrderBy(group => group.Key)
+					.ToDictionary(group => group.Key, group => group.Count()),
+				hits == true ? Hits.Where(hit => head is null || hit.Head == head).ToArray() : null),
+			E2EJson.Default.ApiState));
 
 		app.MapPost("/e2e/reset", () =>
 		{
