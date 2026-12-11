@@ -1,0 +1,26 @@
+<Project Sdk="Aspire.AppHost.Sdk/17.0.0">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <!-- The Aspire SDK adds its own package references: kept out of the sample's central package management. -->
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <!--
+      UNOASPIRE001: AddUnoProject is experimental.
+      ASPIRE012: Aspire 17 deprecates the Aspire.AppHost.Sdk. It is kept: it is the form the manual runs of the
+      packages used, and the only one Aspire 13 has, the version the hosting package is built against.
+    -->
+    <NoWarn>$(NoWarn);UNOASPIRE001;ASPIRE012</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting.AppHost" Version="17.0.0" />
+    <PackageReference Include="Uno.Extensions.Aspire.Hosting" Version="$(AspireE2EPackageVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- No ProjectReference to the Uno app: AddUnoProject takes its path. -->
+    <ProjectReference Include="..\AspireE2E.Api\AspireE2E.Api.csproj" />
+  </ItemGroup>
+
+</Project>

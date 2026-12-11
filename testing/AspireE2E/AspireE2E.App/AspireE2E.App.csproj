@@ -1,0 +1,32 @@
+<Project Sdk="Uno.Sdk.Private">
+  <PropertyGroup>
+    <!-- One target framework per head the AppHost can start. The desktop head is the only one so far. -->
+    <TargetFrameworks>net10.0-desktop</TargetFrameworks>
+
+    <OutputType>Exe</OutputType>
+    <!-- EXTEXP0001: RemoveAllResilienceHandlers, for the client that measures the relay's own limits. -->
+    <NoWarn>$(NoWarn);EXTEXP0001</NoWarn>
+    <UnoSingleProject>true</UnoSingleProject>
+
+    <ApplicationTitle>AspireE2E</ApplicationTitle>
+    <ApplicationId>uno.extensions.aspiree2e</ApplicationId>
+    <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationPublisher>Uno Platform</ApplicationPublisher>
+    <Description>Probe app of the Uno.Extensions.Aspire end-to-end test.</Description>
+
+    <UnoFeatures>
+      Hosting;
+      Logging;
+      Configuration;
+      HttpKiota;
+      HttpRefit;
+      Serialization;
+    </UnoFeatures>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Uno.Extensions.Aspire" />
+  </ItemGroup>
+
+</Project>

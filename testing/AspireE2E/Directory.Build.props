@@ -1,0 +1,30 @@
+<Project>
+	<Import Project="..\..\Directory.Build.props" />
+
+	<PropertyGroup>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<LangVersion>latest</LangVersion>
+		<TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+		<ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+		<!--
+			NU1507: several package sources with central package management and no source mapping
+			NETSDK1201: a runtime identifier does not make the app self-contained
+		-->
+		<NoWarn>$(NoWarn);NU1507;NETSDK1201</NoWarn>
+	</PropertyGroup>
+
+	<!--
+		This sample tests the packages, not the projects: the dev server add-in and the buildTransitive files exist in the
+		package only. build/test-scripts/aspire-e2e.py writes PackedPackages.props with the version under test and the folder
+		that holds it. A file and not a command-line property: the AppHost builds the app itself, and the dev server loads it
+		in its own workspace, and neither sees the properties of another command line.
+	-->
+	<Import Project="PackedPackages.props" Condition="Exists('PackedPackages.props')" />
+
+	<PropertyGroup Condition="'$(AspireE2EPackageVersion)' != ''">
+		<!-- The Uno.Sdk takes the version of every Uno.Extensions package the UnoFeatures add from this property. -->
+		<UnoExtensionsVersion>$(AspireE2EPackageVersion)</UnoExtensionsVersion>
+		<RestoreAdditionalProjectSources>$(RestoreAdditionalProjectSources);$(AspireE2EPackageSource)</RestoreAdditionalProjectSources>
+	</PropertyGroup>
+</Project>

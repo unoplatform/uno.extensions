@@ -1,0 +1,1084 @@
+using System.Collections;
+using System.Diagnostics;
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.Kiota.Abstractions;
+using Refit;
+
+namespace AspireE2E.App.Client
+{
+	public partial class WeatherServiceClient
+	{
+		internal IRequestAdapter Adapter => RequestAdapter;
+	}
+}
+
+namespace AspireE2E.App
+{
+	public interface ITypedApi
+	{
+		HttpClient Client { get; }
+	}
+
+	public sealed class TypedApi(HttpClient client) : ITypedApi
+	{
+		public HttpClient Client => client;
+	}
+
+	public sealed class EchoDto
+	{
+		[JsonPropertyName("method")] public string? Method { get; set; }
+		[JsonPropertyName("scheme")] public string? Scheme { get; set; }
+		[JsonPropertyName("host")] public string? Host { get; set; }
+		[JsonPropertyName("bodyText")] public string? BodyText { get; set; }
+		[JsonPropertyName("bodyLength")] public int BodyLength { get; set; }
+	}
+
+	public sealed class PostDto
+	{
+		[JsonPropertyName("name")] public string? Name { get; set; }
+	}
+
+	public interface IProbeRefitApi
+	{
+		[Get("/e2e/echo/{name}")]
+		Task<EchoDto> EchoAsync(string name, CancellationToken cancellationToken);
+
+		[Post("/e2e/echo/refit-post")]
+		Task<EchoDto> PostAsync([Body] PostDto body, CancellationToken cancellationToken);
+	}
+
+	// Tags each request with the head and the test that made it, so the API can count hits per test.
+	internal sealed class E2EHeaderHandler : DelegatingHandler
+	{
+		protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+		{
+			if (!request.Headers.Contains("X-E2E-Head"))
+			{
+				request.Headers.TryAddWithoutValidation("X-E2E-Head", Probe.Head);
+			}
+
+			if (!request.Headers.Contains("X-E2E-Process"))
+			{
+				request.Headers.TryAddWithoutValidation("X-E2E-Process", Probe.ProcessId);
+			}
+
+			if (Probe.CurrentTest.Value is { } test && !request.Headers.Contains("X-E2E-Test"))
+			{
+				request.Headers.TryAddWithoutValidation("X-E2E-Test", test);
+			}
+
+			return base.SendAsync(request, cancellationToken);
+		}
+	}
+
+	internal sealed class CheckFailedException(string message) : Exception(message);
+
+	// Test-only: runs a battery of calls to the API through every kind of client the app has, reports what happened to the
+	// API (POST /e2e/report) and to the console, then keeps a heartbeat going so the test run can see the app alive.
+	internal static class Probe
+	{
+		private const int Megabyte = 1024 * 1024;
+
+		// Longer together than the 5 s a circuit breaker stays open.
+		private const int ReportAttempts = 5;
+		private static readonly TimeSpan ReportRetryDelay = TimeSpan.FromSeconds(6);
+
+		public static readonly AsyncLocal<string?> CurrentTest = new();
+
+		// An iOS app with a relay id runs on a device: the simulator head calls the API directly.
+		public static string Head { get; } =
+			OperatingSystem.IsAndroid() ? "android" : OperatingSystem.IsBrowser() ? "wasm" : OperatingSystem.IsIOS() ? (Relayed ? "ios-device" : "ios") : "desktop";
+
+		// The app's process, which the test script checks is gone once its head stops.
+		public static string ProcessId { get; } = Environment.ProcessId.ToString(CultureInfo.InvariantCulture);
+
+		// Test-only: the id of a check to fail on purpose, which proves that a failed check fails the test run.
+		private static string? FailCheck { get; } = Environment.GetEnvironmentVariable("E2E_FAIL_CHECK");
+
+		public static event Action<string?, string?>? StatusChanged;
+
+		// The AppHost gives the relay id only to a head whose local services are placeholders.
+		private static bool Relayed => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("UNO_ASPIRE_HTTP_RELAY"));
+
+		// The iOS simulator head is given the http address only: the simulator does not trust the development certificate.
+		private static string ExpectedScheme => OperatingSystem.IsIOS() && !Relayed ? "http" : "https";
+
+		private sealed record TestResult(string Test, string Name, string Outcome, string Detail, double Seconds);
+
+		public static async Task RunForeverAsync(IHost host)
+		{
+			try
+			{
+				var typed = host.Services.GetRequiredService<ITypedApi>().Client;
+				var run = 0;
+				await RunBatteryAsync(host, ++run);
+
+				var n = 0;
+				var failures = new List<Dictionary<string, object>>();
+				while (true)
+				{
+					await Task.Delay(3000);
+					n++;
+					var watch = Stopwatch.StartNew();
+					try
+					{
+						CurrentTest.Value = "HB";
+						using var content = new StringContent(JsonSerializer.Serialize(new Dictionary<string, object> { ["failures"] = failures, ["label"] = BeatLabel() }), Encoding.UTF8, "application/json");
+						// POST: never retried, so a failure is one attempt and its duration is the relay's own.
+						using var response = await typed.PostAsync($"/e2e/heartbeat?head={Head}&n={n}", content);
+						response.EnsureSuccessStatusCode();
+						using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+						if (failures.Count > 0)
+						{
+							Console.WriteLine($"E2E-HB|RECOVERED|n={n}|after {failures.Count} failed beats");
+						}
+
+						failures.Clear();
+						StatusChanged?.Invoke(null, $"{BeatLabel()} {n} ok in {watch.Elapsed.TotalSeconds:F2}s");
+						var command = json.RootElement.TryGetProperty("command", out var value) ? value.GetString() : null;
+						if (command == "rerun")
+						{
+							await RunBatteryAsync(host, ++run);
+						}
+						else if (command == "exit")
+						{
+							Application.Current.Exit();
+						}
+					}
+					catch (Exception exception)
+					{
+						var failure = new Dictionary<string, object>
+						{
+							["n"] = n,
+							["utc"] = DateTime.UtcNow.ToString("O"),
+							["seconds"] = Math.Round(watch.Elapsed.TotalSeconds, 2),
+							["type"] = exception.GetType().Name,
+							["message"] = Truncate(Flatten(exception), 300),
+						};
+						if (failures.Count < 200)
+						{
+							failures.Add(failure);
+						}
+
+						Console.WriteLine($"E2E-HB|FAIL|n={n}|{failure["seconds"]}s|{failure["type"]}|{failure["message"]}");
+						StatusChanged?.Invoke(null, $"heartbeat {n} FAILED in {watch.Elapsed.TotalSeconds:F2}s: {failure["type"]}");
+					}
+					finally
+					{
+						CurrentTest.Value = null;
+					}
+				}
+			}
+			catch (Exception exception)
+			{
+				Console.WriteLine($"E2E|PROBE|FAIL|{exception}");
+			}
+		}
+
+		private static async Task RunBatteryAsync(IHost host, int runId)
+		{
+			var results = new List<TestResult>();
+			var started = DateTime.UtcNow;
+			var total = Stopwatch.StartNew();
+			var typed = host.Services.GetRequiredService<ITypedApi>().Client;
+			var factory = host.Services.GetRequiredService<IHttpClientFactory>();
+			var raw = factory.CreateClient("raw");
+			var rawHttp = factory.CreateClient("raw-http");
+			var slow = factory.CreateClient("slow");
+			var kiota = host.Services.GetRequiredService<WeatherServiceClient>();
+			var refit = host.Services.GetRequiredService<IProbeRefitApi>();
+			var environment = host.Services.GetRequiredService<IHostEnvironment>().EnvironmentName;
+
+			Console.WriteLine($"E2E|START|run={runId}|head={Head}|relayed={Relayed}|environment={environment}|typedBase={typed.BaseAddress}");
+			StatusChanged?.Invoke($"run {runId}: waiting for the API", null);
+
+			Task Run(string id, string name, Func<Task<string>> test) => RunTestAsync(results, runId, id, name, test);
+
+			// T00: the dev server connection of an emulator can take minutes; the battery starts once a call gets through.
+			await Run("T00", "first call gets through", async () =>
+			{
+				var watch = Stopwatch.StartNew();
+				var attempts = 0;
+				string? firstError = null;
+				while (true)
+				{
+					attempts++;
+					try
+					{
+						using var content = new StringContent("ready");
+						using var response = await typed.PostAsync("/e2e/echo/ready", content);
+						response.EnsureSuccessStatusCode();
+						return $"succeeded after {watch.Elapsed.TotalSeconds:F1}s and {attempts - 1} failed attempts; first error: {firstError ?? "(none)"}";
+					}
+					catch (Exception exception) when (watch.Elapsed < TimeSpan.FromMinutes(8))
+					{
+						firstError ??= Truncate($"{exception.GetType().Name}: {Flatten(exception)}", 250);
+						await Task.Delay(1000);
+					}
+				}
+			});
+
+			await Run("T01", "GET echo: scheme, host, response headers", async () =>
+			{
+				using var response = await typed.GetAsync("/e2e/echo/hello");
+				Check(response.StatusCode == HttpStatusCode.OK, $"status {(int)response.StatusCode}");
+				var echo = await JsonAsync(response);
+				var scheme = echo.GetProperty("scheme").GetString();
+				var hostName = echo.GetProperty("host").GetString() ?? "";
+				Check(scheme == ExpectedScheme, $"the API saw scheme '{scheme}', expected {ExpectedScheme}");
+				Check(hostName.StartsWith("localhost:", StringComparison.Ordinal), $"the API saw host '{hostName}'");
+				Check(response.Headers.TryGetValues("X-Reply", out var reply) && reply.Single() == "one", "X-Reply missing");
+				var multi = response.Headers.TryGetValues("X-Reply-Multi", out var values) ? string.Join(",", values).Replace(" ", "") : "";
+				Check(multi == "a,b", $"X-Reply-Multi is '{multi}'");
+				Check(response.RequestMessage?.RequestUri is not null, "no request message on the response");
+				return $"scheme={scheme} host={hostName} protocol={echo.GetProperty("protocol").GetString()} requestUri={response.RequestMessage!.RequestUri} version={response.Version}";
+			});
+
+			await Run("T02", "POST JSON with non-ASCII text", async () =>
+			{
+				const string body = "{\"name\":\"héllo wörld ✓ 日本\",\"n\":42}";
+				using var content = new StringContent(body, Encoding.UTF8, "application/json");
+				using var response = await typed.PostAsync("/e2e/echo/post", content);
+				var echo = await JsonAsync(response);
+				Check(echo.GetProperty("method").GetString() == "POST", "method");
+				Check(echo.GetProperty("bodyText").GetString() == body, $"body came back as '{echo.GetProperty("bodyText").GetString()}'");
+				Check((echo.GetProperty("contentType").GetString() ?? "").StartsWith("application/json", StringComparison.Ordinal), "content type");
+				return $"bodyLength={echo.GetProperty("bodyLength").GetInt32()} contentType={echo.GetProperty("contentType").GetString()}";
+			});
+
+			await Run("T03", "PUT, PATCH, DELETE", async () =>
+			{
+				foreach (var method in new[] { HttpMethod.Put, HttpMethod.Patch, HttpMethod.Delete })
+				{
+					using var request = new HttpRequestMessage(method, "/e2e/echo/method") { Content = new StringContent($"body of {method}", Encoding.UTF8, "text/plain") };
+					using var response = await typed.SendAsync(request);
+					var echo = await JsonAsync(response);
+					Check(echo.GetProperty("method").GetString() == method.Method, $"{method} arrived as {echo.GetProperty("method").GetString()}");
+					Check(echo.GetProperty("bodyText").GetString() == $"body of {method}", $"{method} body");
+				}
+
+				return "all three echoed with their bodies";
+			});
+
+			await Run("T04", "HEAD keeps Content-Length, no body", async () =>
+			{
+				using var request = new HttpRequestMessage(HttpMethod.Head, "/e2e/echo/head");
+				using var response = await typed.SendAsync(request);
+				Check(response.StatusCode == HttpStatusCode.OK, $"status {(int)response.StatusCode}");
+				var body = await response.Content.ReadAsByteArrayAsync();
+				Check(body.Length == 0, $"body of {body.Length} bytes");
+				var length = response.Content.Headers.ContentLength;
+				// A browser hides nothing here, but the check is the relay's: the add-in must not drop the header of a HEAD.
+				Check(!Relayed || length == 4321, $"Content-Length is {length?.ToString() ?? "(none)"}");
+				return $"contentLength={length?.ToString() ?? "(none)"}";
+			});
+
+			await Run("T05", "escaped path and query arrive unchanged", async () =>
+			{
+				const string target = "/e2e/echo/a%20b/c%2Fd?x=1&y=%C3%A9&z=a+b&empty=&q=%3F%26%3D";
+				using var response = await typed.GetAsync(target);
+				var echo = await JsonAsync(response);
+				var seen = echo.GetProperty("rawTarget").GetString();
+				Check(seen == target, $"the API saw '{seen}'");
+				return seen!;
+			});
+
+			await Run("T06", "request headers reach the API", async () =>
+			{
+				using var request = new HttpRequestMessage(HttpMethod.Get, "/e2e/echo/headers");
+				request.Headers.TryAddWithoutValidation("X-E2E-Custom", "v1");
+				request.Headers.TryAddWithoutValidation("X-E2E-Multi", new[] { "m1", "m2" });
+				request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "e2e-token-123");
+				request.Headers.AcceptLanguage.ParseAdd("fr-CA");
+				using var response = await typed.SendAsync(request);
+				var headers = (await JsonAsync(response)).GetProperty("headers");
+				string Header(string name) => headers.EnumerateObject().Where(header => string.Equals(header.Name, name, StringComparison.OrdinalIgnoreCase)).Select(header => string.Join(",", header.Value.EnumerateArray().Select(item => item.GetString())).Replace(" ", "")).FirstOrDefault() ?? "(none)";
+				Check(Header("X-E2E-Custom") == "v1", $"X-E2E-Custom={Header("X-E2E-Custom")}");
+				Check(Header("X-E2E-Multi") == "m1,m2", $"X-E2E-Multi={Header("X-E2E-Multi")}");
+				Check(Header("Authorization") == "Bearere2e-token-123", $"Authorization={Header("Authorization")}");
+				Check(Header("Accept-Language") == "fr-CA", $"Accept-Language={Header("Accept-Language")}");
+				return $"traceparent={Header("traceparent")} userAgent={Header("User-Agent")} acceptEncoding={Header("Accept-Encoding")}";
+			});
+
+			await Run("T07", "status codes 204, 404, 418, 500", async () =>
+			{
+				var seen = new List<string>();
+				foreach (var (method, code) in new[] { (HttpMethod.Get, 204), (HttpMethod.Get, 404), (HttpMethod.Get, 418), (HttpMethod.Post, 500), (HttpMethod.Post, 201) })
+				{
+					using var request = new HttpRequestMessage(method, $"/e2e/status/{code}");
+					using var response = await typed.SendAsync(request);
+					var text = await response.Content.ReadAsStringAsync();
+					Check((int)response.StatusCode == code, $"asked for {code}, got {(int)response.StatusCode}");
+					Check(code == 204 ? text.Length == 0 : text == $"status {code}", $"body of {code} is '{text}'");
+					seen.Add(code.ToString());
+				}
+
+				return string.Join(",", seen);
+			});
+
+			await Run("T08", "retries: GET 503 is sent 4 times, POST once", async () =>
+			{
+				using (var get = await typed.GetAsync("/e2e/flaky"))
+				{
+					Check((int)get.StatusCode == 503, $"GET status {(int)get.StatusCode}");
+				}
+
+				using (var post = await typed.PostAsync("/e2e/flaky", new StringContent("x")))
+				{
+					Check((int)post.StatusCode == 503, $"POST status {(int)post.StatusCode}");
+				}
+
+				var state = await StateAsync(typed);
+				var gets = Hits(state, "T08", "GET");
+				var posts = Hits(state, "T08", "POST");
+				Check(gets == 4 && posts == 1, $"the API saw {gets} GET and {posts} POST");
+				return $"GET x{gets}, POST x{posts}";
+			});
+
+			await Run("T09", "redirect to the same service", async () =>
+			{
+				using var response = await typed.GetAsync("/e2e/redirect?to=/e2e/echo/redirected");
+				if (!Relayed)
+				{
+					Check(response.StatusCode == HttpStatusCode.OK, $"status {(int)response.StatusCode}");
+					return "followed by the platform handler: 200";
+				}
+
+				// The relay does not follow: the app gets the 3xx with the Location written back as the placeholder.
+				Check((int)response.StatusCode == 302, $"status {(int)response.StatusCode}");
+				var location = response.Headers.Location;
+				Check(location is { IsAbsoluteUri: true } && location.Host.EndsWith(".uno-relay.invalid", StringComparison.Ordinal), $"Location is '{location}'");
+				Check(location!.AbsolutePath == "/e2e/echo/redirected", $"Location path is '{location.AbsolutePath}'");
+				using var followed = await typed.GetAsync(location);
+				var echo = await JsonAsync(followed);
+				Check(followed.StatusCode == HttpStatusCode.OK && echo.GetProperty("path").GetString() == "/e2e/echo/redirected", "following the placeholder failed");
+				return $"302 Location={location}; followed by hand: 200";
+			});
+
+			await Run("T10", "relative and foreign redirects", async () =>
+			{
+				if (!Relayed)
+				{
+					using var followed = await typed.GetAsync("/e2e/redirect?kind=relative&to=/e2e/echo/rel");
+					Check(followed.StatusCode == HttpStatusCode.OK, $"status {(int)followed.StatusCode}");
+					return "relative followed by the platform handler: 200; foreign not tried";
+				}
+
+				using var relative = await typed.GetAsync("/e2e/redirect?kind=relative&to=/e2e/echo/rel");
+				Check((int)relative.StatusCode == 302 && relative.Headers.Location?.OriginalString == "/e2e/echo/rel", $"relative: {(int)relative.StatusCode} '{relative.Headers.Location}'");
+				using var foreign = await typed.GetAsync("/e2e/redirect?kind=external&code=307&to=https://example.invalid/elsewhere?x=1");
+				Check((int)foreign.StatusCode == 307 && foreign.Headers.Location?.OriginalString == "https://example.invalid/elsewhere?x=1", $"foreign: {(int)foreign.StatusCode} '{foreign.Headers.Location}'");
+				return "relative Location and foreign Location passed as they are";
+			});
+
+			await Run("T11", "Kiota client: typed GET", async () =>
+			{
+				var forecast = await kiota.Api.Weatherforecast.GetAsync();
+				Check(forecast is { Count: 5 }, $"got {forecast?.Count.ToString() ?? "null"} items");
+				return $"5 items, baseUrl={kiota.Adapter.BaseUrl}";
+			});
+
+			await Run("T12", "Kiota client follows a redirect through the same route", async () =>
+			{
+				var adapter = kiota.Adapter;
+				var info = new RequestInformation(Method.GET, "{+baseurl}/e2e/redirect?to=/e2e/status/204", new Dictionary<string, object> { ["baseurl"] = adapter.BaseUrl! });
+				await adapter.SendNoContentAsync(info);
+				var state = await StateAsync(typed);
+				var hits = Hits(state, "T12", "GET");
+				Check(hits == 2, $"the API saw {hits} GET, expected the redirect and its target");
+				return "redirect and target both reached the API";
+			});
+
+			await Run("T13", "Refit client: GET and POST", async () =>
+			{
+				var echo = await refit.EchoAsync("refit", CancellationToken.None);
+				Check(echo.Method == "GET" && echo.Scheme == ExpectedScheme, $"GET: {echo.Method} {echo.Scheme}");
+				var posted = await refit.PostAsync(new PostDto { Name = "refit-body" }, CancellationToken.None);
+				Check(posted.Method == "POST" && (posted.BodyText ?? "").Contains("refit-body", StringComparison.Ordinal), $"POST: {posted.Method} '{posted.BodyText}'");
+				return $"host={echo.Host}";
+			});
+
+			await Run("T14", "plain IHttpClientFactory client", async () =>
+			{
+				using var response = await raw.GetAsync("/e2e/echo/raw");
+				var echo = await JsonAsync(response);
+				Check(echo.GetProperty("scheme").GetString() == ExpectedScheme, $"scheme {echo.GetProperty("scheme").GetString()}");
+				return $"host={echo.GetProperty("host").GetString()}";
+			});
+
+			await Run("T15", "http-only logical address (http://api)", async () =>
+			{
+				using var response = await rawHttp.GetAsync("/e2e/echo/http-only");
+				var echo = await JsonAsync(response);
+				Check(echo.GetProperty("scheme").GetString() == "http", $"scheme {echo.GetProperty("scheme").GetString()}");
+				return $"host={echo.GetProperty("host").GetString()} requestUri={response.RequestMessage?.RequestUri}";
+			});
+
+			await Run("T16", "1 MB download", () => DownloadAsync(typed, Megabyte, HttpMethod.Get));
+			await Run("T17", "1 MB upload", () => UploadAsync(typed, Megabyte));
+			await Run("T18", "15 MB download", () => DownloadAsync(typed, 15 * Megabyte, HttpMethod.Get));
+			await Run("T19", "15 MB upload", () => UploadAsync(typed, 15 * Megabyte));
+
+			await Run("T20", "17 MB upload: over the relay's limit", async () =>
+			{
+				if (!Relayed)
+				{
+					return await UploadAsync(typed, 17 * Megabyte);
+				}
+
+				try
+				{
+					await UploadAsync(typed, 17 * Megabyte);
+				}
+				catch (HttpRequestException exception) when (exception.Message.Contains("16 MB", StringComparison.Ordinal))
+				{
+					var state = await StateAsync(typed);
+					Check(Hits(state, "T20", "POST") == 0, "the API was called although the body was over the limit");
+					return $"refused in the app, the API was not called: {exception.Message}";
+				}
+
+				throw new CheckFailedException("a 17 MB body was relayed");
+			});
+
+			await Run("T21", "17 MB download: over the relay's limit", async () =>
+			{
+				if (!Relayed)
+				{
+					return await DownloadAsync(typed, 17 * Megabyte, HttpMethod.Post);
+				}
+
+				try
+				{
+					await DownloadAsync(typed, 17 * Megabyte, HttpMethod.Post);
+				}
+				catch (HttpRequestException exception) when (exception.Message.Contains("16 MB", StringComparison.Ordinal))
+				{
+					return $"answered with an error: {exception.Message}";
+				}
+
+				throw new CheckFailedException("a 17 MB response was relayed");
+			});
+
+			await Run("T22", "gzip response is decompressed", async () =>
+			{
+				using var response = await typed.GetAsync("/e2e/gzip?size=90000");
+				var body = await response.Content.ReadAsByteArrayAsync();
+				var expected = response.Headers.TryGetValues("X-Uncompressed-Sha", out var values) ? values.Single() : "(header missing)";
+				if (!Relayed && Sha(body) != expected && response.Content.Headers.ContentEncoding.Contains("gzip"))
+				{
+					// The API compresses without being asked: a direct handler that did not ask leaves the body as it is, and says so.
+					return $"N/A: the handler of this head left the {body.Length} bytes compressed, labelled gzip";
+				}
+
+				Check(Sha(body) == expected, $"{body.Length} bytes, sha differs from the uncompressed text ({expected})");
+				return $"{body.Length} bytes; Content-Encoding seen by the app: {string.Join(",", response.Content.Headers.ContentEncoding)}";
+			});
+
+			await Run("T23", "response without Content-Length, sent in chunks over a second", async () =>
+			{
+				using var response = await typed.GetAsync("/e2e/chunked?n=5&ms=200");
+				var text = await response.Content.ReadAsStringAsync();
+				var chunks = text.Split("data: ", StringSplitOptions.RemoveEmptyEntries).Length;
+				Check(chunks == 5 && text.Contains("chunk 4", StringComparison.Ordinal), $"got {chunks} chunks");
+				return $"5 chunks, contentType={response.Content.Headers.ContentType}";
+			});
+
+			await Run("T24", "request body from a stream of unknown length", async () =>
+			{
+				var bytes = Pattern(200_000, 11);
+				using var content = new StreamContent(new ForwardOnlyStream(bytes));
+				content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+				using var response = await typed.PostAsync("/e2e/hash", content);
+				var json = await JsonAsync(response);
+				Check(json.GetProperty("sha256").GetString() == Sha(bytes), $"the API got {json.GetProperty("length").GetInt32()} bytes with another hash");
+				return $"length={json.GetProperty("length").GetInt32()} apiSawContentLength={json.GetProperty("hasContentLength").GetBoolean()}";
+			});
+
+			await Run("T25", "empty POST bodies", async () =>
+			{
+				using var none = await typed.PostAsync("/e2e/echo/empty", null);
+				var first = await JsonAsync(none);
+				Check(first.GetProperty("bodyLength").GetInt32() == 0 && first.GetProperty("method").GetString() == "POST", "no content");
+				using var empty = await typed.PostAsync("/e2e/echo/empty", new StringContent("", Encoding.UTF8, "text/plain"));
+				var second = await JsonAsync(empty);
+				Check(second.GetProperty("bodyLength").GetInt32() == 0, "empty content");
+				return $"contentType of the empty content at the API: {second.GetProperty("contentType").GetString() ?? "(none)"}";
+			});
+
+			await Run("T26", "content headers, binary body and 304", async () =>
+			{
+				using var response = await typed.GetAsync("/e2e/etag");
+				var body = await response.Content.ReadAsByteArrayAsync();
+				Check(response.StatusCode == HttpStatusCode.OK && Sha(body) == Sha(Pattern(256, 1)), $"status {(int)response.StatusCode}, {body.Length} bytes");
+				Check(response.Content.Headers.ContentType?.MediaType == "image/png", $"Content-Type {response.Content.Headers.ContentType}");
+				Check(response.Headers.ETag?.Tag == "\"v1\"", $"ETag {response.Headers.ETag}");
+				Check(response.Content.Headers.ContentDisposition?.FileName?.Trim('"') == "e2e.bin", $"Content-Disposition {response.Content.Headers.ContentDisposition}");
+				using var request = new HttpRequestMessage(HttpMethod.Get, "/e2e/etag");
+				request.Headers.IfNoneMatch.Add(new EntityTagHeaderValue("\"v1\""));
+				using var notModified = await typed.SendAsync(request);
+				var empty = await notModified.Content.ReadAsByteArrayAsync();
+				Check((int)notModified.StatusCode == 304 && empty.Length == 0, $"conditional: {(int)notModified.StatusCode}, {empty.Length} bytes");
+				return $"lastModified={response.Content.Headers.LastModified:O} cacheControl={response.Headers.CacheControl}";
+			});
+
+			await Run("T27", "cookies pass as headers", async () =>
+			{
+				using var set = await typed.GetAsync("/e2e/cookie/set");
+				var setCookies = set.Headers.TryGetValues("Set-Cookie", out var values) ? values.ToArray() : [];
+				using var request = new HttpRequestMessage(HttpMethod.Get, "/e2e/cookie/get");
+				request.Headers.TryAddWithoutValidation("Cookie", "manual=1");
+				using var explicitCookie = await typed.SendAsync(request);
+				var seenExplicit = await explicitCookie.Content.ReadAsStringAsync();
+				using var implicitCookie = await typed.GetAsync("/e2e/cookie/get");
+				var seenImplicit = await implicitCookie.Content.ReadAsStringAsync();
+				if (Relayed)
+				{
+					Check(setCookies.Length == 2, $"{setCookies.Length} Set-Cookie headers reached the app");
+					Check(seenExplicit.Contains("manual=1", StringComparison.Ordinal), $"the API saw Cookie '{seenExplicit}'");
+				}
+
+				return $"setCookie={setCookies.Length}; explicit seen by the API: '{seenExplicit}'; with no header (container): '{seenImplicit}'";
+			});
+
+			await Run("T28", "20 calls at once", async () =>
+			{
+				var watch = Stopwatch.StartNew();
+				var ids = Enumerable.Range(0, 20).Select(index => $"c20-{runId}-{index}").ToArray();
+				var answers = await Task.WhenAll(ids.Select(async id =>
+				{
+					using var response = await typed.GetAsync($"/e2e/delay?ms=600&id={id}");
+					return (await JsonAsync(response)).GetProperty("id").GetString();
+				}));
+				Check(answers.SequenceEqual(ids), "an answer went to the wrong request");
+				Check(watch.Elapsed < TimeSpan.FromSeconds(8), $"took {watch.Elapsed.TotalSeconds:F1}s: not in parallel");
+				return $"all matched in {watch.Elapsed.TotalSeconds:F1}s (20 x 0.6s in series would be 12s)";
+			});
+
+			await Run("T29", "a call cancelled by the app is abandoned at the API", async () =>
+			{
+				var id = $"cancel-{Guid.NewGuid():N}";
+				using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(1500));
+				var watch = Stopwatch.StartNew();
+				try
+				{
+					using var response = await typed.GetAsync($"/e2e/delay?ms=20000&id={id}", cancellation.Token);
+					throw new CheckFailedException("the call was answered");
+				}
+				catch (OperationCanceledException)
+				{
+				}
+
+				var released = watch.Elapsed.TotalSeconds;
+				Check(released < 4, $"the caller was released after {released:F1}s");
+				var aborted = await WaitForAbortAsync(typed, id, TimeSpan.FromSeconds(8));
+				Check(aborted is not null, "the API kept running the request: it never saw it aborted");
+				return $"caller released after {released:F1}s; the API saw the abort {aborted:F1}s after that";
+			});
+
+			await Run("T30", "the 10 s attempt timeout of the resilience handler", async () =>
+			{
+				var id = $"timeout-{Guid.NewGuid():N}";
+				var watch = Stopwatch.StartNew();
+				try
+				{
+					using var response = await typed.PostAsync($"/e2e/delay?ms=16000&id={id}", new StringContent("x"));
+					throw new CheckFailedException($"answered with {(int)response.StatusCode}");
+				}
+				catch (Exception exception) when (exception is not CheckFailedException)
+				{
+					var seconds = watch.Elapsed.TotalSeconds;
+					Check(exception.GetType().Name.Contains("TimeoutRejected", StringComparison.Ordinal), $"{exception.GetType().Name}: {Flatten(exception)}");
+					Check(seconds is > 9 and < 13, $"timed out after {seconds:F1}s");
+					var aborted = await WaitForAbortAsync(typed, id, TimeSpan.FromSeconds(5));
+					Check(aborted is not null, "the API kept running the request after the timeout");
+					return $"{exception.GetType().Name} after {seconds:F1}s; the API saw the abort";
+				}
+			});
+
+			await Run("T31", "40 slow calls at once (the relay carries 32)", async () =>
+			{
+				var watch = Stopwatch.StartNew();
+				var outcomes = await Task.WhenAll(Enumerable.Range(0, 40).Select(async index =>
+				{
+					try
+					{
+						using var response = await typed.PostAsync($"/e2e/delay?ms=4000&id=c40-{runId}-{index}", new StringContent("x"));
+						return response.IsSuccessStatusCode ? "ok" : $"status {(int)response.StatusCode}";
+					}
+					catch (Exception exception)
+					{
+						return Truncate($"{exception.GetType().Name}: {Flatten(exception)}", 160);
+					}
+				}));
+				var succeeded = outcomes.Count(outcome => outcome == "ok");
+				var refused = outcomes.Where(outcome => outcome.Contains("already relays 32", StringComparison.Ordinal)).ToArray();
+				var others = outcomes.Where(outcome => outcome != "ok" && !outcome.Contains("already relays 32", StringComparison.Ordinal)).Distinct().ToArray();
+				if (Relayed)
+				{
+					Check(succeeded == 32 && refused.Length == 8 && others.Length == 0, $"{succeeded} ok, {refused.Length} refused, others: {string.Join(" / ", others)}");
+					return $"32 answered, 8 refused with: {refused[0]}";
+				}
+
+				Check(succeeded == 40, $"{succeeded} ok, others: {string.Join(" / ", others)}");
+				return $"all 40 answered in {watch.Elapsed.TotalSeconds:F1}s";
+			});
+
+			await Run("T32", "the service addresses the app was given", () =>
+			{
+				var interesting = Variables();
+				var listing = string.Join("; ", interesting.Select(pair => $"{pair.Key}={pair.Value}"));
+				var services = interesting.Where(pair => pair.Key.StartsWith("services__api__", StringComparison.OrdinalIgnoreCase)).ToArray();
+				Check(services.Length >= 1, $"no services__api__ variable: {listing}");
+				if (Relayed)
+				{
+					Check(services.All(pair => new Uri(pair.Value).Host.EndsWith(".uno-relay.invalid", StringComparison.Ordinal)), $"a service address is not a placeholder: {listing}");
+					var leaks = interesting.Where(pair => pair.Value.Contains("localhost", StringComparison.OrdinalIgnoreCase) || pair.Value.Contains("127.0.0.1", StringComparison.Ordinal) || pair.Value.Contains("10.0.2.2", StringComparison.Ordinal)).ToArray();
+					Check(leaks.Length == 0, $"an address of the host reached the app: {string.Join("; ", leaks.Select(pair => $"{pair.Key}={pair.Value}"))}");
+					Check(Guid.TryParseExact(Environment.GetEnvironmentVariable("UNO_ASPIRE_HTTP_RELAY"), "N", out _), "the relay id is not a bare GUID");
+				}
+				else
+				{
+					Check(services.All(pair => new Uri(pair.Value).IsLoopback), $"a service address is not on the loopback: {listing}");
+				}
+
+				return Task.FromResult(listing);
+			});
+
+			await Run("T33", "trace context", async () =>
+			{
+				using var response = await typed.GetAsync("/e2e/echo/trace");
+				var headers = (await JsonAsync(response)).GetProperty("headers");
+				var traceParent = headers.TryGetProperty("traceparent", out var value) ? value[0].GetString() ?? "" : "";
+				var parts = traceParent.Split('-');
+				if (parts.Length != 4 || parts[1].Length != 32)
+				{
+					// A browser's fetch carries none unless the app's telemetry instruments it.
+					Check(Head == "wasm", $"the API saw traceparent '{traceParent}'");
+					return $"N/A: the API saw no traceparent from this head ('{traceParent}')";
+				}
+
+				return $"traceId={parts[1]} spanId={parts[2]} flags={parts[3]}";
+			});
+
+			if (Relayed)
+			{
+				var httpsPlaceholder = FindServiceAddress("https") ?? FindServiceAddress("http")!;
+
+				// On a fast relayed head the checks above make more than 100 calls in 30 s, over a tenth of them
+				// failures provoked on purpose (T07, T08, T20, T21, T30, T31), so the typed client's standard circuit
+				// breaker opens on the refusals below. Let its 30 s sampling window empty, then close it with one good
+				// call. A head that calls the API directly provokes 7 failures (T07, T08, T30), under the tenth of the
+				// 100 calls the breaker needs before it opens.
+				await Task.Delay(TimeSpan.FromSeconds(31));
+				for (var attempt = 0; attempt < 3; attempt++)
+				{
+					try
+					{
+						using var settled = await typed.GetAsync("/e2e/echo/settled");
+						break;
+					}
+					catch (Exception)
+					{
+						await Task.Delay(TimeSpan.FromSeconds(6));
+					}
+				}
+
+				await Run("T40", "a placeholder the AppHost did not list is refused", async () =>
+				{
+					try
+					{
+						using var response = await typed.PostAsync("https://nope-https-0.uno-relay.invalid/e2e/echo/unlisted", new StringContent("x"));
+						throw new CheckFailedException($"answered with {(int)response.StatusCode}");
+					}
+					catch (HttpRequestException exception) when (exception.Message.Contains("does not list", StringComparison.Ordinal))
+					{
+						var state = await StateAsync(typed);
+						Check(Hits(state, "T40", "POST") == 0, "the API was called");
+						return exception.Message;
+					}
+				});
+
+				await Run("T41", "a listed host under the other scheme is refused", async () =>
+				{
+					var listed = new Uri(httpsPlaceholder);
+					var otherScheme = listed.Scheme == "https" ? "http" : "https";
+					try
+					{
+						using var response = await typed.PostAsync($"{otherScheme}://{listed.Host}/e2e/echo/scheme-swap", new StringContent("x"));
+						throw new CheckFailedException($"answered with {(int)response.StatusCode}");
+					}
+					catch (HttpRequestException exception) when (exception.Message.Contains("does not list", StringComparison.Ordinal))
+					{
+						return $"{otherScheme}://{listed.Host} refused: {exception.Message}";
+					}
+				});
+
+				await Run("T42", "a Host header set by the app is not forwarded", async () =>
+				{
+					using var request = new HttpRequestMessage(HttpMethod.Get, "/e2e/echo/host");
+					request.Headers.Host = "evil.example";
+					using var response = await typed.SendAsync(request);
+					var seen = (await JsonAsync(response)).GetProperty("host").GetString() ?? "";
+					Check(seen.StartsWith("localhost:", StringComparison.Ordinal), $"the API saw Host '{seen}'");
+					return $"the API saw Host '{seen}'";
+				});
+
+				await Run("T43", "synchronous Send to a placeholder", async () =>
+				{
+					try
+					{
+						await Task.Run(() =>
+						{
+							using var request = new HttpRequestMessage(HttpMethod.Get, $"{httpsPlaceholder}/e2e/echo/sync");
+							using var response = raw.Send(request);
+						});
+						throw new CheckFailedException("a synchronous call was answered");
+					}
+					catch (NotSupportedException exception)
+					{
+						return exception.Message;
+					}
+				});
+
+				await Run("T44", "a client outside the factory cannot resolve a placeholder", async () =>
+				{
+					var watch = Stopwatch.StartNew();
+					using var outside = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+					try
+					{
+						using var response = await outside.GetAsync($"{httpsPlaceholder}/e2e/echo/outside");
+						throw new CheckFailedException($"answered with {(int)response.StatusCode}");
+					}
+					catch (Exception exception) when (exception is not CheckFailedException)
+					{
+						return $"failed in {watch.Elapsed.TotalSeconds:F1}s with {exception.GetType().Name}: {Truncate(Flatten(exception), 200)}";
+					}
+				});
+			}
+
+			if (Relayed)
+			{
+				await Run("T46", "bodies of exactly 16 MB pass, one byte more does not", async () =>
+				{
+					var up = await UploadAsync(typed, 16 * Megabyte);
+					var down = await DownloadAsync(typed, 16 * Megabyte, HttpMethod.Post);
+					var refused = new List<string>();
+					foreach (var attempt in new Func<Task<string>>[] { () => UploadAsync(typed, 16 * Megabyte + 1), () => DownloadAsync(typed, 16 * Megabyte + 1, HttpMethod.Post) })
+					{
+						try
+						{
+							await attempt();
+							throw new CheckFailedException("16 MB + 1 byte was relayed");
+						}
+						catch (HttpRequestException exception) when (exception.Message.Contains("16 MB", StringComparison.Ordinal))
+						{
+							refused.Add("refused");
+						}
+					}
+
+					return $"up: {up}; down: {down}; one byte more: {string.Join(", ", refused)}";
+				});
+
+				await Run("T45", "a service that takes 130 s: the dev server gives up at 100 s", async () =>
+				{
+					var id = $"slow-{Guid.NewGuid():N}";
+					var watch = Stopwatch.StartNew();
+					try
+					{
+						// No resilience handler and no HttpClient timeout on this client: only the relay's own limits apply.
+						using var response = await slow.PostAsync($"/e2e/delay?ms=130000&id={id}", new StringContent("x"));
+						throw new CheckFailedException($"answered with {(int)response.StatusCode} after {watch.Elapsed.TotalSeconds:F0}s");
+					}
+					catch (HttpRequestException exception)
+					{
+						var seconds = watch.Elapsed.TotalSeconds;
+						Check(seconds is > 98 and < 106, $"failed after {seconds:F1}s: {exception.Message}");
+						var aborted = await WaitForAbortAsync(typed, id, TimeSpan.FromSeconds(5));
+						Check(aborted is not null, "the API kept running the request after the dev server gave up");
+						return $"after {seconds:F1}s: {exception.Message}; the API saw the abort";
+					}
+				});
+			}
+
+			var passed = results.Count(result => result.Outcome == "PASS");
+			var failed = results.Where(result => result.Outcome == "FAIL").Select(result => result.Test).ToArray();
+			var summary = $"run {runId} on {Head}: {passed} passed, {failed.Length} failed{(failed.Length > 0 ? $" ({string.Join(",", failed)})" : "")}, {results.Count(result => result.Outcome == "NA")} n/a in {total.Elapsed.TotalSeconds:F0}s";
+			Console.WriteLine($"E2E|SUMMARY|{summary}");
+			StatusChanged?.Invoke(summary, null);
+
+			try
+			{
+				CurrentTest.Value = "REPORT";
+				var report = new Dictionary<string, object>
+				{
+					["head"] = Head,
+					["run"] = runId,
+					["relayed"] = Relayed,
+					["environment"] = environment,
+					["startedUtc"] = started.ToString("O"),
+					["seconds"] = Math.Round(total.Elapsed.TotalSeconds, 1),
+					["passed"] = passed,
+					["failed"] = failed,
+					["runtime"] = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
+					["os"] = System.Runtime.InteropServices.RuntimeInformation.OSDescription,
+					["processId"] = Environment.ProcessId,
+					["variables"] = Variables(),
+					["results"] = results.Select(result => new Dictionary<string, object>
+					{
+						["id"] = result.Test,
+						["name"] = result.Name,
+						["outcome"] = result.Outcome,
+						["seconds"] = result.Seconds,
+						["detail"] = result.Detail,
+					}).ToArray(),
+				};
+				var json = JsonSerializer.Serialize(report);
+
+				// A POST is not retried by the client, and a circuit breaker the battery opened closes again in seconds:
+				// the report is what the test run reads, so it is sent again rather than lost.
+				for (var attempt = 1; ; attempt++)
+				{
+					try
+					{
+						using var content = new StringContent(json, Encoding.UTF8, "application/json");
+						using var response = await typed.PostAsync($"/e2e/report?head={Head}", content);
+						response.EnsureSuccessStatusCode();
+						Console.WriteLine($"E2E|REPORT|{(int)response.StatusCode}");
+						break;
+					}
+					catch (Exception exception) when (attempt < ReportAttempts)
+					{
+						Console.WriteLine($"E2E|REPORT|RETRY|{attempt}|{exception.GetType().Name}: {Flatten(exception)}");
+						await Task.Delay(ReportRetryDelay);
+					}
+				}
+			}
+			catch (Exception exception)
+			{
+				Console.WriteLine($"E2E|REPORT|FAIL|{exception.GetType().Name}: {Flatten(exception)}");
+			}
+			finally
+			{
+				CurrentTest.Value = null;
+			}
+		}
+
+		private static async Task RunTestAsync(List<TestResult> results, int runId, string id, string name, Func<Task<string>> test)
+		{
+			var watch = Stopwatch.StartNew();
+			CurrentTest.Value = id;
+			string outcome;
+			string detail;
+			try
+			{
+				detail = id == FailCheck ? throw new CheckFailedException("failed on purpose: E2E_FAIL_CHECK names this check") : await test();
+				outcome = detail.StartsWith("N/A", StringComparison.Ordinal) ? "NA" : "PASS";
+			}
+			catch (Exception exception)
+			{
+				outcome = "FAIL";
+				detail = $"{exception.GetType().Name}: {Flatten(exception)}";
+			}
+			finally
+			{
+				CurrentTest.Value = null;
+			}
+
+			var result = new TestResult(id, name, outcome, Truncate(detail, 700), Math.Round(watch.Elapsed.TotalSeconds, 2));
+			results.Add(result);
+			Console.WriteLine($"E2E|{id}|{outcome}|{result.Seconds}s|{name}|{result.Detail}");
+			StatusChanged?.Invoke($"run {runId}: {results.Count} done, {results.Count(item => item.Outcome == "FAIL")} failed (last {id})", null);
+		}
+
+		private static async Task<string> DownloadAsync(HttpClient client, int size, HttpMethod method)
+		{
+			var watch = Stopwatch.StartNew();
+			using var request = new HttpRequestMessage(method, $"/e2e/bytes?size={size}&seed=3");
+			using var response = await client.SendAsync(request);
+			response.EnsureSuccessStatusCode();
+			var body = await response.Content.ReadAsByteArrayAsync();
+			Check(body.Length == size, $"got {body.Length} bytes of {size}");
+			Check(Sha(body) == Sha(Pattern(size, 3)), "the bytes differ");
+			return $"{size} bytes identical in {watch.Elapsed.TotalSeconds:F1}s";
+		}
+
+		private static async Task<string> UploadAsync(HttpClient client, int size)
+		{
+			var watch = Stopwatch.StartNew();
+			var bytes = Pattern(size, 5);
+			using var content = new ByteArrayContent(bytes);
+			content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+			using var response = await client.PostAsync("/e2e/hash", content);
+			response.EnsureSuccessStatusCode();
+			var json = await JsonAsync(response);
+			Check(json.GetProperty("length").GetInt32() == size, $"the API got {json.GetProperty("length").GetInt32()} bytes of {size}");
+			Check(json.GetProperty("sha256").GetString() == Sha(bytes), "the bytes differ at the API");
+			return $"{size} bytes identical at the API in {watch.Elapsed.TotalSeconds:F1}s";
+		}
+
+		// Seconds until the API reports the request aborted, or null when it does not within the wait.
+		private static async Task<double?> WaitForAbortAsync(HttpClient client, string id, TimeSpan wait)
+		{
+			var watch = Stopwatch.StartNew();
+			while (watch.Elapsed < wait)
+			{
+				var state = await StateAsync(client);
+				if (state.GetProperty("aborted").EnumerateArray().Any(item => item.GetString() == id))
+				{
+					return watch.Elapsed.TotalSeconds;
+				}
+
+				await Task.Delay(300);
+			}
+
+			return null;
+		}
+
+		// What the AppHost gave the app, by name. The relay ids and anything that may hold a credential are shortened.
+		private static SortedDictionary<string, string> Variables()
+		{
+			var interesting = new SortedDictionary<string, string>(StringComparer.Ordinal);
+			foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables())
+			{
+				var name = (string)entry.Key;
+				var value = entry.Value as string ?? "";
+				if (name.StartsWith("services__", StringComparison.OrdinalIgnoreCase)
+					|| name.StartsWith("API_", StringComparison.OrdinalIgnoreCase)
+					|| name.StartsWith("E2E_", StringComparison.OrdinalIgnoreCase)
+					|| name.StartsWith("UNO_ASPIRE", StringComparison.OrdinalIgnoreCase)
+					|| name.StartsWith("OTEL_", StringComparison.OrdinalIgnoreCase))
+				{
+					var shortened = name.StartsWith("UNO_ASPIRE", StringComparison.Ordinal) || name.Contains("HEADERS", StringComparison.OrdinalIgnoreCase);
+					interesting[name] = shortened && value.Length > 8 ? $"{value[..4]}...({value.Length} chars)" : value;
+				}
+			}
+
+			return interesting;
+		}
+
+		private static string? FindServiceAddress(string scheme)
+		{
+			foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables())
+			{
+				if (string.Equals((string)entry.Key, $"services__api__{scheme}__0", StringComparison.OrdinalIgnoreCase))
+				{
+					return entry.Value as string;
+				}
+			}
+
+			return null;
+		}
+
+		private static async Task<JsonElement> StateAsync(HttpClient client)
+		{
+			using var response = await client.GetAsync($"/e2e/state?head={Head}");
+			return await JsonAsync(response);
+		}
+
+		private static int Hits(JsonElement state, string test, string method)
+		{
+			var count = 0;
+			foreach (var entry in state.GetProperty("hitCounts").EnumerateObject())
+			{
+				if (entry.Name.StartsWith($"{Head}|{test}|{method}|", StringComparison.Ordinal))
+				{
+					count += entry.Value.GetInt32();
+				}
+			}
+
+			return count;
+		}
+
+		private static async Task<JsonElement> JsonAsync(HttpResponseMessage response)
+		{
+			var text = await response.Content.ReadAsStringAsync();
+			try
+			{
+				using var document = JsonDocument.Parse(text);
+				return document.RootElement.Clone();
+			}
+			catch (JsonException)
+			{
+				throw new CheckFailedException($"status {(int)response.StatusCode} with a body that is not JSON: '{Truncate(text, 200)}'");
+			}
+		}
+
+		// The same bytes as the API's E2EApi.Pattern.
+		private static byte[] Pattern(int size, int seed)
+		{
+			var bytes = new byte[size];
+			for (var i = 0; i < size; i++)
+			{
+				bytes[i] = (byte)((i * 31 + seed + (i >> 8)) & 0xFF);
+			}
+
+			return bytes;
+		}
+
+		// Hot Reload check: an edit of this text shows in the next heartbeat.
+		private static string BeatLabel() => "heartbeat";
+
+		private static string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
+
+		private static void Check(bool condition, string message)
+		{
+			if (!condition)
+			{
+				throw new CheckFailedException(message);
+			}
+		}
+
+		private static string Flatten(Exception exception)
+		{
+			var text = new StringBuilder(exception.Message.ReplaceLineEndings(" "));
+			for (var inner = exception.InnerException; inner is not null; inner = inner.InnerException)
+			{
+				text.Append(" <- ").Append(inner.GetType().Name).Append(": ").Append(inner.Message.ReplaceLineEndings(" "));
+			}
+
+			return text.ToString();
+		}
+
+		private static string Truncate(string text, int length) => text.Length <= length ? text : text[..length] + "...";
+
+		// No Length and no Seek: the content cannot state a Content-Length.
+		private sealed class ForwardOnlyStream(byte[] bytes) : Stream
+		{
+			private int _position;
+
+			public override bool CanRead => true;
+
+			public override bool CanSeek => false;
+
+			public override bool CanWrite => false;
+
+			public override long Length => throw new NotSupportedException();
+
+			public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+			public override int Read(byte[] buffer, int offset, int count)
+			{
+				var read = Math.Min(Math.Min(count, 8192), bytes.Length - _position);
+				Array.Copy(bytes, _position, buffer, offset, read);
+				_position += read;
+				return read;
+			}
+
+			public override void Flush()
+			{
+			}
+
+			public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+			public override void SetLength(long value) => throw new NotSupportedException();
+
+			public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+		}
+	}
+}

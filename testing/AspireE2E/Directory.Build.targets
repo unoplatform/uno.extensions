@@ -1,0 +1,6 @@
+<Project>
+	<Target Name="AspireE2ERequirePackedPackages" BeforeTargets="CollectPackageReferences;BeforeBuild">
+		<Error Condition="'$(AspireE2EPackageVersion)' == '' or '$(AspireE2EPackageSource)' == ''"
+			   Text="testing/AspireE2E builds against packed Uno.Extensions packages. Run build/test-scripts/aspire-e2e.py, which writes testing/AspireE2E/PackedPackages.props (AspireE2EPackageVersion and AspireE2EPackageSource)." />
+	</Target>
+</Project>
