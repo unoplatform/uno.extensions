@@ -250,7 +250,7 @@ app.AddiOSSimulator().WithReference(api).WaitFor(api);
 | Desktop | `dotnet run --project <path> -f <tfm> --no-build --no-launch-profile` in the project folder | Process environment |
 | WebAssembly | the same, plus an HTTP endpoint for the served app | Baked into the bootstrapper at build time |
 | Android emulator | the same, plus `-p:AdbTarget=-e` | Baked into the APK at build time |
-| iOS simulator | the same, plus `-p:Device=<udid>` and `-p:_DeviceName=:v2:udid=<udid>` | Baked into the app bundle at build time |
+| iOS simulator | the same, plus `-p:Device=<udid>`, `-p:_DeviceName=:v2:udid=<udid>` and the app's output paths (see *iOS simulator*) | Baked into the app bundle at build time |
 | Android device | Explicit serial selection; no emulator flag | Baked into the APK by the selected head's scoped build |
 | iOS device | Explicit hardware UDID selection on macOS/Xcode | Baked into the device app by the selected head's scoped build |
 
@@ -794,6 +794,31 @@ simulator launcher with the iOS 27.1 workload pack only; the 26.0 pack ignored i
   is given one. The `Device` property is what its `--device` option sets, read by the iOS SDK 26.2
   and later; `_DeviceName` is the one every SDK reads. The UDID is in upper case, as .NET for iOS
   compares it.
+- The run also gets `-p:_MlaunchStandardOutputPath=/dev/stdout`,
+  `-p:_MlaunchStandardErrorPath=/dev/stderr` and the same two values as `StandardOutputPath` and
+  `StandardErrorPath`, so that the app's output reaches the head's log through a pty.
+  - Why: the head's output is a pipe, not a terminal. Without an output path, mlaunch then starts
+    the app with `simctl launch --console`, which gives the app two FIFOs and waits for their
+    content with events. macOS does not wake such a reader while one write larger than the FIFO's
+    free space is blocked, 8,192 bytes when it is empty, though a blocking read is woken. The app's
+    log entries are mirrored to `stderr` in one write each, so an entry over 8 KB, an exception
+    with a long stack trace for example, froze the logging thread for good, then every thread that
+    logged, with the head still shown as running. A plain `dotnet run` whose output is redirected
+    freezes the same way; in a terminal it does not.
+  - Given an output path, mlaunch gives the app a pty instead, reads it with a blocking read and
+    writes what it reads to the path, here its own output. It still waits for the app, looking for
+    its process every second, so the head runs while the app does and finishes when it exits, and
+    the stop below is unchanged.
+  - The `_Mlaunch` names are the iOS SDK's internal ones, in every workload pack from 17.0 for
+    .NET 8 to 27.2; the other two are the public ones, read from 27.2 on. Should a later mlaunch
+    stop honoring them, the app's output would no longer reach the head's log, and the app would
+    not freeze. An output path the AppHost adds with `WithArgs` comes later on the command line,
+    where MSBuild keeps the last value of a property.
+  - An entry longer than about 32 KB reaches the head's log cut at that length: the limit is the
+    system log's, the same in a terminal, and the telemetry carries the whole entry.
+  - *Proven* on macOS 27.2 with Xcode 27.2 and the 27.2 pack: entries of 10,000 and 20,000
+    characters, and the ones after them, reached the head's log. On the older packs the names were
+    read in their targets, not run.
 - Without `WithDevice`, the head lists the available iOS simulators with `xcrun simctl list
   devices --json` at each Start; an unavailable one, left by a runtime Xcode no longer has, is left
   out, since its build would succeed and its launch fail. One simulator is taken; several go to the

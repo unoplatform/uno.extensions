@@ -161,3 +161,19 @@ Review: A separate Aspire 13.6.5 dashboard offered 36 real Xcode simulators. Can
 - [x] Verify state and retry in a separate dashboard session before updating the PR.
 
 Review: The old DCP log showed `Failed to start resource` for `OperationCanceledException` after Cancel. Verified on Aspire 13.6.5 with the real command service, DCP, Xcode simulator discovery and scripted interaction answers: cancellation returned `Canceled`, the resource remained `NotStarted`, and the build marker was absent. A confirmed retry reached the guarded SDK build with two prompts total across both attempts. The separate headless dashboard run observed Not started; its full retry sequence was inconclusive because Fluent UI intermittently failed to focus the choice dialog. Start/Restart regressions passed; Release hosting tests: 316 passed, four platform skips. Incremental package-only Release build: no errors or warnings.
+
+## Large log entries on the iOS simulator head ([#3340](https://github.com/unoplatform/uno.extensions/issues/3340))
+
+- [x] Reproduce the freeze under the AppHost and with a plain `dotnet run`, with and without a terminal.
+- [x] Find what does not read the app's output: a standalone FIFO test, the app's and `simctl`'s stacks.
+- [x] Red test on the head's run arguments, then the output paths in `AddiOSSimulator`.
+- [x] Run the packed fix on a simulator: large entries, Stop, a second start, Hot Reload, telemetry.
+- [x] Record the cause, the 8,192-byte threshold and the system log's 32 KB limit in `spec.md`.
+
+Review: see *iOS simulator* in `spec.md` for the cause. The three argument tests failed before the
+change and pass after it; they run on every OS. With the packed head on a simulator (macOS 27.2,
+Xcode 27.2, the 27.2 pack), entries of 10,000 and 20,000 characters and every heartbeat after them
+reached `aspire logs`; the 200,000-character one arrived cut at 32,719 characters, and whole in
+the telemetry. Stop closed the app, a second start ran, a XAML and a C# change reached the app, and
+stopping the AppHost left no process. Older packs and Xcode versions were not run. Nothing was
+changed for the physical iOS head.
