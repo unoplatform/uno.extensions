@@ -1,0 +1,823 @@
+#!/usr/bin/env python3
+"""End-to-end test of Uno.Extensions.Aspire: a real AppHost, a real dev server, a real app.
+
+Starts the AppHost of testing/AspireE2E against PACKED Uno.Extensions packages, waits for the
+report the probe app posts to the API, and fails on any failed check. It then reads the app's
+telemetry from the dashboard, stops the head and the AppHost, and checks that nothing is left
+running. See specs/027-aspire-support/spec.md, "End-to-end test".
+
+The same script runs on a CI agent and on a developer machine (Linux and macOS):
+
+    # CI: the packages the package stage built
+    python3 build/test-scripts/aspire-e2e.py --packages <folder of .nupkg> --trust-dev-certificate
+
+    # Locally: pack this checkout first, under a version never used before
+    python3 build/test-scripts/aspire-e2e.py --pack 255.255.255.255-e2e.1 --packages <new folder>
+
+It needs a .NET 10 SDK with `dnx` (the AppHost starts the dev server through it), the Aspire
+CLI of the AppHost's Aspire version (Aspire 17 takes its orchestrator and dashboard from the
+CLI's bundle), a trusted ASP.NET Core development certificate and, on Linux, Xvfb.
+
+Ports come from ASPIRE_E2E_DASHBOARD_PORT, ASPIRE_E2E_OTLP_PORT, ASPIRE_E2E_RESOURCE_PORT,
+ASPIRE_E2E_API_HTTP_PORT and ASPIRE_E2E_API_HTTPS_PORT; a port not given is a free one.
+
+Exit code: 0 when every check passed, 1 when one failed, 2 when the run could not start,
+124 when the time limit was reached.
+"""
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+SAMPLE = REPO / "testing" / "AspireE2E"
+SOLUTION = SAMPLE / "AspireE2E.sln"
+APPHOST_PROJECT = SAMPLE / "AspireE2E.AppHost" / "AspireE2E.AppHost.csproj"
+APPHOST_ASSEMBLY = SAMPLE / "AspireE2E.AppHost" / "bin" / "Debug" / "net10.0" / "AspireE2E.AppHost.dll"
+APP_PROJECT = SAMPLE / "AspireE2E.App" / "AspireE2E.App.csproj"
+# Where the AppHost writes the environment of a head that has no process environment.
+VALUES_FOLDER = SAMPLE / "AspireE2E.App" / "obj" / "uno-aspire"
+PACKED_PACKAGES_PROPS = SAMPLE / "PackedPackages.props"
+PACKAGE_SOLUTION = REPO / "Uno.Extensions-packageonly.slnf"
+
+HOSTING_PACKAGE = "Uno.Extensions.Aspire.Hosting"
+CLIENT_PACKAGE = "Uno.Extensions.Aspire"
+DEV_SERVER_RESOURCE = "uno-devserver"
+
+# The checks every head runs, and the ones only a head that calls through the dev server relay runs.
+DIRECT_CHECKS = [f"T{number:02d}" for number in range(0, 34)]
+RELAYED_CHECKS = [f"T{number:02d}" for number in range(40, 47)]
+
+# What the script expects of each head. A second head is one more entry here, a case in the
+# AppHost's Program.cs and a target framework in the app's project file.
+HEADS = {
+    "desktop": {
+        # The name of the head in the AppHost, and the one the probe reports itself under.
+        "resource": "app-desktop",
+        "report": "desktop",
+        "relayed": False,
+        "checks": DIRECT_CHECKS,
+        # T22: a handler that did not ask for gzip leaves a body the API compressed unasked.
+        "not_applicable": {"T22"},
+        # Starts with the AppHost. A head with explicit start is started through the Aspire CLI.
+        "explicit_start": False,
+        # Gets a process environment: nothing is written into the app's obj folder.
+        "values_file": None,
+    },
+}
+
+# States of a head that mean it will not report.
+ENDED_STATES = ("FailedToStart", "Finished", "Exited", "RuntimeUnhealthy")
+
+# Seconds.
+API_TIMEOUT = 300
+REPORT_TIMEOUT = 900
+HEAD_LOG_TIMEOUT = 30
+TELEMETRY_TIMEOUT = 120
+STOP_TIMEOUT = 60
+RESTART_TIMEOUT = 300
+CLI_TIMEOUT = 120
+BUILD_TIMEOUT = 1200
+PACK_TIMEOUT = 2400
+
+
+class Failure(Exception):
+    """The run cannot go on."""
+
+
+class TimeLimit(Failure):
+    """The overall time limit was reached."""
+
+
+def log(message=""):
+    print(message, flush=True)
+
+
+def step(title):
+    log()
+    log(f"=== {title}")
+
+
+class Run:
+    def __init__(self, arguments):
+        self.arguments = arguments
+        self.head = HEADS[arguments.head]
+        self.output = Path(arguments.output).resolve()
+        self.resource_logs = self.output / "resources"
+        self.started = time.monotonic()
+        self.deadline = self.started + arguments.timeout
+        self.results = []
+        self.apphost = None
+        self.apphost_log = None
+        self.xvfb = None
+        self.owned = {}
+        self.version = None
+        self.packages = None
+        self.ports = {}
+        self.environment = dict(os.environ)
+        # The CLIs must not ask anything nor report usage from a test run.
+        self.environment.update({
+            "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+            "DOTNET_NOLOGO": "1",
+            "ASPIRE_CLI_TELEMETRY_OPTOUT": "true",
+        })
+
+    # ----- results -------------------------------------------------------------------------
+
+    def record(self, name, passed, detail=""):
+        self.results.append((name, passed, detail))
+        log(f"[{'PASS' if passed else 'FAIL'}] {name}{': ' + detail if detail else ''}")
+        if not passed and os.environ.get("TF_BUILD"):
+            log(f"##vso[task.logissue type=error]Aspire end-to-end: {name}: {detail}")
+
+    def check(self, name, action):
+        """Runs one check; a failure is recorded and the run goes on to the next check."""
+        try:
+            detail = action()
+        except TimeLimit:
+            raise
+        except Failure as failure:
+            self.record(name, False, str(failure))
+            return False
+        self.record(name, True, detail or "")
+        return True
+
+    # ----- time ----------------------------------------------------------------------------
+
+    def remaining(self):
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise TimeLimit(f"the time limit of {self.arguments.timeout} s was reached")
+        return left
+
+    def wait_for(self, what, condition, timeout, interval=2, watch=None):
+        """Polls until the condition returns something; `watch` raises when waiting is pointless."""
+        end = time.monotonic() + min(timeout, self.remaining())
+        while True:
+            value = condition()
+            if value:
+                return value
+            if watch is not None:
+                watch()
+            if time.monotonic() >= end:
+                self.remaining()
+                raise Failure(f"{what}: not within {timeout} s")
+            time.sleep(interval)
+
+    # ----- processes -----------------------------------------------------------------------
+
+    def execute(self, command, log_name=None, timeout=CLI_TIMEOUT, cwd=None, check=True):
+        """Runs a command to its end, its output in a log file of the output folder when named."""
+        timeout = min(timeout, self.remaining())
+        try:
+            completed = subprocess.run(
+                [str(part) for part in command], cwd=str(cwd or REPO), env=self.environment,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=timeout)
+        except subprocess.TimeoutExpired as expired:
+            if log_name:
+                partial = expired.stdout or ""
+                (self.output / log_name).write_text(partial if isinstance(partial, str) else partial.decode(errors="replace"))
+            self.remaining()
+            raise Failure(f"`{' '.join(str(part) for part in command[:4])} ...` did not end within {int(timeout)} s")
+        except FileNotFoundError:
+            raise Failure(f"`{command[0]}` was not found on the PATH")
+        if log_name:
+            (self.output / log_name).write_text(completed.stdout)
+        if check and completed.returncode != 0:
+            where = f"see {log_name}" if log_name else tail(completed.stdout, 15)
+            raise Failure(f"`{' '.join(str(part) for part in command[:4])} ...` exited with {completed.returncode}: {where}")
+        return completed
+
+    def aspire(self, *command, timeout=CLI_TIMEOUT, check=True):
+        return self.execute(
+            ["aspire", *command, "--apphost", APPHOST_PROJECT, "--non-interactive", "--nologo"],
+            timeout=timeout, cwd=SAMPLE, check=check)
+
+    def snapshot_owned(self, *reported):
+        """The processes of this run, by id: the AppHost, what names it as its parent, and their children."""
+        if self.apphost is None:
+            return
+        table = process_table()
+        apphost = self.apphost.pid
+        roots = {apphost} | {pid for pid in reported if pid in table}
+        for pid, (_, command) in table.items():
+            # The orchestrator detaches from the AppHost and watches it; the dev server does the same.
+            if f"--monitor {apphost} " in command + " " or f"--ppid {apphost} " in command + " ":
+                roots.add(pid)
+        for pid in roots | descendants(table, roots):
+            if pid != os.getpid() and pid in table:
+                self.owned[pid] = table[pid][1]
+
+    def still_running(self):
+        table = process_table()
+        return {pid: command for pid, command in self.owned.items() if pid in table and table[pid][1] == command}
+
+    # ----- steps ---------------------------------------------------------------------------
+
+    def prepare_output(self):
+        self.output.mkdir(parents=True, exist_ok=True)
+        # Only what this script writes: a folder of packages given under the output is kept.
+        shutil.rmtree(self.resource_logs, ignore_errors=True)
+        for pattern in ("*.log", "*.json", "*.txt", "*.binlog"):
+            for stale in self.output.glob(pattern):
+                stale.unlink()
+
+    def check_tools(self):
+        step("Tools")
+        for tool, why in (("dotnet", "the .NET 10 SDK"), ("dnx", "the .NET 10 SDK: the AppHost starts the dev server through dnx")):
+            if shutil.which(tool) is None:
+                raise Failure(f"`{tool}` is not on the PATH ({why})")
+        log(f"dotnet SDK {self.execute(['dotnet', '--version']).stdout.strip()}")
+
+        sdk = re.search(r'Sdk="Aspire\.AppHost\.Sdk/([^"]+)"', APPHOST_PROJECT.read_text())
+        aspire_version = sdk.group(1) if sdk else "unknown"
+        if shutil.which("aspire") is None:
+            raise Failure(
+                f"the Aspire CLI is not on the PATH. The AppHost is on Aspire {aspire_version}, which takes its orchestrator "
+                f"and dashboard from the CLI: dotnet tool install -g Aspire.Cli --version {aspire_version}")
+        cli_version = self.execute(["aspire", "--version"]).stdout.strip().split("+")[0]
+        log(f"Aspire: the AppHost is on {aspire_version}, the CLI is {cli_version}")
+        if cli_version != aspire_version:
+            log(f"WARNING: the Aspire CLI ({cli_version}) is not the AppHost's version ({aspire_version})")
+
+    def locate_packages(self):
+        step("Packages")
+        self.packages = Path(self.arguments.packages).resolve()
+        if self.arguments.pack:
+            self.pack(self.arguments.pack)
+
+        prefix, suffix = f"{HOSTING_PACKAGE}.", ".nupkg"
+        hosting = sorted(self.packages.glob(f"{prefix}*{suffix}"))
+        if len(hosting) != 1:
+            raise Failure(f"{self.packages} holds {len(hosting)} {HOSTING_PACKAGE} packages, expected one")
+        self.version = hosting[0].name[len(prefix):-len(suffix)]
+        if not (self.packages / f"{CLIENT_PACKAGE}.{self.version}.nupkg").is_file():
+            raise Failure(f"{self.packages} has no {CLIENT_PACKAGE} {self.version}")
+        log(f"Uno.Extensions {self.version} from {self.packages}")
+
+        # NuGet takes a version it already extracted from its cache, whatever the folder holds.
+        cache = Path(os.environ.get("NUGET_PACKAGES") or Path.home() / ".nuget" / "packages")
+        for package in sorted(self.packages.glob(f"*.{self.version}.nupkg")):
+            identifier = package.name[:-len(f".{self.version}.nupkg")].lower()
+            cached = cache / identifier / self.version.lower() / f"{identifier}.{self.version.lower()}.nupkg.sha512"
+            if cached.is_file() and cached.read_text().strip() != base64.b64encode(hashlib.sha512(package.read_bytes()).digest()).decode():
+                raise Failure(
+                    f"{identifier} {self.version} is in the NuGet cache ({cache}) with other content than {package.name}: "
+                    "the run would test the cached one. Pack under a version never used before.")
+
+        PACKED_PACKAGES_PROPS.write_text(
+            "<Project>\n"
+            "\t<!-- Written by build/test-scripts/aspire-e2e.py. Not checked in. -->\n"
+            "\t<PropertyGroup>\n"
+            f"\t\t<AspireE2EPackageVersion>{self.version}</AspireE2EPackageVersion>\n"
+            f"\t\t<AspireE2EPackageSource>{self.packages}</AspireE2EPackageSource>\n"
+            "\t</PropertyGroup>\n"
+            "</Project>\n")
+
+    def pack(self, version):
+        cache = Path(os.environ.get("NUGET_PACKAGES") or Path.home() / ".nuget" / "packages")
+        if self.packages.exists() and any(self.packages.glob("*.nupkg")):
+            raise Failure(f"--pack: {self.packages} already holds packages. Give a new folder.")
+        if (cache / CLIENT_PACKAGE.lower() / version.lower()).exists():
+            raise Failure(f"--pack: {version} is already in the NuGet cache ({cache}). Give a version never used before.")
+        self.packages.mkdir(parents=True, exist_ok=True)
+        log(f"Packing {PACKAGE_SOLUTION.name} as {version}")
+        self.execute(
+            ["dotnet", "build", PACKAGE_SOLUTION, "-c", "Release", "-r", "-v:m",
+             f"-p:PackageOutputPath={self.packages}", f"-p:PackageVersion={version}"],
+            log_name="pack.log", timeout=PACK_TIMEOUT)
+
+    def build(self):
+        step("Build")
+        self.execute(
+            ["dotnet", "build", SOLUTION, "-c", "Debug", "-v:m", f"-bl:{self.output / 'build.binlog'}"],
+            log_name="build.log", timeout=BUILD_TIMEOUT)
+        self.check("the sample builds against the packed packages", self.packed_packages_are_used)
+
+    def packed_packages_are_used(self):
+        packed = {package.name[:-len(f".{self.version}.nupkg")].lower() for package in self.packages.glob(f"*.{self.version}.nupkg")}
+        used = 0
+        for project, required in ((APP_PROJECT, CLIENT_PACKAGE), (APPHOST_PROJECT, HOSTING_PACKAGE)):
+            libraries = json.loads((project.parent / "obj" / "project.assets.json").read_text())["libraries"]
+            versions = {name.split("/")[0].lower(): name.split("/")[1] for name in libraries}
+            if versions.get(required.lower()) != self.version:
+                raise Failure(f"{project.name} restored {required} {versions.get(required.lower())}, not {self.version}")
+            other = {name: version for name, version in versions.items() if name in packed and version != self.version}
+            if other:
+                raise Failure(f"{project.name} restored other versions of packed packages: {other}")
+            used += sum(1 for name in versions if name in packed)
+        return f"{used} package references at {self.version}"
+
+    def check_certificate(self):
+        step("Development certificate")
+        if self.execute(["dotnet", "dev-certs", "https", "--check", "--trust"], check=False).returncode == 0:
+            log("A trusted ASP.NET Core development certificate is present.")
+            return
+        if not self.arguments.trust_dev_certificate:
+            raise Failure(
+                "no trusted ASP.NET Core development certificate: the app calls the API over https. Run "
+                "`dotnet dev-certs https --trust`, or pass --trust-dev-certificate to let this script do it.")
+        # On Linux, the command returns an error when one of several trust stores cannot be written,
+        # with the certificate trusted for .NET: the battery's first call is what tells.
+        trusted = self.execute(["dotnet", "dev-certs", "https", "--trust"], log_name="dev-certs.log", check=False)
+        log(f"dotnet dev-certs https --trust exited with {trusted.returncode}")
+
+    def start_display(self):
+        if sys.platform != "linux" or self.environment.get("DISPLAY"):
+            return
+        step("Display")
+        if shutil.which("Xvfb") is None:
+            raise Failure("no DISPLAY and no Xvfb: the desktop head needs a display server (apt-get install xvfb)")
+        number = next((n for n in range(99, 200) if not Path(f"/tmp/.X11-unix/X{n}").exists() and not Path(f"/tmp/.X{n}-lock").exists()), None)
+        if number is None:
+            raise Failure("no free X display number between 99 and 199")
+        self.xvfb = subprocess.Popen(
+            ["Xvfb", f":{number}", "-screen", "0", "1280x1024x24", "-nolisten", "tcp"],
+            stdout=(self.output / "xvfb.log").open("w"), stderr=subprocess.STDOUT)
+        self.wait_for("the Xvfb display", lambda: Path(f"/tmp/.X11-unix/X{number}").exists() or self.xvfb.poll() is not None, 30, interval=0.5)
+        if self.xvfb.poll() is not None:
+            raise Failure(f"Xvfb exited with {self.xvfb.returncode}: see xvfb.log")
+        self.environment["DISPLAY"] = f":{number}"
+        log(f"Xvfb on display :{number}")
+
+    def warm_dev_server_cli(self):
+        """The AppHost gives the dev server two minutes to register: the download of its CLI is taken out of them."""
+        step("Dev server CLI")
+        uno_version = self.execute(["dotnet", "msbuild", APP_PROJECT, "-getProperty:UnoVersion", "-nologo"]).stdout.strip().splitlines()[-1]
+        self.execute(["dnx", "-y", f"uno.devserver@{uno_version}", "disco", "--json"], log_name="devserver-cli.log", timeout=600, cwd=SAMPLE)
+        log(f"uno.devserver {uno_version} is available")
+
+    def start_apphost(self):
+        step("AppHost")
+        for name, variable in (("dashboard", "ASPIRE_E2E_DASHBOARD_PORT"), ("otlp", "ASPIRE_E2E_OTLP_PORT"), ("resource", "ASPIRE_E2E_RESOURCE_PORT"),
+                               ("http", "ASPIRE_E2E_API_HTTP_PORT"), ("https", "ASPIRE_E2E_API_HTTPS_PORT")):
+            self.ports[name] = int(os.environ[variable]) if os.environ.get(variable) else free_port()
+        log(f"Ports: {self.ports}")
+
+        environment = dict(self.environment)
+        environment.update({
+            # launchSettings.json is not checked in: what a launch profile would set.
+            "DOTNET_ENVIRONMENT": "Development",
+            "ASPNETCORE_ENVIRONMENT": "Development",
+            "ASPNETCORE_URLS": f"http://localhost:{self.ports['dashboard']}",
+            "ASPIRE_DASHBOARD_OTLP_ENDPOINT_URL": f"http://localhost:{self.ports['otlp']}",
+            "ASPIRE_RESOURCE_SERVICE_ENDPOINT_URL": f"http://localhost:{self.ports['resource']}",
+            "ASPIRE_ALLOW_UNSECURED_TRANSPORT": "true",
+            # Read by the sample's AppHost.
+            "E2E_API_HTTP_PORT": str(self.ports["http"]),
+            "E2E_API_HTTPS_PORT": str(self.ports["https"]),
+            "E2E_HEADS": self.arguments.head,
+            "E2E_LOG_DIR": str(self.resource_logs),
+        })
+        if self.arguments.fail_check:
+            environment["E2E_FAIL_CHECK"] = self.arguments.fail_check
+
+        # The assembly and not `dotnet run`: the process this script starts is the AppHost itself.
+        self.apphost_log = (self.output / "apphost.log").open("w")
+        self.apphost = subprocess.Popen(
+            ["dotnet", str(APPHOST_ASSEMBLY)], cwd=str(APPHOST_PROJECT.parent), env=environment,
+            stdout=self.apphost_log, stderr=subprocess.STDOUT)
+        log(f"AppHost started: process {self.apphost.pid}")
+
+    def api(self, path):
+        return f"http://localhost:{self.ports['http']}{path}"
+
+    def state(self):
+        with urllib.request.urlopen(self.api(f"/e2e/state?head={self.head['report']}"), timeout=15) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def try_state(self):
+        try:
+            return self.state()
+        except (urllib.error.URLError, OSError, ValueError):
+            return None
+
+    def resource_states(self, resource):
+        states = self.resource_logs / "resource-states.log"
+        if not states.is_file():
+            return []
+        lines = [line.split(" ", 2) for line in states.read_text(errors="replace").splitlines()]
+        return [line[2] for line in lines if len(line) == 3 and line[1] == resource]
+
+    def head_log(self):
+        path = self.resource_logs / f"{self.head['resource']}.log"
+        return path.read_text(errors="replace") if path.is_file() else ""
+
+    def apphost_must_run(self):
+        if self.apphost.poll() is not None:
+            raise Failure(f"the AppHost exited with {self.apphost.returncode}: see apphost.log")
+
+    def head_must_run(self):
+        self.apphost_must_run()
+        states = self.resource_states(self.head["resource"])
+        if states and states[-1].split(" ")[0] in ENDED_STATES:
+            raise Failure(f"the head {self.head['resource']} ended ({states[-1]}): see resources/{self.head['resource']}.log")
+        if re.search(r"UntrustedRoot|RemoteCertificate(NameMismatch|ChainErrors)", self.head_log()):
+            raise Failure("the app does not trust the API's development certificate: see the head's log")
+
+    def wait_for_report(self):
+        step("Battery")
+        self.wait_for("the API", self.try_state, API_TIMEOUT, watch=self.apphost_must_run)
+        log(f"The API answers on {self.api('')}")
+        if self.head["explicit_start"]:
+            self.aspire("resource", self.head["resource"], "start")
+
+        def report():
+            state = self.try_state()
+            return state if state and state["reports"].get(self.head["report"]) else None
+
+        try:
+            state = self.wait_for("the report of the head", report, self.arguments.report_timeout, watch=self.head_must_run)
+        except TimeLimit:
+            raise
+        except Failure as failure:
+            # What the head's own log says of how far it got.
+            head_log = self.head_log()
+            if "E2E|SUMMARY|" in head_log:
+                reached = "the battery ended but its report did not reach the API"
+            elif "E2E|START|" in head_log:
+                checks = re.findall(r"E2E\|(T\d\d)\|", head_log)
+                reached = f"the battery started and did not end; last check reported: {checks[-1] if checks else 'none'}"
+            else:
+                states = self.resource_states(self.head["resource"])
+                reached = f"the app never started its battery; state of the head: {states[-1] if states else 'unknown'}"
+            raise Failure(f"{failure}; {reached}")
+
+        (self.output / "state.json").write_text(json.dumps(state, indent=2))
+        return state["reports"][self.head["report"]]
+
+    def print_report(self, report):
+        lines = [
+            f"{report.get('head')} run {report.get('run')}: relayed={report.get('relayed')} environment={report.get('environment')} "
+            f"{report.get('runtime')} on {report.get('os')}; {report.get('passed')} passed, failed {report.get('failed')}, {report.get('seconds')} s"]
+        for result in report.get("results", []):
+            lines.append(f"  {result['id']} {result['outcome']:<4} {result['seconds']:>6} s  {result['name']} :: {result['detail']}")
+        lines.append("  variables:")
+        for name, value in sorted((report.get("variables") or {}).items()):
+            lines.append(f"    {name}={value}")
+        (self.output / "report.txt").write_text("\n".join(lines) + "\n")
+        log("\n".join(lines))
+
+    def battery_passed(self, report):
+        outcomes = {result["id"]: result for result in report.get("results", [])}
+        problems = []
+        if report.get("head") != self.head["report"] or report.get("relayed") != self.head["relayed"]:
+            problems.append(f"the report is of head '{report.get('head')}', relayed={report.get('relayed')}")
+        if report.get("environment") != "Development":
+            problems.append(f"the app ran in the '{report.get('environment')}' environment, not Development")
+        if list(outcomes) != self.head["checks"]:
+            missing = [check for check in self.head["checks"] if check not in outcomes]
+            extra = [check for check in outcomes if check not in self.head["checks"]]
+            problems.append(f"the checks are not the expected ones: missing {missing}, unexpected {extra}")
+        for identifier, result in outcomes.items():
+            if result["outcome"] == "PASS" or (result["outcome"] == "NA" and identifier in self.head["not_applicable"]):
+                continue
+            problems.append(f"{identifier} {result['outcome']} ({result['name']}): {result['detail']}")
+        if problems:
+            raise Failure("; ".join(problems))
+        not_applicable = [identifier for identifier, result in outcomes.items() if result["outcome"] == "NA"]
+        return f"{report.get('passed')} passed, 0 failed, not applicable: {not_applicable or 'none'}, in {report.get('seconds')} s"
+
+    def app_received(self, report):
+        """What the AppHost gave the app, read from the app's own environment."""
+        variables = {name.lower(): value for name, value in (report.get("variables") or {}).items()}
+        https = f"https://localhost:{self.ports['https']}"
+        expected = {
+            "e2e_external": "https://example.com/api?x=1",
+            "otel_service_name": self.head["resource"],
+        }
+        if not self.head["relayed"]:
+            expected.update({
+                "services__api__https__0": https,
+                "services__api__http__0": f"http://localhost:{self.ports['http']}",
+                "e2e_loopback": "http://localhost:9999/unrelated",
+                "e2e_alias": f"{https}/e2e/echo/alias?x=1",
+            })
+        problems = [f"{name} is '{variables.get(name)}', expected '{value}'" for name, value in expected.items() if variables.get(name) != value]
+        if not variables.get("otel_exporter_otlp_endpoint"):
+            problems.append("no OTEL_EXPORTER_OTLP_ENDPOINT")
+        if self.head["relayed"] != ("uno_aspire_http_relay" in variables):
+            problems.append(f"UNO_ASPIRE_HTTP_RELAY is {'missing' if self.head['relayed'] else 'set on a head that calls the API directly'}")
+        if problems:
+            raise Failure("; ".join(problems))
+        return f"{len(expected)} values as the AppHost set them, OTLP endpoint present"
+
+    def values_file(self):
+        written = sorted(str(path.relative_to(VALUES_FOLDER)) for path in VALUES_FOLDER.rglob("*.proj")) if VALUES_FOLDER.is_dir() else []
+        if self.head["values_file"] is None:
+            if written:
+                raise Failure(f"a head with a process environment wrote into the app: {written}")
+            return "nothing written into the app's obj folder: the head has a process environment"
+        if self.head["values_file"] not in written:
+            raise Failure(f"{self.head['values_file']} is not in {VALUES_FOLDER}: {written}")
+        return f"{self.head['values_file']} written"
+
+    def head_log_shows_the_app(self):
+        # The build's output, then the app's console: its start, the end of its battery, the report accepted by the API.
+        expected = ("Build succeeded.", "E2E|START|", "E2E|SUMMARY|", "E2E|REPORT|2")
+
+        def missing():
+            head_log = self.head_log()
+            return [line for line in expected if line not in head_log]
+
+        # The AppHost forwards the app's console a moment after the app wrote it: the report can be at the API first.
+        end = time.monotonic() + min(HEAD_LOG_TIMEOUT, self.remaining())
+        while missing() and time.monotonic() < end:
+            time.sleep(1)
+        if missing():
+            raise Failure(f"{missing()} not in the head's log (resources/{self.head['resource']}.log) within {HEAD_LOG_TIMEOUT} s")
+        return "the build and the app's console output are in the head's log"
+
+    def dev_server_runs(self):
+        states = self.resource_states(DEV_SERVER_RESOURCE)
+        if not states or states[-1] != "Running":
+            raise Failure(f"the dev server is not running: states {states or 'none'}; see resources/{DEV_SERVER_RESOURCE}.log")
+        port = re.search(r"-p:UnoRemoteControlPort=(\d+)", self.head_log())
+        if not port:
+            raise Failure("the head was not started with the dev server's port (UnoRemoteControlPort)")
+        return f"started by the AppHost, the head was given its port {port.group(1)}"
+
+    def telemetry_reached_the_dashboard(self):
+        resource = self.head["resource"]
+        last = {"traces": "none read", "logs": "none read"}
+
+        def exported():
+            traces = self.aspire("otel", "traces", resource, "--format", "json", "-n", "200", check=False)
+            logs = self.aspire("otel", "logs", resource, "--format", "json", "-n", "50", check=False)
+            (self.output / "traces.json").write_text(traces.stdout)
+            (self.output / "logs.json").write_text(logs.stdout)
+            parsed_traces, parsed_logs = json_array(traces.stdout), json_array(logs.stdout)
+            if parsed_traces is None or parsed_logs is None:
+                last["traces"] = tail(traces.stdout, 3)
+                return None
+            linked = 0
+            for trace in parsed_traces:
+                spans = trace.get("spans", [])
+                app_spans = {span.get("spanId") for span in spans if span.get("source") == resource}
+                if any(span.get("parentSpanId") in app_spans and str(span.get("source", "")).startswith("api") for span in spans):
+                    linked += 1
+            app_logs = [entry for entry in parsed_logs if entry.get("resourceName") == resource]
+            last["traces"] = f"{len(parsed_traces)} traces of the app, {linked} with the API's span as child"
+            last["logs"] = f"{len(app_logs)} log entries of the app"
+            return (len(parsed_traces), linked, len(app_logs)) if linked and app_logs else None
+
+        try:
+            traces, linked, logs = self.wait_for("the app's telemetry on the dashboard", exported, TELEMETRY_TIMEOUT, interval=5)
+        except TimeLimit:
+            raise
+        except Failure as failure:
+            raise Failure(f"{failure} ({last['traces']}; {last['logs']})")
+        return f"of the last {traces} traces of the app, {linked} have the API's span as child; {logs} log entries read"
+
+    def app_process(self):
+        state = self.try_state()
+        return (state or {}).get("processes", {}).get(self.head["report"])
+
+    def heartbeat(self):
+        state = self.try_state()
+        return ((state or {}).get("heartbeats", {}).get(self.head["report"]) or {}).get("n")
+
+    def stopping_the_head_closes_the_app(self, process):
+        first = self.heartbeat()
+        self.wait_for("a heartbeat of the app", lambda: (self.heartbeat() or 0) > (first or 0), 30, interval=1)
+        self.snapshot_owned(process)
+        self.aspire("resource", self.head["resource"], "stop")
+        self.wait_for(f"the end of the app (process {process})", lambda: process not in process_table(), STOP_TIMEOUT, interval=1)
+        stopped = self.heartbeat()
+        time.sleep(8)
+        if self.heartbeat() != stopped:
+            raise Failure("the app's heartbeat went on after its head stopped")
+        states = self.resource_states(self.head["resource"])
+        return f"process {process} ended, no heartbeat after number {stopped}; head: {states[-1] if states else 'unknown'}"
+
+    def the_head_starts_again(self, previous):
+        self.aspire("resource", self.head["resource"], "start", timeout=RESTART_TIMEOUT)
+        process = self.wait_for(
+            "a call of the restarted app", lambda: self.app_process() if self.app_process() != previous else None,
+            RESTART_TIMEOUT, watch=self.head_must_run)
+        self.snapshot_owned(process)
+        return f"the app runs again as process {process}"
+
+    def stopping_the_apphost_stops_everything(self):
+        state = self.try_state() or {}
+        self.snapshot_owned(state.get("apiProcess"), self.app_process())
+        owned = dict(self.owned)
+        stopped = self.aspire("stop", check=False)
+        try:
+            self.apphost.wait(timeout=min(STOP_TIMEOUT, self.remaining()))
+        except subprocess.TimeoutExpired:
+            raise Failure(f"the AppHost still runs {STOP_TIMEOUT} s after `aspire stop` (exit code {stopped.returncode}): {tail(stopped.stdout, 3)}")
+        self.left_running(STOP_TIMEOUT)
+        return f"the AppHost exited with {self.apphost.returncode}; all {len(owned)} processes of the run ended"
+
+    def left_running(self, timeout):
+        """Waits for the processes of the run to end; raises with the ones that did not."""
+        end = time.monotonic() + min(timeout, self.remaining())
+        while True:
+            running = self.still_running()
+            if not running:
+                return False
+            if time.monotonic() >= end:
+                raise Failure("left running: " + "; ".join(f"{pid} {command[:120]}" for pid, command in running.items()))
+            time.sleep(1)
+
+    def nothing_left_in_the_app(self):
+        left = sorted(str(path.relative_to(VALUES_FOLDER)) for path in VALUES_FOLDER.rglob("*.proj")) if VALUES_FOLDER.is_dir() else []
+        if left:
+            raise Failure(f"left in {VALUES_FOLDER}: {left}")
+        return "no .proj file in obj/uno-aspire"
+
+    # ----- the run -------------------------------------------------------------------------
+
+    def run(self):
+        self.prepare_output()
+        self.check_tools()
+        self.locate_packages()
+        self.build()
+        self.check_certificate()
+        self.start_display()
+        self.warm_dev_server_cli()
+        self.start_apphost()
+
+        report = self.wait_for_report()
+        self.print_report(report)
+        step("Checks")
+        self.check("the battery of calls", lambda: self.battery_passed(report))
+        self.check("what the app received", lambda: self.app_received(report))
+        self.check("what is written into the app", self.values_file)
+        self.check("the head's log", self.head_log_shows_the_app)
+        self.check("the dev server", self.dev_server_runs)
+        self.check("telemetry on the dashboard", self.telemetry_reached_the_dashboard)
+
+        process = report.get("processId")
+        if self.check("stopping the head closes the app", lambda: self.stopping_the_head_closes_the_app(process)):
+            self.check("the head starts again", lambda: self.the_head_starts_again(process))
+        self.check("stopping the AppHost stops everything", self.stopping_the_apphost_stops_everything)
+        self.check("nothing is left in the app", self.nothing_left_in_the_app)
+
+    def clean_up(self):
+        """Stops what the run started, whatever state it is in. Never raises."""
+        try:
+            if self.apphost is not None:
+                self.snapshot_owned()
+                if self.apphost.poll() is None:
+                    log(f"Stopping the AppHost (process {self.apphost.pid})")
+                    self.apphost.terminate()
+                    try:
+                        self.apphost.wait(timeout=20)
+                    except subprocess.TimeoutExpired:
+                        self.apphost.kill()
+                        self.apphost.wait(timeout=10)
+                # The orchestrator and the dev server end by themselves once the AppHost is gone.
+                end = time.monotonic() + 30
+                while self.still_running() and time.monotonic() < end:
+                    time.sleep(1)
+                for wanted in (signal.SIGTERM, signal.SIGKILL):
+                    for pid, command in self.still_running().items():
+                        log(f"Ending a process the run left: {pid} {command[:120]}")
+                        try:
+                            os.kill(pid, wanted)
+                        except OSError:
+                            pass
+                    time.sleep(2)
+                if self.apphost_log is not None:
+                    self.apphost_log.close()
+        except Exception as problem:  # noqa: BLE001 - the clean-up goes on to the display
+            log(f"Clean-up of the AppHost: {problem!r}")
+        try:
+            if self.xvfb is not None and self.xvfb.poll() is None:
+                self.xvfb.terminate()
+                self.xvfb.wait(timeout=10)
+        except Exception as problem:  # noqa: BLE001
+            log(f"Clean-up of Xvfb: {problem!r}")
+
+    def summary(self, problem):
+        step("Summary")
+        lines = [f"{'PASS' if passed else 'FAIL'}  {name}{': ' + detail if detail else ''}" for name, passed, detail in self.results]
+        if problem:
+            lines.append(f"FAIL  {problem}")
+        failed = bool(problem) or any(not passed for _, passed, _ in self.results)
+        lines.append(f"{'FAILED' if failed else 'PASSED'} in {int(time.monotonic() - self.started)} s; head {self.arguments.head}, Uno.Extensions {self.version}")
+        log("\n".join(lines))
+        try:
+            (self.output / "summary.txt").write_text("\n".join(lines) + "\n")
+        except OSError:
+            pass
+        if failed:
+            for name in ("apphost.log", f"resources/{self.head['resource']}.log", f"resources/{DEV_SERVER_RESOURCE}.log"):
+                path = self.output / name
+                if path.is_file():
+                    log(f"\n--- last lines of {name}")
+                    log(tail(path.read_text(errors="replace"), 40))
+        log(f"\nLogs: {self.output}")
+        return failed
+
+
+def process_table():
+    """Every process: id -> (parent id, command line)."""
+    listed = subprocess.run(["ps", "-eww", "-o", "pid=,ppid=,args="], stdout=subprocess.PIPE, text=True, errors="replace", timeout=30).stdout
+    table = {}
+    for line in listed.splitlines():
+        parts = line.strip().split(None, 2)
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            table[int(parts[0])] = (int(parts[1]), parts[2] if len(parts) > 2 else "")
+    return table
+
+
+def descendants(table, roots):
+    found, pending = set(), list(roots)
+    while pending:
+        parent = pending.pop()
+        for pid, (ppid, _) in table.items():
+            if ppid == parent and pid not in found:
+                found.add(pid)
+                pending.append(pid)
+    return found
+
+
+def free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def json_array(text):
+    """The JSON array a CLI wrote, which may follow other lines; None when there is none."""
+    start = text.find("[")
+    if start < 0:
+        return None
+    try:
+        parsed = json.loads(text[start:])
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, list) else None
+
+
+def tail(text, lines):
+    return "\n".join((text or "").splitlines()[-lines:])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--packages", required=True, help="the folder of the packed Uno.Extensions packages (.nupkg) to test")
+    parser.add_argument("--pack", metavar="VERSION", help="pack this checkout as VERSION into the --packages folder first")
+    parser.add_argument("--head", choices=sorted(HEADS), default="desktop", help="the head of the app to test (default: desktop)")
+    parser.add_argument("--output", default=str(REPO / "artifacts" / "aspire-e2e"), help="where the logs go (default: artifacts/aspire-e2e)")
+    parser.add_argument("--timeout", type=int, default=1800, help="the time limit of the whole run, in seconds (default: 1800)")
+    parser.add_argument("--report-timeout", type=int, default=REPORT_TIMEOUT, help=f"how long the head has to report, in seconds (default: {REPORT_TIMEOUT})")
+    parser.add_argument("--trust-dev-certificate", action="store_true", help="trust the ASP.NET Core development certificate when it is not: for CI agents")
+    parser.add_argument("--fail-check", metavar="ID", help="make the probe fail this check (T05, for example): proves that the run goes red")
+    arguments = parser.parse_args()
+
+    run = Run(arguments)
+
+    def interrupted(number, _frame):
+        raise TimeLimit(f"interrupted by signal {number}")
+
+    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGINT, interrupted)
+
+    # Should the checks of the deadline be bypassed by a call that does not return: the last resort.
+    def last_resort():
+        log("The run did not end after its time limit: ending it.")
+        run.clean_up()
+        os._exit(124)
+
+    watchdog = threading.Timer(arguments.timeout + 180, last_resort)
+    watchdog.daemon = True
+    watchdog.start()
+
+    problem, code = None, 0
+    try:
+        run.run()
+    except TimeLimit as limit:
+        problem, code = str(limit), 124
+    except Failure as failure:
+        problem, code = str(failure), 1 if run.apphost is not None else 2
+    except Exception as unexpected:  # noqa: BLE001 - reported as a failed run, after the clean-up
+        problem, code = f"{type(unexpected).__name__}: {unexpected}", 1
+    finally:
+        run.clean_up()
+
+    if problem and os.environ.get("TF_BUILD"):
+        log(f"##vso[task.logissue type=error]Aspire end-to-end: {problem}")
+    failed = run.summary(problem)
+    watchdog.cancel()
+    sys.exit(code if code else (1 if failed else 0))
+
+
+if __name__ == "__main__":
+    main()

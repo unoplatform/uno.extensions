@@ -1,0 +1,2 @@
+# Written by build/test-scripts/aspire-e2e.sh: the version and the folder of the packed packages under test.
+PackedPackages.props
