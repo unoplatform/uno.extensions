@@ -30,28 +30,22 @@ internal static class AndroidSdk
 
 	internal static string? FindTool(string directory, string executable, IEnumerable<string?> roots, string? path, Func<string, bool> exists)
 	{
-		foreach (var root in roots)
+		foreach (var root in roots.Where(root => !string.IsNullOrWhiteSpace(root) && Path.IsPathFullyQualified(root)))
 		{
-			if (!string.IsNullOrWhiteSpace(root) && Path.IsPathFullyQualified(root))
+			var candidate = Path.Join(root, directory, executable);
+			if (exists(candidate))
 			{
-				var candidate = Path.Join(root, directory, executable);
-				if (exists(candidate))
-				{
-					return candidate;
-				}
+				return candidate;
 			}
 		}
 
 		// Relative and empty PATH entries would search the working directory.
-		foreach (var entry in (path ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+		foreach (var entry in (path ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries).Where(Path.IsPathFullyQualified))
 		{
-			if (Path.IsPathFullyQualified(entry))
+			var candidate = Path.Join(entry, executable);
+			if (exists(candidate))
 			{
-				var candidate = Path.Join(entry, executable);
-				if (exists(candidate))
-				{
-					return candidate;
-				}
+				return candidate;
 			}
 		}
 
