@@ -372,3 +372,5 @@ For Android emulator services, the DevServer HTTP relay replaces the loopback-IP
 When aligning AppHost APIs with MAUI, compare the zero- and one-argument calls, not just the explicit-ID case: a single string names the resource; the hardware identifier is optional and comes second.
 
 For an Aspire picker, verify the resource state and retry action after Cancel, not just the absence of a build. Aspire treats all exceptions from its pre-start event as startup failures, including `OperationCanceledException`.
+
+To check Hot Reload under the AppHost, use an app that keeps the template's `MainWindow.UseStudio()` (Debug). Without it a C# change still applies but a XAML change never refreshes the UI, with or without Aspire: that is the test app's defect, not an Aspire or documentation gap. Make a XAML edit and a C# edit, and run the same app without Aspire before attributing a miss to the AppHost.
