@@ -326,6 +326,11 @@ class Run:
 
     def build(self):
         step("Build")
+        # A values file a killed run left: after five minutes the app's build removes it with warning UNOASPIRE103, which
+        # the sample treats as an error. Only this sample's own obj folder, which no other AppHost writes to.
+        for stale in VALUES_FOLDER.rglob("*.proj") if VALUES_FOLDER.is_dir() else []:
+            log(f"Removing {stale.relative_to(SAMPLE)}, left by an earlier run")
+            stale.unlink()
         self.execute(
             ["dotnet", "build", SOLUTION, "-c", "Debug", "-v:m", f"-bl:{self.output / 'build.binlog'}"],
             log_name="build.log", timeout=BUILD_TIMEOUT)
