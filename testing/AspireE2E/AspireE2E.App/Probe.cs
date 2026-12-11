@@ -119,6 +119,9 @@ namespace AspireE2E.App
 		// Test-only: the id of a check to fail on purpose, which proves that a failed check fails the test run.
 		private static string? FailCheck { get; } = Environment.GetEnvironmentVariable("E2E_FAIL_CHECK");
 
+		// Test-only: the checks too slow for every pull request (T45, 100 s), which a nightly run sets.
+		private static bool SlowChecks { get; } = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("E2E_SLOW_CHECKS"));
+
 		// The variables the report carries: the ones build/test-scripts/aspire-e2e.py compares with what the AppHost set.
 		private static readonly string[] ReportedVariables =
 		[
@@ -647,6 +650,10 @@ namespace AspireE2E.App
 				}
 			});
 
+			// T31 counts the dev server's 32 slots exactly. No pause after T30: the dev server frees the slot of the request T30
+			// abandoned when the app's cancel frame reaches it (HttpRelayForwarder.Cancel), not when the service answers, and
+			// T30 ends only once the API saw the abort that cancel causes. See specs/027-aspire-support/spec.md, "T31 and the
+			// relay's slots".
 			await Run("T31", "40 slow calls at once (the relay carries 32)", async () =>
 			{
 				var watch = Stopwatch.StartNew();
@@ -828,7 +835,10 @@ namespace AspireE2E.App
 
 					return $"up: {up}; down: {down}; one byte more: {string.Join(", ", refused)}";
 				});
+			}
 
+			if (Relayed && SlowChecks)
+			{
 				await Run("T45", "a service that takes 130 s: the dev server gives up at 100 s", async () =>
 				{
 					var id = $"slow-{Guid.NewGuid():N}";
@@ -979,13 +989,14 @@ namespace AspireE2E.App
 		}
 
 		// What the AppHost gave the app that the test script compares, by name: the report is printed, logged and published, so
-		// nothing else of the environment is in it. The relay ids are shortened.
+		// nothing else of the environment is in it. The relay ids are shortened. A name matches whatever its case: the AppHost
+		// writes an Android head's names in upper case (SERVICES__API__HTTPS__0), and Android's environment is case-sensitive.
 		private static SortedDictionary<string, string> Variables()
 		{
 			var reported = new SortedDictionary<string, string>(StringComparer.Ordinal);
-			foreach (var name in ReportedVariables)
+			foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables())
 			{
-				if (Environment.GetEnvironmentVariable(name) is { } value)
+				if (entry.Key is string name && entry.Value is string value && ReportedVariables.Contains(name, StringComparer.OrdinalIgnoreCase))
 				{
 					var shortened = name.StartsWith("UNO_ASPIRE", StringComparison.Ordinal) && value.Length > 8;
 					reported[name] = shortened ? $"{value[..4]}...({value.Length} chars)" : value;

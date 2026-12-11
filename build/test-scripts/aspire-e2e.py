@@ -16,8 +16,9 @@ The same script runs on a CI agent and on a developer machine (Linux and macOS):
 
 It needs a .NET 10 SDK with `dnx` (the AppHost starts the dev server through it), the Aspire
 CLI of the AppHost's Aspire version (Aspire 17 takes its orchestrator and dashboard from the
-CLI's bundle), a trusted ASP.NET Core development certificate and, on Linux, a display: run it
-under `xvfb-run` where there is none.
+CLI's bundle), a trusted ASP.NET Core development certificate and, on Linux, for the desktop
+head, a display: run it under `xvfb-run` where there is none. The android head needs a booted
+emulator and the Android workload: see `--android-emulator` and `--nightly`.
 
 Ports come from ASPIRE_E2E_DASHBOARD_PORT, ASPIRE_E2E_OTLP_PORT, ASPIRE_E2E_RESOURCE_PORT,
 ASPIRE_E2E_API_HTTP_PORT and ASPIRE_E2E_API_HTTPS_PORT; a port not given is a free one.
@@ -41,6 +42,7 @@ import threading
 import time
 import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from xml.etree import ElementTree
@@ -74,6 +76,19 @@ API_PROCESS_MARKER = str(SAMPLE / "AspireE2E.Api") + os.sep
 # The checks every head runs, and the ones only a head that calls through the dev server relay runs.
 DIRECT_CHECKS = [f"T{number:02d}" for number in range(0, 34)]
 RELAYED_CHECKS = [f"T{number:02d}" for number in range(40, 47)]
+# Run by the probe with --nightly only: a call the dev server gives up on after 100 s.
+SLOW_CHECKS = {"T45"}
+
+# The Android app's ApplicationId, in AspireE2E.App.csproj.
+ANDROID_PACKAGE = "uno.extensions.aspiree2e"
+# What every placeholder host ends with, and the host names a relayed app must never get.
+PLACEHOLDER_SUFFIX = ".uno-relay.invalid"
+HOST_ADDRESSES = ("localhost", "127.0.0.1", "[::1]", "10.0.2.2")
+# The messages of the app and of the dev server add-in, in Uno.Extensions.Aspire.
+NAMES_THE_DEV_SERVER = "dev server"
+LEASE_REFUSED = "lease is missing or expired"
+# What adb's server runs as: it outlives whoever started it and serves every device of the machine, so it is never the run's.
+ADB_SERVER_MARKER = "fork-server"
 
 # What the script expects of each head. Another head is four changes: an entry here; a case in the AppHost's
 # Program.cs; its target framework in the app's project file, added when AspireE2EHeads (written by this script into
@@ -95,13 +110,39 @@ HEADS = {
         # The app is a process of this machine: the id it reports is checked, and ended with the run. A head whose app
         # runs elsewhere (an emulator) sets False: its id is not this machine's and never reaches the process checks.
         "host_process": True,
+        # Runs on no emulator: needs no adb, and on Linux a display.
+        "emulator": False,
+        # Stopping the head ends the app's process.
+        "stop_closes_app": True,
+        # How long `aspire resource <head> start` may take: None is RESTART_TIMEOUT.
+        "start_timeout": None,
+    },
+    "android": {
+        "resource": "app-android",
+        "report": "android",
+        # Gets placeholders and a relay id: every call to the API goes through the dev server.
+        "relayed": True,
+        "checks": DIRECT_CHECKS + RELAYED_CHECKS,
+        "not_applicable": set(),
+        "explicit_start": True,
+        "values_file": "net10.0-android.v1.values.proj",
+        # The app runs on the emulator --android-emulator names: its process id is the emulator's, not this machine's.
+        "host_process": False,
+        "emulator": True,
+        # `dotnet run` deploys and stays attached; stopping it leaves the app running on the emulator.
+        "stop_closes_app": False,
+        # The first start builds and deploys the app.
+        "start_timeout": 900,
     },
 }
 
 # The files a run writes into its output folder, next to the `resources` folder of the AppHost's logs.
 OUTPUT_FILES = (
     "pack.log", "build.log", "build.binlog", "dev-certs.log", "devserver-cli.log", "aspire-cli.log", "apphost.log",
-    "state.json", "report.txt", "traces.json", "logs.json", "summary.txt")
+    "state.json", "report.txt", "traces.json", "logs.json", "summary.txt",
+    # The emulator head's, and --nightly's: the AppHost's second start logs into `resources-2`.
+    "logcat.log", "report-restarted.json", "loss.json", "lease.txt", "apphost-2.log", "devserver-1.log", "devserver-2.log",
+    "devserver-3.log")
 
 # States of a resource that mean it ended: a head in one of them will not report, and the run cannot go on without the API
 # or the dev server.
@@ -138,6 +179,10 @@ WATCHDOG_MARGIN = 180
 FAILURE_LOG_WAIT = 5
 # The lines quoted after a failure marker: an exception's stack.
 FAILURE_LINES = 20
+# A manual run saw the app relay again 21 to about 125 s after a dev server was back on its port.
+LOSS_RECOVERY_TIMEOUT = 300
+# Kills of the dev server per run: a manual run saw a timeout instead of the documented failure on 2 kills of 4.
+LOSS_ROUNDS = 2
 
 
 class Failure(Exception):
@@ -189,6 +234,15 @@ class Run:
         self.version = None
         self.packages = None
         self.ports = {}
+        # The Android emulator head: the emulator, adb, its log, and what the relay checks learn on the way.
+        self.emulator = None
+        self.adb_path = None
+        self.logcat = None
+        self.relay_id = None
+        self.dev_server_port = None
+        self.dev_servers = []
+        self.dev_server_host = None
+        self.restarted_process = None
         self.environment = dict(os.environ)
         # The CLIs must not ask anything nor report usage from a test run.
         self.environment.update({
@@ -333,7 +387,7 @@ class Run:
         if require_orchestrator and self.apphost.poll() is None and not found["orchestrator"]:
             raise Failure(f"no process names the AppHost ({self.apphost.pid}) with --monitor: the orchestrator was not found")
         for pid in tree | adopted:
-            if pid in table and pid != os.getpid():
+            if pid in table and pid != os.getpid() and ADB_SERVER_MARKER not in table[pid][1]:
                 self.owned[pid] = table[pid][1]
 
     def still_running(self):
@@ -346,6 +400,7 @@ class Run:
         self.output.mkdir(parents=True, exist_ok=True)
         # Only what an earlier run of this script wrote: the folder may hold anything else.
         shutil.rmtree(self.resource_logs, ignore_errors=True)
+        shutil.rmtree(self.output / "resources-2", ignore_errors=True)
         for name in OUTPUT_FILES:
             (self.output / name).unlink(missing_ok=True)
 
@@ -378,8 +433,9 @@ class Run:
                 f"the Aspire CLI is {cli_version} and the AppHost is on Aspire {aspire_version}: the run would use the "
                 f"orchestrator and dashboard of another version. Install the CLI of version {aspire_version}.")
 
-        # The desktop head is a window: without a display server it ends at start.
-        if sys.platform == "linux" and not (self.environment.get("DISPLAY") or self.environment.get("WAYLAND_DISPLAY")):
+        # The desktop head is a window: without a display server it ends at start. The app of an emulator head draws on
+        # the emulator, which needs no display of this machine.
+        if not self.head["emulator"] and sys.platform == "linux" and not (self.environment.get("DISPLAY") or self.environment.get("WAYLAND_DISPLAY")):
             raise Failure("no display (DISPLAY is not set): run the script under `xvfb-run --auto-servernum`")
 
     def locate_packages(self):
@@ -516,13 +572,52 @@ class Run:
         self.execute(["dnx", "-y", f"uno.devserver@{uno_version}", "disco", "--json"], log_name="devserver-cli.log", timeout=600, cwd=SAMPLE)
         log(f"uno.devserver {uno_version} is available")
 
-    def start_apphost(self):
-        step("AppHost")
-        variables = (("dashboard", "ASPIRE_E2E_DASHBOARD_PORT"), ("otlp", "ASPIRE_E2E_OTLP_PORT"), ("resource", "ASPIRE_E2E_RESOURCE_PORT"),
-                     ("http", "ASPIRE_E2E_API_HTTP_PORT"), ("https", "ASPIRE_E2E_API_HTTPS_PORT"))
-        free = iter(free_ports(sum(1 for _, variable in variables if not os.environ.get(variable))))
-        for name, variable in variables:
-            self.ports[name] = int(os.environ[variable]) if os.environ.get(variable) else next(free)
+    def find_emulator(self):
+        """The running emulator the Android head deploys to. Never a phone: only `emulator-<port>` serials are listed."""
+        if not self.head["emulator"]:
+            return
+        step("Emulator")
+        android_home = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+        candidates = [shutil.which("adb"), str(Path(android_home) / "platform-tools" / "adb") if android_home else None]
+        self.adb_path = next((path for path in candidates if path and Path(path).is_file()), None)
+        if self.adb_path is None:
+            raise Failure("adb was found neither on the PATH nor under ANDROID_HOME/platform-tools")
+        # Started here, before the AppHost: a server started by the head's build would count as a process of the run.
+        self.execute([self.adb_path, "start-server"])
+        listed = self.execute([self.adb_path, "devices"]).stdout.splitlines()
+        running = [line.split()[0] for line in listed if line.startswith("emulator-") and line.split()[1:2] == ["device"]]
+        serial = self.arguments.android_emulator or os.environ.get("ASPIRE_E2E_ANDROID_EMULATOR")
+        if serial:
+            if serial not in running:
+                raise Failure(f"{serial} is not a running emulator; running: {running or 'none'}")
+        elif len(running) != 1:
+            raise Failure(f"{len(running)} emulators run ({running}): boot one, or name it with --android-emulator")
+        else:
+            serial = running[0]
+        self.emulator = serial
+        if self.adb("shell", "getprop", "sys.boot_completed").stdout.strip() != "1":
+            raise Failure(f"{serial} has not finished booting")
+        properties = [self.adb("shell", "getprop", name).stdout.strip() for name in ("ro.build.version.release", "ro.build.version.sdk", "ro.product.cpu.abi")]
+        log(f"Emulator {serial}: Android {properties[0]} (API {properties[1]}), {properties[2]}")
+
+        # The emulator's own log, from now on: the app's console, and its calls once its head or the AppHost stopped.
+        self.adb("logcat", "-c", check=False)
+        self.logcat = subprocess.Popen(
+            [self.adb_path, "-s", serial, "logcat", "-v", "threadtime"],
+            stdout=(self.output / "logcat.log").open("w"), stderr=subprocess.STDOUT)
+
+    def adb(self, *command, timeout=CLI_TIMEOUT, check=True):
+        return self.execute([self.adb_path, "-s", self.emulator, *command], timeout=timeout, check=check)
+
+    def start_apphost(self, run=1):
+        step("AppHost" if run == 1 else f"AppHost, start {run}")
+        # A later start keeps the ports of the first: the app knows the dev server's, and the checks the API's.
+        if not self.ports:
+            variables = (("dashboard", "ASPIRE_E2E_DASHBOARD_PORT"), ("otlp", "ASPIRE_E2E_OTLP_PORT"), ("resource", "ASPIRE_E2E_RESOURCE_PORT"),
+                         ("http", "ASPIRE_E2E_API_HTTP_PORT"), ("https", "ASPIRE_E2E_API_HTTPS_PORT"))
+            free = iter(free_ports(sum(1 for _, variable in variables if not os.environ.get(variable))))
+            for name, variable in variables:
+                self.ports[name] = int(os.environ[variable]) if os.environ.get(variable) else next(free)
         log(f"Ports: {self.ports}")
 
         environment = dict(self.environment)
@@ -541,17 +636,27 @@ class Run:
             "E2E_API_HTTP_PORT": str(self.ports["http"]),
             "E2E_API_HTTPS_PORT": str(self.ports["https"]),
             "E2E_HEADS": self.arguments.head,
-            "E2E_LOG_DIR": str(self.resource_logs),
+            # A later start logs beside the first, which the checks of the first still read.
+            "E2E_LOG_DIR": str(self.resource_logs if run == 1 else self.output / f"resources-{run}"),
         })
         if self.arguments.fail_check:
             environment["E2E_FAIL_CHECK"] = self.arguments.fail_check
+        if self.emulator:
+            environment["E2E_ANDROID_EMULATOR"] = self.emulator
+        if self.arguments.nightly:
+            environment["E2E_SLOW_CHECKS"] = "true"
 
         # The assembly and not `dotnet run`: the process this script starts is the AppHost itself.
-        self.apphost_log = (self.output / "apphost.log").open("w")
+        if self.apphost_log is not None:
+            self.apphost_log.close()
+        self.apphost_log = (self.output / ("apphost.log" if run == 1 else f"apphost-{run}.log")).open("w")
         self.apphost = subprocess.Popen(
             ["dotnet", str(APPHOST_ASSEMBLY)], cwd=str(APPHOST_PROJECT.parent), env=environment,
             stdout=self.apphost_log, stderr=subprocess.STDOUT)
         log(f"AppHost started: process {self.apphost.pid}")
+
+    def start_timeout(self):
+        return self.head["start_timeout"] or RESTART_TIMEOUT
 
     def api(self, path):
         return f"http://localhost:{self.ports['http']}{path}"
@@ -631,7 +736,9 @@ class Run:
         self.wait_for("the API", self.try_state, API_TIMEOUT, watch=self.dependencies_must_run, states=self.states_text)
         log(f"The API answers on {self.api('')}")
         if self.head["explicit_start"]:
-            self.aspire("resource", self.head["resource"], "start")
+            started = time.monotonic()
+            self.aspire("resource", self.head["resource"], "start", timeout=self.start_timeout())
+            log(f"`aspire resource {self.head['resource']} start` returned after {time.monotonic() - started:.0f} s")
 
         def report():
             state = self.try_state()
@@ -680,10 +787,12 @@ class Run:
             problems.append(f"the report is of head '{report.get('head')}', relayed={report.get('relayed')}")
         if report.get("environment") != "Development":
             problems.append(f"the app ran in the '{report.get('environment')}' environment, not Development")
+        # The slow checks run with --nightly only.
+        checks = [check for check in self.head["checks"] if self.arguments.nightly or check not in SLOW_CHECKS]
         # As a set: the probe runs its checks in its own order (T46 before T45), not in the order of their numbers.
-        if set(outcomes) != set(self.head["checks"]) or len(outcomes) != len(report.get("results", [])):
-            missing = [check for check in self.head["checks"] if check not in outcomes]
-            extra = [check for check in outcomes if check not in self.head["checks"]]
+        if set(outcomes) != set(checks) or len(outcomes) != len(report.get("results", [])):
+            missing = [check for check in checks if check not in outcomes]
+            extra = [check for check in outcomes if check not in checks]
             problems.append(f"the checks are not the expected ones: missing {missing}, unexpected {extra}")
         for identifier, result in outcomes.items():
             if result["outcome"] == "PASS" or (result["outcome"] == "NA" and identifier in self.head["not_applicable"]):
@@ -709,8 +818,24 @@ class Run:
                 "e2e_loopback": "http://localhost:9999/unrelated",
                 "e2e_alias": f"{https}/e2e/echo/alias?x=1",
             })
+        else:
+            # Placeholders and the relay id only: the app can reach no address of the host.
+            expected.update({
+                "services__api__https__0": f"https://api-https-0{PLACEHOLDER_SUFFIX}",
+                "services__api__http__0": f"http://api-http-0{PLACEHOLDER_SUFFIX}",
+                "e2e_alias": f"https://api-https-0{PLACEHOLDER_SUFFIX}/e2e/echo/alias?x=1",
+            })
         problems = [f"{name} is '{variables.get(name)}', expected '{value}'" for name, value in expected.items() if variables.get(name) != value]
-        if not variables.get("otel_exporter_otlp_endpoint"):
+        if self.head["relayed"]:
+            if "e2e_loopback" in variables:
+                problems.append("E2E_LOOPBACK, a loopback address of no referenced service, reached the app")
+            leaks = [f"{name}={value}" for name, value in variables.items() if any(host in value.lower() for host in HOST_ADDRESSES)]
+            if leaks:
+                problems.append(f"an address of the host reached the app: {leaks}")
+            # Its telemetry goes through the dev server too: the app gets no OTLP endpoint, which would carry the dashboard's key.
+            if variables.get("otel_exporter_otlp_endpoint") or "uno_aspire_telemetry_relay" not in variables:
+                problems.append("the app has an OTLP endpoint, or no telemetry relay id")
+        elif not variables.get("otel_exporter_otlp_endpoint"):
             problems.append("no OTEL_EXPORTER_OTLP_ENDPOINT")
         # A head with a process environment runs in the environment the AppHost set on it; a head whose environment is
         # written into the app does not get this variable (the AppHost keeps it for the head's process).
@@ -720,6 +845,8 @@ class Run:
             problems.append(f"UNO_ASPIRE_HTTP_RELAY is {'missing' if self.head['relayed'] else 'set on a head that calls the API directly'}")
         if problems:
             raise Failure("; ".join(problems))
+        if self.head["relayed"]:
+            return f"{len(expected)} values as the AppHost set them, placeholders and relay ids only, no address of the host"
         return f"{len(expected)} values as the AppHost set them, OTLP endpoint present"
 
     def values_file(self):
@@ -730,7 +857,39 @@ class Run:
             return "nothing written into the app's obj folder: the head has a process environment"
         if self.head["values_file"] not in written:
             raise Failure(f"{self.head['values_file']} is not in {VALUES_FOLDER}: {written}")
-        return f"{self.head['values_file']} written"
+        if not self.head["relayed"]:
+            return f"{self.head['values_file']} written"
+
+        # What the app's build bakes in, read from the file rather than from the app: the relay id in full, and every value.
+        values = read_values_file(VALUES_FOLDER / self.head["values_file"])
+        leaks = [name for name, value in values.items() if any(host in value.lower() for host in HOST_ADDRESSES)]
+        if leaks:
+            raise Failure(f"values with an address of the host are written into the app: {leaks}")
+        relay = values.get("UNO_ASPIRE_HTTP_RELAY", "")
+        if not re.fullmatch(r"[0-9a-f]{32}", relay):
+            raise Failure(f"UNO_ASPIRE_HTTP_RELAY is not a bare GUID in {self.head['values_file']}")
+        self.relay_id = relay
+        placeholders = sorted(name for name, value in values.items() if PLACEHOLDER_SUFFIX in value)
+        return f"{self.head['values_file']} written: {len(values)} values, placeholders in {placeholders}, no address of the host"
+
+    def relay_file(self):
+        """The AppHost's side of the relay: the placeholders the head may call and the addresses they stand for."""
+        if self.relay_id is None:
+            raise Failure("no relay id: see the check of what is written into the app")
+        path = relay_folder() / f"{self.relay_id}.v1.json"
+        if not path.is_file():
+            raise Failure(f"no relay file for the head's relay id in {relay_folder()}")
+        if sys.platform != "win32" and path.stat().st_mode & 0o077:
+            raise Failure(f"the relay file is readable by others: mode {oct(path.stat().st_mode & 0o777)}")
+        parsed = json.loads(path.read_text())
+        services = next((value for name, value in parsed.items() if name.lower() == "services"), None) or {}
+        expected = {
+            f"https://api-https-0{PLACEHOLDER_SUFFIX}": f"https://localhost:{self.ports['https']}",
+            f"http://api-http-0{PLACEHOLDER_SUFFIX}": f"http://localhost:{self.ports['http']}",
+        }
+        if {origin: target.rstrip("/") for origin, target in services.items()} != expected:
+            raise Failure(f"the relay file lists {services}, expected {expected}")
+        return f"{len(services)} placeholders, each for the API's own address on the host"
 
     def head_log_shows_the_app(self):
         # The build's output, then the app's console: its start, the end of its battery, the report accepted by the API.
@@ -838,6 +997,12 @@ class Run:
         state = self.try_state()
         return ((state or {}).get("heartbeats", {}).get(self.head["report"]) or {}).get("n")
 
+    def app_runs(self, process):
+        """Whether the app's process runs: on this machine, or on the emulator, whose process ids are its own."""
+        if self.head["emulator"]:
+            return str(process) in self.adb("shell", "pidof", ANDROID_PACKAGE, check=False).stdout.split()
+        return process in process_table()
+
     def stopping_the_head_closes_the_app(self, process):
         process = self.app_process_of(process, "the report")
         first = self.heartbeat()
@@ -845,7 +1010,13 @@ class Run:
         if self.head["host_process"]:
             self.snapshot_owned(process)
         self.aspire("resource", self.head["resource"], "stop")
-        self.wait_for(f"the end of the app (process {process})", lambda: process not in process_table(), STOP_TIMEOUT, interval=1)
+        if not self.head["stop_closes_app"]:
+            # Nothing promises more for this head than the end of the head itself: report what became of the app.
+            ended = self.wait_for(
+                "the end of the head", lambda: next((state for state in self.resource_states(self.head["resource"])[-1:] if state.split(" ")[0] in ENDED_STATES), None),
+                STOP_TIMEOUT, interval=1)
+            return f"the head ended ({ended}); the app is {'left running' if self.app_runs(process) else 'gone'} on the emulator"
+        self.wait_for(f"the end of the app (process {process})", lambda: not self.app_runs(process), STOP_TIMEOUT, interval=1)
         stopped = self.heartbeat()
         time.sleep(8)
         if self.heartbeat() != stopped:
@@ -853,15 +1024,164 @@ class Run:
         states = self.resource_states(self.head["resource"])
         return f"process {process} ended, no heartbeat after number {stopped}; head: {states[-1] if states else 'unknown'}"
 
-    def the_head_starts_again(self, previous):
-        self.aspire("resource", self.head["resource"], "start", timeout=RESTART_TIMEOUT)
+    def the_head_starts_again(self, previous, reset=False):
+        if reset:
+            # The API counts the calls of every launch together: the restarted battery's checks that count them (T08,
+            # T12) need the first launch's taken away. Its report, already checked, goes too.
+            request = urllib.request.Request(self.api("/e2e/reset"), data=b"", method="POST")
+            with urllib.request.urlopen(request, timeout=15) as response:
+                log(f"POST /e2e/reset: {response.status}")
+        self.aspire("resource", self.head["resource"], "start", timeout=self.start_timeout())
         process = self.wait_for(
             "a call of the restarted app", lambda: self.app_process() if self.app_process() not in (None, previous) else None,
             RESTART_TIMEOUT, watch=self.head_must_run)
         process = self.app_process_of(process, "the restarted app's calls")
         if self.head["host_process"]:
             self.snapshot_owned(process)
+        self.restarted_process = process
         return f"the app runs again as process {process}"
+
+    def battery_of_the_restarted_app(self):
+        """With --nightly: the restarted app runs its battery again, after a fresh deploy, and reports it."""
+        def report():
+            state = self.try_state()
+            found = ((state or {}).get("reports") or {}).get(self.head["report"])
+            return found if found and found.get("processId") == self.restarted_process else None
+
+        found = self.wait_for("the report of the restarted app", report, self.arguments.report_timeout, watch=self.head_must_run)
+        (self.output / "report-restarted.json").write_text(json.dumps(found, indent=2))
+        return self.battery_passed(found)
+
+    def dev_server_loss(self):
+        """
+        With --nightly, on a relayed head: the dev server dies, and the app's calls fail with the message that names it;
+        a dev server started on the same port relays them again. Several rounds: a manual run saw a timeout instead, at
+        times. Each round's failed beats are read from the app's own log, up to the first beat it got an answer to again.
+        No wait here may watch the dependencies (head_must_run, dependencies_must_run): the AppHost's dev server is gone on
+        purpose.
+        """
+        found = re.findall(r"process (\d+), port (\d+)\.", self.resource_log(DEV_SERVER_RESOURCE))
+        if not found:
+            raise Failure(f"the dev server's process and port are not in resources/{DEV_SERVER_RESOURCE}.log")
+        process, self.dev_server_port = (int(value) for value in found[-1])
+        command = process_table().get(process, (0, ""))[1]
+        # Only the dev server this AppHost started, never one of another solution or session.
+        if f"--ppid {self.apphost.pid} " not in command + " ":
+            raise Failure(f"process {process} is not the dev server of this AppHost: {command[:160]}")
+
+        rounds = []
+        for number in range(1, LOSS_ROUNDS + 1):
+            last = self.heartbeat() or 0
+            self.wait_for("a heartbeat of the app", lambda: (self.heartbeat() or 0) > last, 30, interval=1)
+            before = self.heartbeat()
+            logcat_offset = self.logcat_size()
+            log(f"Loss, round {number}: ending the dev server (process {process}) after heartbeat {before}")
+            os.kill(process, signal.SIGKILL)
+            # Three beats, from the app's own log: the API cannot see them while the app cannot reach it.
+            self.wait_for("three failed beats of the app", lambda: len(failed_beats(self.logcat_text(logcat_offset))) >= 3, 90, interval=2)
+            restarted = time.monotonic()
+            process = self.start_dev_server(self.dev_server_port)
+            # The round ends when the app got an answer again, which its log says: the API may see a beat whose answer
+            # the app then loses (see specs/027-aspire-support/progress.md, the first beat after recovery).
+            text = self.wait_for(
+                "a heartbeat through the new dev server, answered", lambda: recovered(self.logcat_text(logcat_offset)),
+                LOSS_RECOVERY_TIMEOUT, interval=2)
+            recovery = time.monotonic() - restarted
+            beats = failed_beats(text)
+            rounds.append({"round": number, "recoverySeconds": round(recovery, 1), "failures": beats})
+            log(f"Loss, round {number}: relayed again {recovery:.0f} s after a dev server was back; {len(beats)} failed beats")
+        (self.output / "loss.json").write_text(json.dumps(rounds, indent=2))
+
+        problems, summaries = [], []
+        for loss in rounds:
+            kinds = {}
+            for failure in loss["failures"]:
+                kinds[failure.get("type")] = kinds.get(failure.get("type"), 0) + 1
+                documented = failure.get("type") == "HttpRequestException" and NAMES_THE_DEV_SERVER in failure.get("message", "")
+                # The documented wait for a connection: 5 s, under the resilience handler's 10 s attempt.
+                if not documented or failure.get("seconds", 0) >= 9:
+                    problems.append(f"round {loss['round']}, beat {failure.get('n')}: {failure.get('type')} after {failure.get('seconds')} s: {failure.get('message')}")
+            if not loss["failures"]:
+                problems.append(f"round {loss['round']}: the app reported no failed beat")
+            summaries.append(f"round {loss['round']}: {kinds}, relayed again after {loss['recoverySeconds']} s")
+        if problems:
+            raise Failure("; ".join(problems[:6]) + f" ({len(problems)} in all; see loss.json)")
+        return f"every failed beat an HttpRequestException naming the dev server, in under 9 s: {'; '.join(summaries)}"
+
+    def lease(self):
+        """
+        With --nightly, on a relayed head, after the AppHost stopped: the app's calls are refused for want of a lease, by a
+        dev server on the port the app knows, and stay refused once the AppHost starts again, since its relay id is gone.
+        """
+        if self.relay_id is None or self.dev_server_port is None:
+            raise Failure("needs the relay id and the dev server's port of the first AppHost")
+        if not any(server.poll() is None for server in self.dev_servers):
+            self.start_dev_server(self.dev_server_port)
+        if not self.adb("shell", "pidof", ANDROID_PACKAGE, check=False).stdout.split():
+            # The app as the stopped run built it: launched by hand, it carries the stopped run's relay id.
+            activity = self.adb("shell", "cmd", "package", "resolve-activity", "--brief", ANDROID_PACKAGE).stdout.strip().splitlines()[-1]
+            self.adb("shell", "am", "start", "-n", activity)
+            log(f"The app was not running after the AppHost stopped: launched {activity}")
+
+        def refused(offset):
+            beats = failed_beats(self.logcat_text(offset))
+            return beats if len([beat for beat in beats if LEASE_REFUSED in beat["message"]]) >= 3 else None
+
+        stopped = self.logcat_size()
+        beats = self.wait_for("three beats refused for want of a lease, the AppHost stopped", lambda: refused(stopped), 60, interval=2)
+        others = [beat for beat in beats if LEASE_REFUSED not in beat["message"]]
+
+        self.start_apphost(run=2)
+        # The AppHost only: the resource states the dependency watch reads are the first start's.
+        self.wait_for("the API of the second start", self.try_state, API_TIMEOUT, watch=self.apphost_must_run)
+        restarted = self.logcat_size()
+        beats_after = self.wait_for("three beats refused for want of a lease, the AppHost started again", lambda: refused(restarted), 60, interval=2)
+        state = self.state()
+        reached = {name: count for name, count in state.get("hitCounts", {}).items() if name.startswith(f"{self.head['report']}|")}
+        (self.output / "lease.txt").write_text(self.logcat_text(stopped))
+        if reached or state.get("heartbeats"):
+            raise Failure(f"a call of the app reached the API of the second start: {reached}")
+        if others:
+            raise Failure(f"beats failed otherwise with the AppHost stopped: {others[:3]}")
+        stop = self.stopping_the_apphost_stops_everything()
+        return (f"{len(beats)} beats refused with the AppHost stopped, {len(beats_after)} once it started again, "
+                f"no call of the app at its API; second start: {stop}")
+
+    def start_dev_server(self, port):
+        """A dev server on the port the app knows, as a developer restarts one: its host, with the sample's solution."""
+        if self.dev_server_host is None:
+            target_framework = self.head["values_file"].split(".v1.")[0]
+            properties = self.execute(["dotnet", "msbuild", APP_PROJECT, "-nologo", "-t:GetRemoteControlHostPath", f"-p:TargetFramework={target_framework}"]).stdout
+            found = re.search(r"<RemoteControlHostPath>(.+?)</RemoteControlHostPath>", properties)
+            if not found or not Path(found.group(1)).is_file():
+                raise Failure(f"the dev server host was not found: {tail(properties, 3)}")
+            self.dev_server_host = Path(found.group(1))
+        server = subprocess.Popen(
+            # --ppid: it ends with this script, and outlives the AppHost for the lease check.
+            ["dotnet", str(self.dev_server_host), "--httpPort", str(port), "--ppid", str(os.getpid()), "--solution", str(SOLUTION)],
+            cwd=str(self.dev_server_host.parent), env=self.environment,
+            stdout=(self.output / f"devserver-{len(self.dev_servers) + 1}.log").open("w"), stderr=subprocess.STDOUT)
+        self.dev_servers.append(server)
+
+        def listens():
+            if server.poll() is not None:
+                raise Failure(f"the dev server exited with {server.returncode}: see devserver-{len(self.dev_servers)}.log")
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=2):
+                    return True
+            except OSError:
+                return False
+
+        self.wait_for(f"a dev server on port {port}", listens, 60, interval=1)
+        log(f"Dev server started on port {port}: process {server.pid}")
+        return server.pid
+
+    def logcat_size(self):
+        path = self.output / "logcat.log"
+        return path.stat().st_size if path.is_file() else 0
+
+    def logcat_text(self, offset=0):
+        return read_from(self.output / "logcat.log", offset)
 
     def stopping_the_apphost_stops_everything(self):
         state = self.try_state() or {}
@@ -892,6 +1212,11 @@ class Run:
         left = sorted(str(path.relative_to(VALUES_FOLDER)) for path in values_files())
         if left:
             raise Failure(f"left in {VALUES_FOLDER}: {left}")
+        if self.relay_id is not None:
+            # Only this run's file: the folder is shared with every other AppHost of the machine's user.
+            if (relay_folder() / f"{self.relay_id}.v1.json").exists():
+                raise Failure("the relay file of the head is left after the AppHost stopped")
+            return "no .proj file in obj/uno-aspire, and the head's relay file is removed"
         return "no .proj file in obj/uno-aspire"
 
     # ----- the run -------------------------------------------------------------------------
@@ -903,6 +1228,7 @@ class Run:
         self.build()
         self.check_certificate()
         self.warm_dev_server_cli()
+        self.find_emulator()
         self.start_apphost()
 
         report = self.wait_for_report()
@@ -911,17 +1237,28 @@ class Run:
         self.check("the battery of calls", lambda: self.battery_passed(report))
         self.check("what the app received", lambda: self.app_received(report))
         self.check("what is written into the app", self.values_file)
+        if self.head["relayed"]:
+            self.check("the relay file", self.relay_file)
         # After the head's log, which waits for the app's lines to be forwarded: an empty log has no retry line.
         if self.check("the head's log", self.head_log_shows_the_app) and not self.head["relayed"]:
             self.check("no call needed another attempt", self.no_retry_on_a_direct_head)
         self.check("the dev server", self.dev_server_runs)
         self.check("telemetry on the dashboard", self.telemetry_reached_the_dashboard)
 
+        # The slow checks of a relayed head, for a nightly run: see specs/027-aspire-support/spec.md, "End-to-end test".
+        nightly = self.arguments.nightly and self.head["relayed"]
         process = report.get("processId")
-        if self.check("stopping the head closes the app", lambda: self.stopping_the_head_closes_the_app(process)):
-            self.check("the head starts again", lambda: self.the_head_starts_again(process))
+        if self.check("stopping the head closes the app" if self.head["stop_closes_app"] else "stopping the head",
+                      lambda: self.stopping_the_head_closes_the_app(process)):
+            if self.check("the head starts again", lambda: self.the_head_starts_again(process, reset=nightly)) and nightly:
+                self.check("the battery of the restarted app", self.battery_of_the_restarted_app)
+        if nightly:
+            # While the AppHost runs: it keeps the relay file, which the replacement dev server reads.
+            self.check("dev server loss", self.dev_server_loss)
         self.check("stopping the AppHost stops everything", self.stopping_the_apphost_stops_everything)
         self.check("nothing is left in the app", self.nothing_left_in_the_app)
+        if nightly:
+            self.check("the lease", self.lease)
 
     def clean_up(self, wait=None):
         """
@@ -932,14 +1269,20 @@ class Run:
             log("A clean-up is under way and did not end in time.")
             return
         try:
-            if self.cleaned_up or self.apphost is None:
+            if self.cleaned_up:
                 return
             self.cleaned_up = True
             # Each step on its own: one that fails must not keep the next from running. The run's tree is read before the
-            # AppHost stops: once it is gone, the app and the API are no longer its descendants.
-            for what, action in (("listing the run's processes", self.snapshot_owned),
-                                 ("stopping the AppHost", self.stop_apphost),
-                                 ("ending what the run left", self.end_leftovers)):
+            # AppHost stops: once it is gone, the app and the API are no longer its descendants. The emulator head's steps
+            # run with or without an AppHost: its log reader starts before it.
+            steps = []
+            if self.apphost is not None:
+                steps += [("listing the run's processes", self.snapshot_owned),
+                          ("stopping the AppHost", self.stop_apphost),
+                          ("ending what the run left", self.end_leftovers)]
+            steps += [("stopping the dev servers the run started", self.stop_dev_servers),
+                      ("closing the app on the emulator", self.close_emulator_app)]
+            for what, action in steps:
                 try:
                     action()
                 except Exception as problem:  # noqa: BLE001 - the summary and the exit code still follow
@@ -958,6 +1301,30 @@ class Run:
             except subprocess.TimeoutExpired:
                 self.apphost.kill()
                 self.apphost.wait(timeout=10)
+
+    def stop_dev_servers(self):
+        """The dev servers this script started, by their process: each is the host itself, with no child of its own."""
+        for server in self.dev_servers:
+            if server.poll() is None:
+                log(f"Stopping the dev server this run started (process {server.pid})")
+                server.terminate()
+                try:
+                    server.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+                    server.wait(timeout=10)
+
+    def close_emulator_app(self):
+        """
+        The emulator is not the run's: only the app is closed, and it stays installed. Not through self.adb, whose time
+        limit has passed when the run ends on it. Then the emulator's log reader, this script's own adb client.
+        """
+        if self.emulator is not None:
+            subprocess.run([self.adb_path, "-s", self.emulator, "shell", "am", "force-stop", ANDROID_PACKAGE],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=False)
+        if self.logcat is not None and self.logcat.poll() is None:
+            self.logcat.terminate()
+            self.logcat.wait(timeout=10)
 
     def end_leftovers(self):
         # The orchestrator and the dev server end by themselves once the AppHost is gone.
@@ -1097,6 +1464,36 @@ def tail(text, lines):
     return "\n".join((text or "").splitlines()[-lines:])
 
 
+def read_values_file(path):
+    """The name and value pairs of a values file the AppHost wrote, its MSBuild escapes undone."""
+    items = ElementTree.parse(path).getroot().iter("_UnoAspireEnvironment")
+    return {item.get("Include"): urllib.parse.unquote(item.get("Value") or "") for item in items}
+
+
+def relay_folder():
+    """Where the AppHost writes its relay files: .NET's local application data folder, as the add-in reads it."""
+    if sys.platform == "win32":
+        base = Path(os.environ["LOCALAPPDATA"])
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    return base / "Uno Platform" / "Aspire" / "services"
+
+
+def recovered(text):
+    """The app's log up to its first heartbeat answered after failed ones, or None while there is none."""
+    found = re.search(r"E2E-HB\|RECOVERED\|n=\d+", text)
+    return text[:found.start()] if found else None
+
+
+def failed_beats(text):
+    """The heartbeats the app logged as failed: number, seconds, exception type and message."""
+    return [
+        {"n": int(match[0]), "seconds": float(match[1]), "type": match[2], "message": match[3].strip()}
+        for match in re.findall(r"E2E-HB\|FAIL\|n=(\d+)\|([\d.]+)s\|([^|]+)\|(.*)", text)]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--packages", required=True, help="the folder of the packed Uno.Extensions packages (.nupkg) to test")
@@ -1107,6 +1504,12 @@ def main():
     parser.add_argument("--report-timeout", type=int, default=REPORT_TIMEOUT, help=f"how long the head has to report, in seconds (default: {REPORT_TIMEOUT})")
     parser.add_argument("--trust-dev-certificate", action="store_true", help="trust the ASP.NET Core development certificate when it is not: for CI agents")
     parser.add_argument("--fail-check", metavar="ID", help="make the probe fail this check (T05, for example): proves that the run goes red")
+    parser.add_argument("--android-emulator", metavar="SERIAL",
+                        help="the running emulator the android head deploys to (emulator-5554, for example; default: "
+                             "ASPIRE_E2E_ANDROID_EMULATOR, or the only one running)")
+    parser.add_argument("--nightly", action="store_true",
+                        help="also run the slow checks of a relayed head: the 100 s wait (T45), the battery of the restarted "
+                             "app, dev server loss and the lease")
     arguments = parser.parse_args()
 
     run = Run(arguments)

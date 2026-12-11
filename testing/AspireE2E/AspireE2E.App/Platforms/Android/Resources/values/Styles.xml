@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<!-- The template's theme without its splash screen: the sample has no icon or splash image. -->
+	<style name="AppTheme" parent="Theme.MaterialComponents.Light">
+		<item name="windowActionBar">false</item>
+		<item name="android:windowActionBar">false</item>
+		<item name="windowNoTitle">true</item>
+		<item name="android:windowNoTitle">true</item>
+	</style>
+</resources>

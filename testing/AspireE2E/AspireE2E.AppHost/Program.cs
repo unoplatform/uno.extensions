@@ -24,6 +24,16 @@ foreach (var head in (builder.Configuration[Settings.Heads] ?? Settings.DesktopH
 		case Settings.DesktopHead:
 			WithProbeValues(app.AddDesktop().WithReference(api).WaitFor(api));
 			break;
+		case Settings.AndroidHead:
+			// Calls the API through the dev server relay. Started by the test script once the API answers.
+			var android = app.AddAndroidEmulator();
+			if (builder.Configuration[Settings.AndroidEmulator] is { Length: > 0 } emulator)
+			{
+				android.WithDevice(emulator);
+			}
+
+			WithProbeValues(android.WithReference(api).WaitFor(api));
+			break;
 		default:
 			throw new DistributedApplicationException($"{Settings.Heads} names the head '{head}', which this AppHost does not have.");
 	}
@@ -54,5 +64,11 @@ void WithProbeValues<T>(IResourceBuilder<T> head) where T : IResourceWithEnviron
 	if (builder.Configuration[Settings.FailCheck] is { Length: > 0 } check)
 	{
 		head.WithEnvironment(Settings.FailCheck, check);
+	}
+
+	// The probe's slow checks, for a nightly run: a call the dev server gives up on after 100 s.
+	if (builder.Configuration[Settings.SlowChecks] is { Length: > 0 } slow)
+	{
+		head.WithEnvironment(Settings.SlowChecks, slow);
 	}
 }
