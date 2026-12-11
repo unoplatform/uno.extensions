@@ -835,7 +835,10 @@ simulator launcher with the iOS 27.1 workload pack only; the 26.0 pack ignored i
 - On a Mac with Xcode 26.6 and the iOS 26.0 workload pack, the head ran the app, which reached the
   API over `http` and sent its telemetry, and a XAML change reached it through Hot Reload. With
   Xcode 27.1 and the 27.1 pack, Hot Reload did not apply to the app the head started: not
-  root-caused. *Unproven:* App Transport Security for `http` to the host.
+  root-caused. With Xcode 27.2 and the 27.2 pack (Uno.Sdk 7.0.22, an iPhone 18 Pro simulator on
+  iOS 27.2), it does: a XAML change reached the app the head started in 5 s and a C# change in
+  1 s, while the app kept calling the API. *Unproven:* App Transport Security for `http` to the
+  host.
 
 ### Physical-device heads (lot 8)
 
