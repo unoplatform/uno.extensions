@@ -987,6 +987,131 @@ the host's loopback, so it needs no relay. Its bundler hook is what a physical i
   a connection, overlapping requests, and the span.
 - `Given_AppBuildLogic`, in the same project, runs the client package's build logic with MSBuild in
   a process, on a project that stands in for the app, against the file the AppHost wrote.
+- The end-to-end test, below, is the only one that starts an AppHost: the packed packages, a dev
+  server, an API and the app's desktop head, as a developer runs them.
+
+### End-to-end test with a real AppHost
+
+The projects above work on the application model or on stand-ins. What they cannot see is the
+packages as they ship, started together: the AppHost package finding a dev server, building and
+starting a head, the client package finding the API in the environment it was given, and the
+telemetry reaching the dashboard. `testing/AspireE2E` and `build/test-scripts/aspire-e2e.py` cover
+that, in the `Aspire_E2E` stage of the pipeline.
+
+**The sample.** `testing/AspireE2E/AspireE2E.sln` holds an AppHost, an API and a probe app.
+
+- `AspireE2E.AppHost` adds the API on fixed ports, the app with `AddUnoProject`, and one head per
+  entry of `E2E_HEADS` (the desktop head so far), each with a reference to the API and three
+  values of its own: a loopback address that is not a service, an external address, and an alias
+  of the API's endpoint. It also writes each resource's log and every state change to files, so a
+  run leaves them behind. The API's ports are set in code and the dashboard's addresses come from
+  the script, since `launchSettings.json` files are not checked in.
+- `AspireE2E.Api` records what it saw of every request and serves it at `/e2e/state`.
+- `AspireE2E.App` runs a battery of calls at start, posts the result to the API (`/e2e/report`)
+  and writes it to its console, then sends a heartbeat every three seconds. The records the app
+  and the API exchange are in `Shared/Contracts.cs`, compiled into both.
+- The sample has its own solution file because the AppHost takes the dev server of the nearest
+  solution above the app: without one it would be the repository's.
+
+**Packed packages only.** The sample has no project reference into `src/`. Its
+`Directory.Build.props` reads `PackedPackages.props`, which the script writes and which is not
+checked in: the version under test and the folder of the packages. The version goes to
+`UnoExtensionsVersion`, from which the Uno SDK takes every implicit `Uno.Extensions` package, and
+to the two Aspire packages; the folder is added as a restore source. A file and not command-line
+properties, because the AppHost builds the head itself and the dev server loads the app's project.
+A build without the file fails with a message that names the script. The script checks in each
+project's restored assets that every package the folder holds was taken at that version.
+
+The sample is in no solution filter, so the package build does not compile it, and none of its
+assemblies is named `*.Tests.dll` or `*.AotTests.dll`, so the package stage's test run does not
+pick it up.
+
+**The script** is the same on the build agent and on a developer machine (Linux and macOS):
+
+```bash
+# The packages of the Packages stage, or any folder of packed packages
+python3 build/test-scripts/aspire-e2e.py --packages <folder> --trust-dev-certificate
+
+# Pack this checkout first, under a version never used before
+python3 build/test-scripts/aspire-e2e.py --pack 255.255.255.255-e2e.1 --packages <new folder>
+```
+
+It needs the .NET 10 SDK with `dnx`, the Aspire CLI of the AppHost's Aspire version, a trusted
+development certificate and, on Linux, a display (`xvfb-run`). The five ports come from
+`ASPIRE_E2E_DASHBOARD_PORT`, `ASPIRE_E2E_OTLP_PORT`, `ASPIRE_E2E_RESOURCE_PORT`,
+`ASPIRE_E2E_API_HTTP_PORT` and `ASPIRE_E2E_API_HTTPS_PORT`; one that is not given is a free port.
+The script:
+
+1. finds the packages (or packs them, refusing a version or a folder already used, and refusing a
+   version the NuGet cache holds with other content), writes `PackedPackages.props` and builds the
+   sample;
+2. downloads the dev server's CLI, so that the two minutes the AppHost gives the dev server to
+   register are not spent on it;
+3. starts the AppHost's assembly, so the process it started is the AppHost itself, and waits for
+   the head's report at the API. It stops waiting as soon as the AppHost exits or the head ends,
+   and says how far the app got according to the head's log;
+4. runs the checks below, each recorded on its own, so one failure does not hide the others;
+5. stops everything, in every case: a failed check, an exception, the time limit (`--timeout`,
+   30 minutes by default) and a signal all end in the same clean-up, which stops the AppHost and
+   then ends, by process id, whatever the run started and is still there.
+
+Logs go to `--output`: the build's log and binary log, the AppHost's log, one log per resource,
+the resource states, the report, the API's state, the traces and logs read from the dashboard,
+and a summary. The exit code is 0 when every check passed, 1 when one failed, 2 when the run could
+not start, and 124 at the time limit. `--fail-check T05` makes the probe fail that check, which
+proves that a failed check fails the run.
+
+**The checks**, for the desktop head:
+
+| Check | What it proves |
+| --- | --- |
+| The sample builds against the packed packages | Every package of the folder is restored at the version under test. |
+| The battery of calls | The 34 checks `T00` to `T33` all ran, none failed, and only `T22` may be not applicable. They cover the typed, Kiota, Refit and plain `IHttpClientFactory` clients, the `https+http` and `http` logical addresses, methods, headers, status codes, retries (a GET that gets 503 is sent four times, a POST once), redirects, bodies up to 17 MB, chunked and streamed bodies, cookies, 20 and 40 calls at once, cancellation, the 10 s attempt timeout, and the trace context. |
+| What the app received | The app's own environment holds the API's two addresses, the three values of the AppHost unchanged, `OTEL_SERVICE_NAME` as the head's name and an OTLP endpoint, and no relay id. |
+| What is written into the app | Nothing: the desktop head has a process environment, so `obj/uno-aspire` has no values file. |
+| The head's log | The build's output and the app's console reach the head's log on the dashboard. |
+| The dev server | The `uno-devserver` resource is `Running` and the head was started with its port. |
+| Telemetry on the dashboard | The app's traces are on the dashboard with the API's span as the child of the app's, and the app's logs are there. Read with `aspire otel`. |
+| Stopping the head closes the app | After `aspire resource app-desktop stop`, the app's process is gone and its heartbeat has stopped. |
+| The head starts again | After `aspire resource app-desktop start`, a new process of the app calls the API. |
+| Stopping the AppHost stops everything | After `aspire stop`, the AppHost has exited and so has every process of the run: the orchestrator, the dev server, the API and the app. |
+| Nothing is left in the app | No `.proj` file in `obj/uno-aspire`. For the desktop head this cannot fail; it is in place for the heads that write one. |
+
+Not covered yet: the content of the values file, which only a head without a process environment
+has (the Android emulator head, issue
+[unoplatform/uno.extensions#3342](https://github.com/unoplatform/uno.extensions/issues/3342)), the
+relayed checks `T40` to `T46`, which run only on such a head, and Hot Reload, which needs an edit
+of the app's source during the run and a way to tell a late update from a lost one.
+
+**The circuit breaker.** The typed client's standard resilience handler opens its circuit when a
+tenth of at least 100 calls fail within 30 seconds, and a call refused by an open circuit would
+fail a check that has nothing to do with it. On a head that calls the API directly the battery
+provokes seven handled failures (`T07` one 500, `T08` five 503, `T30` one timeout). Before `T31`
+the battery has made about 70 calls, under the 100 the circuit needs; with the 40 calls of `T31`
+it has made about 110, of which the seven are under a tenth. On a slower machine fewer calls fall
+within one 30-second window, which keeps it further from opening. The 31-second pause before `T40`
+stays in the relayed part of the battery, where the provoked failures are over a tenth. The report is the one call the run depends on, so the app sends it again, up to five
+times six seconds apart, which is longer than the five seconds a circuit stays open.
+
+**Aspire versions.** The sample's AppHost is on Aspire 17.0.0, so the test covers the AppHost
+package, which is built against Aspire 13.6.5, running on 17.0.0. Aspire 17 takes its orchestrator
+and its dashboard from the Aspire CLI's bundle, so the CLI of the same version must be installed;
+the script fails when the two differ. There is no second run on 13.6.5: the version is part of the
+AppHost project's SDK reference, which cannot be a property, and a second AppHost project is not
+worth what it would add while 17 is the version new apps get.
+
+**The stage.** `Aspire_E2E` depends on `Packages` and downloads its `NuGet_Packages` artifact, so
+the test runs against the packages that would be published and nothing is built twice. It is
+skipped with `Packages` when only documentation changed. The job runs on Linux: it installs the
+.NET SDK and the Aspire CLI, runs the script under `xvfb-run` with `--trust-dev-certificate`, and
+publishes the output folder in every case. Its timeout is above the script's own, which is the one
+that cleans up.
+
+**Another head** is an entry in the script's `HEADS` table (the resource's name, the name the
+probe reports under, whether its calls are relayed, the checks expected, the values file expected,
+and whether it starts with the AppHost), a case in the AppHost's `Program.cs`, and a target
+framework in the app's project. The probe, the API, and the checks of the report, the telemetry,
+the stops and the clean-up do not depend on the head.
 
 ### Mobile target picker (all four mobile heads)
 

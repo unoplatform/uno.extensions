@@ -1,0 +1,58 @@
+jobs:
+- job: Aspire_E2E_Desktop
+  displayName: 'Aspire End-to-End - Desktop'
+  # Above the time limit the script gives itself (--timeout): the script is the one that stops
+  # the AppHost and keeps the logs, the job timeout is the backstop.
+  timeoutInMinutes: 60
+  cancelTimeoutInMinutes: 5
+
+  pool:
+    vmImage: 'ubuntu-24.04'
+
+  variables:
+    # The Aspire version of testing/AspireE2E/AspireE2E.AppHost. Aspire 17 takes its orchestrator
+    # and dashboard from the CLI, so the two go together: the script fails when they differ.
+    AspireCliVersion: '17.0.0'
+    AspireE2EOutput: '$(Build.ArtifactStagingDirectory)/aspire-e2e'
+
+  steps:
+  - checkout: self
+    clean: true
+
+  # The .NET 10 SDK, which has `dnx`: the AppHost starts the dev server through it. The desktop
+  # head needs no workload.
+  - template: templates/dotnet-install.yml
+  - template: templates/canary-updater.yml
+
+  # The packages the Packages stage built: the test runs against the bits that ship, and nothing
+  # is built twice.
+  - task: DownloadPipelineArtifact@2
+    displayName: 'Download the packages'
+    inputs:
+      artifactName: 'NuGet_Packages'
+      targetPath: '$(Pipeline.Workspace)/NuGet_Packages'
+
+  - bash: |
+      set -euo pipefail
+      dotnet tool update --global Aspire.Cli --version $(AspireCliVersion) --add-source https://api.nuget.org/v3/index.json
+      echo "##vso[task.prependpath]$HOME/.dotnet/tools"
+    displayName: 'Install the Aspire CLI'
+    retryCountOnTaskFailure: 3
+
+  # xvfb because the Skia desktop head needs a display server even headless. Everything else is
+  # in the script, which runs the same way on a developer machine.
+  - bash: |
+      xvfb-run --auto-servernum --server-args='-screen 0 1280x1024x24' \
+        python3 build/test-scripts/aspire-e2e.py \
+          --packages "$(Pipeline.Workspace)/NuGet_Packages" \
+          --output "$(AspireE2EOutput)" \
+          --trust-dev-certificate \
+          --timeout 2700
+    displayName: 'Run the Aspire end-to-end test'
+
+  - task: PublishBuildArtifacts@1
+    displayName: 'Publish the logs'
+    condition: always()
+    inputs:
+      PathtoPublish: $(AspireE2EOutput)
+      ArtifactName: aspire-e2e-desktop
