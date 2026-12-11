@@ -5,16 +5,16 @@ public sealed partial class MainPage : Page
 	public MainPage()
 	{
 		this.InitializeComponent();
-		Probe.StatusChanged += (status, beat) => DispatcherQueue.TryEnqueue(() =>
+		Probe.StatusChanged += (_, status) => DispatcherQueue.TryEnqueue(() =>
 		{
-			if (status is not null)
+			if (status.Battery is not null)
 			{
-				Status.Text = status;
+				Status.Text = status.Battery;
 			}
 
-			if (beat is not null)
+			if (status.Heartbeat is not null)
 			{
-				Beat.Text = beat;
+				Beat.Text = status.Heartbeat;
 			}
 		});
 	}
