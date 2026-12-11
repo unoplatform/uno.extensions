@@ -48,6 +48,14 @@ jobs:
           }
       }
 
+      # The Aspire end-to-end stages: on a change to the Aspire packages, the Http and Hosting packages they build on, their
+      # sample, script or stages, and on every build that is not a pull request. They start a real AppHost, so not for
+      # unrelated pull requests.
+      $aspirePattern = '^(src/Uno\.Extensions\.(Aspire|Http|Hosting)|testing/AspireE2E/|build/test-scripts/aspire-e2e|build/ci/stage-aspire-e2e|build/ci/aspire-e2e)'
+      $aspireChanges = (-not $isPR) -or [bool]($changedFiles -split "`n" | Where-Object { $_ -match $aspirePattern })
+      Write-Host "Aspire end-to-end: $aspireChanges"
+      Write-Host "##vso[task.setvariable variable=aspireChanges;isOutput=true]$aspireChanges"
+
       Write-Host "Documentation files changed: $docFiles"
       Write-Host "Non-documentation files changed: $nonDocFiles"
 
