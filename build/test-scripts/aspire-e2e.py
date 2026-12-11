@@ -66,8 +66,10 @@ DEV_SERVER_RESOURCE = "uno-devserver"
 API_RESOURCE = "api"
 # The key of the folder of the packages under test in the sample's NuGet.config.
 PACKED_SOURCE = "packed"
-# What the command line of a process of the sample's API or app holds.
-SAMPLE_PROCESS_MARKERS = ("AspireE2E.App", "AspireE2E.Api")
+# What the command line of a process of this checkout's app, or API, holds: the project's folder, with the separator, so
+# neither the AppHost's folder (AspireE2E.AppHost) nor the sample of another checkout matches.
+APP_PROCESS_MARKER = str(SAMPLE / "AspireE2E.App") + os.sep
+API_PROCESS_MARKER = str(SAMPLE / "AspireE2E.Api") + os.sep
 
 # The checks every head runs, and the ones only a head that calls through the dev server relay runs.
 DIRECT_CHECKS = [f"T{number:02d}" for number in range(0, 34)]
@@ -305,12 +307,12 @@ class Run:
     def adoptable(self, pid, table, tree):
         """
         Whether a process id the API reported may be ended as one of the run's. The API takes it unauthenticated from a
-        request header: only an id of the run's process tree, or of a process of the sample's own projects, is taken, and
+        request header: only an id of the run's process tree, or of a process of this checkout's app or API, is taken, and
         never this script, one of its ancestors or the system's first process.
         """
         if type(pid) is not int or pid <= 1 or pid not in table or pid in ancestors(table, os.getpid()):
             return False
-        return pid in tree or any(marker in table[pid][1] for marker in SAMPLE_PROCESS_MARKERS)
+        return pid in tree or any(marker in table[pid][1] for marker in (APP_PROCESS_MARKER, API_PROCESS_MARKER))
 
     def snapshot_owned(self, *reported, require_orchestrator=False):
         """Adds the processes of this run to the ones the clean-up ends, by id: the run's tree and the ids reported for it."""
@@ -528,8 +530,8 @@ class Run:
         # the one the AppHost sets on the head, which the checks compare.
         environment.pop("DOTNET_ENVIRONMENT", None)
         environment.update({
-            # launchSettings.json is not checked in: what a launch profile would set. ASPNETCORE_ENVIRONMENT, which the
-            # AppHost reads and Uno's host does not.
+            # launchSettings.json is not checked in: what a launch profile would set, but DOTNET_ENVIRONMENT. The head
+            # inherits ASPNETCORE_ENVIRONMENT too, which Uno's host does not read: it takes its environment from DOTNET_.
             "ASPNETCORE_ENVIRONMENT": "Development",
             "ASPNETCORE_URLS": f"http://localhost:{self.ports['dashboard']}",
             "ASPIRE_DASHBOARD_OTLP_ENDPOINT_URL": f"http://localhost:{self.ports['otlp']}",
@@ -821,8 +823,8 @@ class Run:
             raise Failure(f"{origin} gives no valid process id of the app: {process!r}")
         if self.head["host_process"]:
             command = process_table().get(process, (0, ""))[1]
-            if "AspireE2E.App" not in command:
-                raise Failure(f"process {process}, which {origin} gives, is not the sample's app: {command[:160] or 'not running'}")
+            if APP_PROCESS_MARKER not in command:
+                raise Failure(f"process {process}, which {origin} gives, is not this checkout's app: {command[:160] or 'not running'}")
         return process
 
     def heartbeat(self):

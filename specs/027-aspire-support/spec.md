@@ -1082,7 +1082,8 @@ The script:
 Only processes of the run are ended: the AppHost, the processes that name it as the one they watch
 (the orchestrator, the dev server), and their children. The API takes the process ids the app
 reports from a request header, unauthenticated, so the script adopts a reported id only when it is
-in that tree or runs the sample's API or app, and never its own process, one of its ancestors or
+in that tree or its command line holds the project folder of this checkout's API or app (not the
+AppHost's, nor the sample of another checkout), and never its own process, one of its ancestors or
 the first process. A head whose app runs elsewhere (an emulator) is marked `host_process: False`
 and its id never reaches the process checks.
 
