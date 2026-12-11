@@ -12,6 +12,7 @@ public partial class App : Application
 	protected Window? MainWindow { get; private set; }
 	protected IHost? Host { get; private set; }
 
+	// async void: the framework's launch handler. Its whole body is in the try below, so nothing escapes it.
 	protected override async void OnLaunched(LaunchActivatedEventArgs args)
 	{
 		try
@@ -71,7 +72,10 @@ public partial class App : Application
 		}
 		catch (Exception exception)
 		{
+			// The test script fails at once on this line, and the head ends with an error rather than run without its probe.
 			Console.WriteLine($"E2E|STARTUP|FAIL|{exception}");
+			Console.Out.Flush();
+			Environment.Exit(1);
 		}
 	}
 }
