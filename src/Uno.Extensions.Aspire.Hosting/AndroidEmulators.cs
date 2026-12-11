@@ -47,27 +47,14 @@ internal static class AndroidEmulators
 		{
 			await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
 		}
-		AndroidEmulatorsTools.Launch? launch = null;
 		// Cold boots can take minutes, but unresponsive adb commands must not extend that budget.
 		using var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 		startup.CancelAfter(TimeSpan.FromMinutes(3));
 		var startupToken = startup.Token;
 		try
 		{
-			if (avd is not null)
-			{
-				// Another resource or Android Studio may have started it while the picker was open.
-				running = await ListRunningAsync(tools, startupToken).ConfigureAwait(false);
-				if (!running.Any(device => device.Name == avd))
-				{
-					if (running.Any(device => device.Name is null && !device.Online))
-					{
-						throw new DistributedApplicationException("An offline emulator has not reported its AVD name. Wait for it to start or start the selected AVD manually. " + Guidance);
-					}
-					startupToken.ThrowIfCancellationRequested();
-					launch = tools.Start(avd);
-				}
-			}
+			// The emulator belongs to the developer, including after cancellation; dispose only our process handle.
+			using var launch = avd is null ? null : await StartUnlessRunningAsync(tools, avd, startupToken).ConfigureAwait(false);
 
 			// Also bound the probe count for tooling implementations with an immediate delay.
 			for (var attempt = 0; attempt < 90; attempt++)
@@ -103,10 +90,27 @@ internal static class AndroidEmulators
 		}
 		finally
 		{
-			// The emulator belongs to the developer, including after cancellation; dispose only our process handle.
-			launch?.Dispose();
 			gate?.Release();
 		}
+	}
+
+	/// <summary>Starts the AVD unless it is already running; <c>null</c> when it is.</summary>
+	private static async Task<AndroidEmulatorsTools.Launch?> StartUnlessRunningAsync(AndroidEmulatorsTools tools, string avd, CancellationToken startupToken)
+	{
+		// Another resource or Android Studio may have started it while the picker was open.
+		var running = await ListRunningAsync(tools, startupToken).ConfigureAwait(false);
+		if (running.Any(device => device.Name == avd))
+		{
+			return null;
+		}
+
+		if (running.Any(device => device.Name is null && !device.Online))
+		{
+			throw new DistributedApplicationException("An offline emulator has not reported its AVD name. Wait for it to start or start the selected AVD manually. " + Guidance);
+		}
+
+		startupToken.ThrowIfCancellationRequested();
+		return tools.Start(avd);
 	}
 
 	internal static IReadOnlyList<string> ParseAvds(AndroidEmulatorsTools.Result result)
