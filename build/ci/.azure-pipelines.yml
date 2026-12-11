@@ -148,10 +148,14 @@ stages:
 
 # A real AppHost with the desktop head of testing/AspireE2E, against the packages the Packages
 # stage built: discovery, resilience, telemetry and the head's lifecycle, which the unit tests
-# cannot see. Skipped with Packages when only docs files changed.
+# cannot see. Runs on Aspire changes only (see stage-determine-changes.yml), and gates no
+# publishing stage.
 - stage: Aspire_E2E
   displayName: Aspire End-to-End
-  dependsOn: Packages
+  dependsOn:
+  - Determine_Changes
+  - Packages
+  condition: and(succeeded(), eq(dependencies.Determine_Changes.outputs['evaluate_changes.DetermineChanges.aspireChanges'], 'true'))
   jobs:
   - template: stage-aspire-e2e.yml
 
