@@ -5,12 +5,12 @@ using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using AspireE2E.Contracts;
+using static AspireE2E.Contracts.Payloads;
 using Microsoft.Kiota.Abstractions;
 using Refit;
 
@@ -34,6 +34,8 @@ namespace AspireE2E.App
 		public HttpClient Client => client;
 	}
 
+	// What Refit reads of an echo. Not Contracts.Echo: the Refit interface is public, so are the types it returns, and the
+	// records the app and the API share are internal to both.
 	public sealed class EchoDto
 	{
 		[JsonPropertyName("method")] public string? Method { get; set; }
@@ -108,9 +110,8 @@ namespace AspireE2E.App
 
 		public static readonly AsyncLocal<string?> CurrentTest = new();
 
-		// An iOS app with a relay id runs on a device: the simulator head calls the API directly.
-		public static string Head { get; } =
-			OperatingSystem.IsAndroid() ? "android" : OperatingSystem.IsBrowser() ? "wasm" : OperatingSystem.IsIOS() ? (Relayed ? "ios-device" : "ios") : "desktop";
+		// The name the test script knows the head by: the Android emulator head, or the desktop head.
+		public static string Head { get; } = OperatingSystem.IsAndroid() ? "android" : "desktop";
 
 		// The app's process, which the test script checks is gone once its head stops.
 		public static string ProcessId { get; } = Environment.ProcessId.ToString(CultureInfo.InvariantCulture);
@@ -141,16 +142,18 @@ namespace AspireE2E.App
 		// The AppHost gives the relay id only to a head whose local services are placeholders.
 		private static bool Relayed => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("UNO_ASPIRE_HTTP_RELAY"));
 
-		// The iOS simulator head is given the http address only: the simulator does not trust the development certificate.
-		private static string ExpectedScheme => OperatingSystem.IsIOS() && !Relayed ? "http" : "https";
+		// Every head calls the API's https address: directly, or through the relay.
+		private const string ExpectedScheme = "https";
+
+		// What each heartbeat carries as its label, and the page shows.
+		private const string HeartbeatLabel = "heartbeat";
 
 		public static async Task RunForeverAsync(IHost host)
 		{
 			try
 			{
 				var typed = host.Services.GetRequiredService<ITypedApi>().Client;
-				var run = 0;
-				await RunBatteryAsync(host, ++run);
+				await RunBatteryAsync(host, 1);
 
 				var n = 0;
 				var failures = new List<HeartbeatFailure>();
@@ -162,26 +165,17 @@ namespace AspireE2E.App
 					try
 					{
 						CurrentTest.Value = "HB";
-						using var content = new StringContent(JsonSerializer.Serialize(new Heartbeat(failures, BeatLabel()), E2EJson.Default.Heartbeat), Encoding.UTF8, "application/json");
+						using var content = new StringContent(JsonSerializer.Serialize(new Heartbeat(failures, HeartbeatLabel), E2EJson.Default.Heartbeat), Encoding.UTF8, "application/json");
 						// POST: never retried, so a failure is one attempt and its duration is the relay's own.
 						using var response = await typed.PostAsync($"/e2e/heartbeat?head={Head}&n={n}", content);
 						response.EnsureSuccessStatusCode();
-						var reply = await JsonAsync(response, E2EJson.Default.HeartbeatReply);
 						if (failures.Count > 0)
 						{
 							Console.WriteLine($"E2E-HB|RECOVERED|n={n}|after {failures.Count} failed beats");
 						}
 
 						failures.Clear();
-						Status(heartbeat: $"{BeatLabel()} {n} ok in {watch.Elapsed.TotalSeconds:F2}s");
-						if (reply.Command == "rerun")
-						{
-							await RunBatteryAsync(host, ++run);
-						}
-						else if (reply.Command == "exit")
-						{
-							Application.Current.Exit();
-						}
+						Status(heartbeat: $"{HeartbeatLabel} {n} ok in {watch.Elapsed.TotalSeconds:F2}s");
 					}
 					catch (Exception exception)
 					{
@@ -706,13 +700,7 @@ namespace AspireE2E.App
 				using var response = await typed.GetAsync("/e2e/echo/trace");
 				var traceParent = RequestHeader(await EchoAsync(response), "traceparent") ?? "";
 				var parts = traceParent.Split('-');
-				if (parts.Length != 4 || parts[1].Length != 32)
-				{
-					// A browser's fetch carries none unless the app's telemetry instruments it.
-					Check(Head == "wasm", $"the API saw traceparent '{traceParent}'");
-					return $"N/A: the API saw no traceparent from this head ('{traceParent}')";
-				}
-
+				Check(parts.Length == 4 && parts[1].Length == 32, $"the API saw traceparent '{traceParent}'");
 				return $"traceId={parts[1]} spanId={parts[2]} flags={parts[3]}";
 			});
 
@@ -1030,7 +1018,7 @@ namespace AspireE2E.App
 
 		private static int Hits(ApiState state, string test, string method)
 		{
-			var prefix = $"{Head}|{test}|{method}|";
+			var prefix = HitKey.Prefix(Head, test, method);
 			return state.HitCounts.Where(entry => entry.Key.StartsWith(prefix, StringComparison.Ordinal)).Sum(entry => entry.Value);
 		}
 
@@ -1059,23 +1047,6 @@ namespace AspireE2E.App
 
 		private static void Status(string? battery = null, string? heartbeat = null) =>
 			StatusChanged?.Invoke(null, new ProbeStatusEventArgs(battery, heartbeat));
-
-		// The same bytes as the API's E2EApi.Pattern.
-		private static byte[] Pattern(int size, int seed)
-		{
-			var bytes = new byte[size];
-			for (var i = 0; i < size; i++)
-			{
-				bytes[i] = (byte)((i * 31 + seed + (i >> 8)) & 0xFF);
-			}
-
-			return bytes;
-		}
-
-		// Hot Reload check: an edit of this text shows in the next heartbeat.
-		private static string BeatLabel() => "heartbeat";
-
-		private static string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 
 		private static void Check(bool condition, string message)
 		{

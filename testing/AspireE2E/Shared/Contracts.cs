@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -36,9 +37,6 @@ internal sealed record HeartbeatFailure(int N, string Utc, double Seconds, strin
 // The app's heartbeat: the failures since the last one that got through.
 internal sealed record Heartbeat(IReadOnlyList<HeartbeatFailure> Failures, string Label);
 
-// The API's answer to a heartbeat: the next command for the head ("rerun", "exit"), if any.
-internal sealed record HeartbeatReply(string? Command);
-
 // The last heartbeat of a head, with every failure it reported since the API started.
 internal sealed record HeartbeatState(int N, string Utc, string Label, IReadOnlyList<HeartbeatFailure> Failures, IReadOnlyList<HeartbeatFailure> AllFailures);
 
@@ -76,6 +74,15 @@ internal sealed record Hit(
 	bool HasTraceParent,
 	string? TraceParent);
 
+// The key of a count in GET /e2e/state's hitCounts: head|test|method|scheme|host|protocol|trace=<bool>. The probe, and the
+// test script of a relayed head, add up the counts of one head, test and method by the key's start.
+internal static class HitKey
+{
+	internal static string Of(Hit hit) => $"{hit.Head}|{hit.Test}|{hit.Method}|{hit.Scheme}|{hit.Host}|{hit.Protocol}|trace={hit.HasTraceParent}";
+
+	internal static string Prefix(string head, string test, string method) => $"{head}|{test}|{method}|";
+}
+
 // GET /e2e/state: everything the API recorded.
 internal sealed record ApiState(
 	Dictionary<string, ProbeReport> Reports,
@@ -92,9 +99,25 @@ internal sealed record ApiState(
 [JsonSerializable(typeof(Hashed))]
 [JsonSerializable(typeof(Delayed))]
 [JsonSerializable(typeof(Heartbeat))]
-[JsonSerializable(typeof(HeartbeatReply))]
 [JsonSerializable(typeof(ProbeReport))]
 [JsonSerializable(typeof(ApiState))]
 internal sealed partial class E2EJson : JsonSerializerContext
 {
+}
+
+// The bodies the probe sends and asks for, the same on both sides, and their hash.
+internal static class Payloads
+{
+	internal static byte[] Pattern(int size, int seed)
+	{
+		var bytes = new byte[size];
+		for (var i = 0; i < size; i++)
+		{
+			bytes[i] = (byte)((i * 31 + seed + (i >> 8)) & 0xFF);
+		}
+
+		return bytes;
+	}
+
+	internal static string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 }

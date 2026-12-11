@@ -24,13 +24,6 @@ public partial class App : Application
 						logBuilder
 							.SetMinimumLevel(LogLevel.Information)
 							.CoreLogLevel(LogLevel.Warning);
-						if (OperatingSystem.IsIOS())
-						{
-							// Polly logs a timed-out attempt with its exception: one entry of more than
-							// 16 KB. Under `simctl launch --console` (the iOS head's `dotnet run`) an entry that size fills the
-							// console FIFO, simctl stops reading it and the app blocks on its next log write, forever.
-							logBuilder.AddFilter("Polly", LogLevel.None);
-						}
 					}, enableUnoLogging: true)
 					.UseConfiguration(configure: configBuilder => configBuilder.EmbeddedSource<App>())
 					.UseSerialization()

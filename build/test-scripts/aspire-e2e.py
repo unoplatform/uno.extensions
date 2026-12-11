@@ -73,8 +73,10 @@ SAMPLE_PROCESS_MARKERS = ("AspireE2E.App", "AspireE2E.Api")
 DIRECT_CHECKS = [f"T{number:02d}" for number in range(0, 34)]
 RELAYED_CHECKS = [f"T{number:02d}" for number in range(40, 47)]
 
-# What the script expects of each head. A second head is one more entry here, a case in the
-# AppHost's Program.cs and a target framework in the app's project file.
+# What the script expects of each head. Another head is four changes: an entry here; a case in the AppHost's
+# Program.cs; its target framework in the app's project file, added when AspireE2EHeads (written by this script into
+# PackedPackages.props) names the head, so an agent without its workload still builds the others; and its platform
+# files under the app's Platforms folder, with its name in the probe's Probe.Head.
 HEADS = {
     "desktop": {
         # The name of the head in the AppHost, and the one the probe reports itself under.
@@ -384,19 +386,20 @@ class Run:
         if self.arguments.pack:
             self.pack(self.arguments.pack)
 
-        # A downloaded build artifact may hold the packages in a folder of its own.
-        prefix, suffix = f"{HOSTING_PACKAGE}.", ".nupkg"
-        hosting = sorted(self.packages.rglob(f"{prefix}*{suffix}"))
+        # A downloaded build artifact may hold the packages in a folder of its own. The version starts with a digit, so a
+        # package whose id only starts like the hosting package's (Uno.Extensions.Aspire.Hosting.Something) is not taken.
+        pattern = re.compile(rf"{re.escape(HOSTING_PACKAGE)}\.(\d+(?:\.\d+){{2,3}}(?:[-+][0-9A-Za-z.+-]+)?)\.nupkg")
+        hosting = sorted(path for path in self.packages.rglob(f"{HOSTING_PACKAGE}.*.nupkg") if pattern.fullmatch(path.name))
         if len(hosting) != 1:
             raise Failure(f"{self.packages} holds {len(hosting)} {HOSTING_PACKAGE} packages, expected one")
         self.packages = hosting[0].parent
-        self.version = hosting[0].name[len(prefix):-len(suffix)]
+        self.version = pattern.fullmatch(hosting[0].name).group(1)
         if not (self.packages / f"{CLIENT_PACKAGE}.{self.version}.nupkg").is_file():
             raise Failure(f"{self.packages} has no {CLIENT_PACKAGE} {self.version}")
         log(f"Uno.Extensions {self.version} from {self.packages}")
 
         # NuGet takes a version it already extracted from its cache, whatever the folder holds.
-        cache = Path(os.environ.get("NUGET_PACKAGES") or Path.home() / ".nuget" / "packages")
+        cache = nuget_cache()
         for package in sorted(self.packages.glob(f"*.{self.version}.nupkg")):
             identifier = package_id(package, self.version)
             cached = cache / identifier / self.version.lower() / f"{identifier}.{self.version.lower()}.nupkg.sha512"
@@ -411,6 +414,8 @@ class Run:
             "\t<PropertyGroup>\n"
             f"\t\t<AspireE2EPackageVersion>{escape(self.version)}</AspireE2EPackageVersion>\n"
             f"\t\t<AspireE2EPackageSource>{escape(str(self.packages))}</AspireE2EPackageSource>\n"
+            # The heads under test: the app adds the target framework of a head that needs a workload of its own.
+            f"\t\t<AspireE2EHeads>{escape(self.arguments.head)}</AspireE2EHeads>\n"
             "\t</PropertyGroup>\n"
             "</Project>\n")
         self.write_nuget_config()
@@ -447,7 +452,7 @@ class Run:
         log(f"{NUGET_CONFIG.relative_to(REPO)}: {len(packed)} packages from {PACKED_SOURCE} only, the rest from {[key for key, _ in feeds]}")
 
     def pack(self, version):
-        cache = Path(os.environ.get("NUGET_PACKAGES") or Path.home() / ".nuget" / "packages")
+        cache = nuget_cache()
         if self.packages.exists() and any(self.packages.glob("*.nupkg")):
             raise Failure(f"--pack: {self.packages} already holds packages. Give a new folder.")
         if (cache / CLIENT_PACKAGE.lower() / version.lower()).exists():
@@ -463,7 +468,7 @@ class Run:
         step("Build")
         # A values file a killed run left: after five minutes the app's build removes it with warning UNOASPIRE103, which
         # the sample treats as an error. Only this sample's own obj folder, which no other AppHost writes to.
-        for stale in VALUES_FOLDER.rglob("*.proj") if VALUES_FOLDER.is_dir() else []:
+        for stale in values_files():
             log(f"Removing {stale.relative_to(SAMPLE)}, left by an earlier run")
             stale.unlink()
         self.execute(
@@ -714,7 +719,7 @@ class Run:
         return f"{len(expected)} values as the AppHost set them, OTLP endpoint present"
 
     def values_file(self):
-        written = sorted(str(path.relative_to(VALUES_FOLDER)) for path in VALUES_FOLDER.rglob("*.proj")) if VALUES_FOLDER.is_dir() else []
+        written = sorted(str(path.relative_to(VALUES_FOLDER)) for path in values_files())
         if self.head["values_file"] is None:
             if written:
                 raise Failure(f"a head with a process environment wrote into the app: {written}")
@@ -873,7 +878,7 @@ class Run:
             raise Failure("left running: " + "; ".join(f"{pid} {command[:120]}" for pid, command in self.still_running().items()))
 
     def nothing_left_in_the_app(self):
-        left = sorted(str(path.relative_to(VALUES_FOLDER)) for path in VALUES_FOLDER.rglob("*.proj")) if VALUES_FOLDER.is_dir() else []
+        left = sorted(str(path.relative_to(VALUES_FOLDER)) for path in values_files())
         if left:
             raise Failure(f"left in {VALUES_FOLDER}: {left}")
         return "no .proj file in obj/uno-aspire"
@@ -1035,6 +1040,16 @@ def json_array(text):
         if isinstance(parsed, list):
             return parsed
     return None
+
+
+def nuget_cache():
+    """NuGet's global packages folder."""
+    return Path(os.environ.get("NUGET_PACKAGES") or Path.home() / ".nuget" / "packages")
+
+
+def values_files():
+    """The values files the AppHost wrote into the app's obj folder."""
+    return sorted(VALUES_FOLDER.rglob("*.proj")) if VALUES_FOLDER.is_dir() else []
 
 
 def package_id(package, version):
