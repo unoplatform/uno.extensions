@@ -112,6 +112,24 @@ namespace AspireE2E.App
 		// Test-only: the id of a check to fail on purpose, which proves that a failed check fails the test run.
 		private static string? FailCheck { get; } = Environment.GetEnvironmentVariable("E2E_FAIL_CHECK");
 
+		// The variables the report carries: the ones build/test-scripts/aspire-e2e.py compares with what the AppHost set.
+		private static readonly string[] ReportedVariables =
+		[
+			"services__api__http__0",
+			"services__api__https__0",
+			"API_HTTP",
+			"API_HTTPS",
+			"E2E_LOOPBACK",
+			"E2E_EXTERNAL",
+			"E2E_ALIAS",
+			"E2E_FAIL_CHECK",
+			"OTEL_SERVICE_NAME",
+			"OTEL_EXPORTER_OTLP_ENDPOINT",
+			"UNO_ASPIRE_HTTP_RELAY",
+			"UNO_ASPIRE_TELEMETRY_RELAY",
+			"DOTNET_ENVIRONMENT",
+		];
+
 		public static event EventHandler<ProbeStatusEventArgs>? StatusChanged;
 
 		// The AppHost gives the relay id only to a head whose local services are placeholders.
@@ -644,8 +662,10 @@ namespace AspireE2E.App
 				if (Relayed)
 				{
 					Check(services.All(pair => new Uri(pair.Value).Host.EndsWith(".uno-relay.invalid", StringComparison.Ordinal)), $"a service address is not a placeholder: {listing}");
-					var leaks = interesting.Where(pair => pair.Value.Contains("localhost", StringComparison.OrdinalIgnoreCase) || pair.Value.Contains("127.0.0.1", StringComparison.Ordinal) || pair.Value.Contains("10.0.2.2", StringComparison.Ordinal)).ToArray();
-					Check(leaks.Length == 0, $"an address of the host reached the app: {string.Join("; ", leaks.Select(pair => $"{pair.Key}={pair.Value}"))}");
+					// Every variable that may carry an address, not only the reported ones; their names only, as the values may hold a credential.
+					var leaks = AddressVariableNames().Where(name => Environment.GetEnvironmentVariable(name) is { } value
+						&& (value.Contains("localhost", StringComparison.OrdinalIgnoreCase) || value.Contains("127.0.0.1", StringComparison.Ordinal) || value.Contains("10.0.2.2", StringComparison.Ordinal))).ToArray();
+					Check(leaks.Length == 0, $"an address of the host reached the app, in: {string.Join(", ", leaks)}");
 					Check(Guid.TryParseExact(Environment.GetEnvironmentVariable("UNO_ASPIRE_HTTP_RELAY"), "N", out _), "the relay id is not a bare GUID");
 				}
 				else
@@ -936,27 +956,31 @@ namespace AspireE2E.App
 			return null;
 		}
 
-		// What the AppHost gave the app, by name. The relay ids and anything that may hold a credential are shortened.
+		// What the AppHost gave the app that the test script compares, by name: the report is printed, logged and published, so
+		// nothing else of the environment is in it. The relay ids are shortened.
 		private static SortedDictionary<string, string> Variables()
 		{
-			var interesting = new SortedDictionary<string, string>(StringComparer.Ordinal);
-			foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables())
+			var reported = new SortedDictionary<string, string>(StringComparer.Ordinal);
+			foreach (var name in ReportedVariables)
 			{
-				var name = (string)entry.Key;
-				var value = entry.Value as string ?? "";
-				if (name.StartsWith("services__", StringComparison.OrdinalIgnoreCase)
-					|| name.StartsWith("API_", StringComparison.OrdinalIgnoreCase)
-					|| name.StartsWith("E2E_", StringComparison.OrdinalIgnoreCase)
-					|| name.StartsWith("UNO_ASPIRE", StringComparison.OrdinalIgnoreCase)
-					|| name.StartsWith("OTEL_", StringComparison.OrdinalIgnoreCase))
+				if (Environment.GetEnvironmentVariable(name) is { } value)
 				{
-					var shortened = name.StartsWith("UNO_ASPIRE", StringComparison.Ordinal) || name.Contains("HEADERS", StringComparison.OrdinalIgnoreCase);
-					interesting[name] = shortened && value.Length > 8 ? $"{value[..4]}...({value.Length} chars)" : value;
+					var shortened = name.StartsWith("UNO_ASPIRE", StringComparison.Ordinal) && value.Length > 8;
+					reported[name] = shortened ? $"{value[..4]}...({value.Length} chars)" : value;
 				}
 			}
 
-			return interesting;
+			return reported;
 		}
+
+		// The names of every variable that may carry an address the AppHost gave: what T32 searches for an address of the host.
+		private static IEnumerable<string> AddressVariableNames() =>
+			Environment.GetEnvironmentVariables().Keys.Cast<string>().Where(name =>
+				name.StartsWith("services__", StringComparison.OrdinalIgnoreCase)
+				|| name.StartsWith("API_", StringComparison.OrdinalIgnoreCase)
+				|| name.StartsWith("E2E_", StringComparison.OrdinalIgnoreCase)
+				|| name.StartsWith("UNO_ASPIRE", StringComparison.OrdinalIgnoreCase)
+				|| name.StartsWith("OTEL_", StringComparison.OrdinalIgnoreCase));
 
 		private static string? FindServiceAddress(string scheme)
 		{

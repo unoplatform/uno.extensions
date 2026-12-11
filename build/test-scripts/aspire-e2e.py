@@ -42,6 +42,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from xml.etree import ElementTree
 from xml.sax.saxutils import escape
 
 REPO = Path(__file__).resolve().parents[2]
@@ -55,9 +56,17 @@ VALUES_FOLDER = SAMPLE / "AspireE2E.App" / "obj" / "uno-aspire"
 PACKED_PACKAGES_PROPS = SAMPLE / "PackedPackages.props"
 PACKAGE_SOLUTION = REPO / "Uno.Extensions-packageonly.slnf"
 
+NUGET_CONFIG = SAMPLE / "NuGet.config"
+ROOT_NUGET_CONFIG = REPO / "NuGet.config"
+
 HOSTING_PACKAGE = "Uno.Extensions.Aspire.Hosting"
 CLIENT_PACKAGE = "Uno.Extensions.Aspire"
 DEV_SERVER_RESOURCE = "uno-devserver"
+API_RESOURCE = "api"
+# The key of the folder of the packages under test in the sample's NuGet.config.
+PACKED_SOURCE = "packed"
+# What the command line of a process of the sample's API or app holds.
+SAMPLE_PROCESS_MARKERS = ("AspireE2E.App", "AspireE2E.Api")
 
 # The checks every head runs, and the ones only a head that calls through the dev server relay runs.
 DIRECT_CHECKS = [f"T{number:02d}" for number in range(0, 34)]
@@ -78,6 +87,9 @@ HEADS = {
         "explicit_start": False,
         # Gets a process environment: nothing is written into the app's obj folder.
         "values_file": None,
+        # The app is a process of this machine: the id it reports is checked, and ended with the run. A head whose app
+        # runs elsewhere (an emulator) sets False: its id is not this machine's and never reaches the process checks.
+        "host_process": True,
     },
 }
 
@@ -220,19 +232,48 @@ class Run:
             ["aspire", *command, "--apphost", APPHOST_PROJECT, "--non-interactive", "--nologo"],
             timeout=timeout, cwd=SAMPLE, check=check)
 
-    def snapshot_owned(self, *reported):
-        """The processes of this run, by id: the AppHost, what names it as its parent, and their children."""
+    def run_tree(self, table):
+        """The AppHost, the processes that name it as the one they watch, and all their children; and how many each rule found."""
+        apphost = self.apphost.pid
+        roots, found = {apphost}, {"orchestrator": 0, "dev server": 0}
+        for pid, (_, command) in table.items():
+            # The orchestrator detaches from the AppHost and watches it; the dev server does the same.
+            for rule, option in (("orchestrator", "--monitor"), ("dev server", "--ppid")):
+                if f"{option} {apphost} " in command + " ":
+                    roots.add(pid)
+                    found[rule] += 1
+        return roots | descendants(table, roots), found
+
+    def adoptable(self, pid, table, tree):
+        """
+        Whether a process id the API reported may be ended as one of the run's. The API takes it unauthenticated from a
+        request header: only an id of the run's process tree, or of a process of the sample's own projects, is taken, and
+        never this script, one of its ancestors or the system's first process.
+        """
+        if type(pid) is not int or pid <= 1 or pid not in table or pid in ancestors(table, os.getpid()):
+            return False
+        return pid in tree or any(marker in table[pid][1] for marker in SAMPLE_PROCESS_MARKERS)
+
+    def snapshot_owned(self, *reported, require_orchestrator=False):
+        """Adds the processes of this run to the ones the clean-up ends, by id: the run's tree and the ids reported for it."""
         if self.apphost is None:
             return
         table = process_table()
-        apphost = self.apphost.pid
-        roots = {apphost} | {pid for pid in reported if pid in table}
-        for pid, (_, command) in table.items():
-            # The orchestrator detaches from the AppHost and watches it; the dev server does the same.
-            if f"--monitor {apphost} " in command + " " or f"--ppid {apphost} " in command + " ":
-                roots.add(pid)
-        for pid in roots | descendants(table, roots):
-            if pid != os.getpid() and pid in table:
+        tree, found = self.run_tree(table)
+        adopted, refused = set(), []
+        for pid in reported:
+            if pid is None or pid in tree:
+                continue
+            if self.adoptable(pid, table, tree):
+                adopted |= {pid} | descendants(table, {pid})
+            else:
+                refused.append(pid)
+        log(f"Processes of the run: {len(tree)} in the AppHost's tree ({found['orchestrator']} orchestrator, "
+            f"{found['dev server']} dev server), {len(adopted)} adopted from reported ids, refused: {refused or 'none'}")
+        if require_orchestrator and self.apphost.poll() is None and not found["orchestrator"]:
+            raise Failure(f"no process names the AppHost ({self.apphost.pid}) with --monitor: the orchestrator was not found")
+        for pid in tree | adopted:
+            if pid in table and pid != os.getpid():
                 self.owned[pid] = table[pid][1]
 
     def still_running(self):
@@ -295,7 +336,7 @@ class Run:
         # NuGet takes a version it already extracted from its cache, whatever the folder holds.
         cache = Path(os.environ.get("NUGET_PACKAGES") or Path.home() / ".nuget" / "packages")
         for package in sorted(self.packages.glob(f"*.{self.version}.nupkg")):
-            identifier = package.name[:-len(f".{self.version}.nupkg")].lower()
+            identifier = package_id(package, self.version)
             cached = cache / identifier / self.version.lower() / f"{identifier}.{self.version.lower()}.nupkg.sha512"
             if cached.is_file() and cached.read_text().strip() != base64.b64encode(hashlib.sha512(package.read_bytes()).digest()).decode():
                 raise Failure(
@@ -310,6 +351,38 @@ class Run:
             f"\t\t<AspireE2EPackageSource>{escape(str(self.packages))}</AspireE2EPackageSource>\n"
             "\t</PropertyGroup>\n"
             "</Project>\n")
+        self.write_nuget_config()
+
+    def write_nuget_config(self):
+        """
+        The sample's NuGet.config: the repository's feeds, and the folder of the packages under test as the only source
+        of each package it holds, so a feed that has a package of the same name and version is never used for it.
+        """
+        feeds = [(source.get("key"), source.get("value")) for source in ElementTree.parse(ROOT_NUGET_CONFIG).getroot().iter("add")
+                 if source.get("key") and (source.get("value") or "").startswith("https://")]
+        if not feeds:
+            raise Failure(f"no https package source in {ROOT_NUGET_CONFIG.relative_to(REPO)}")
+        packed = sorted(package_id(package, self.version) for package in self.packages.glob(f"*.{self.version}.nupkg"))
+        lines = [
+            '<?xml version="1.0" encoding="utf-8"?>',
+            "<!-- Written by build/test-scripts/aspire-e2e.py. Not checked in. -->",
+            "<configuration>",
+            "\t<packageSources>",
+            "\t\t<clear />",
+            f'\t\t<add key="{PACKED_SOURCE}" value="{attribute(str(self.packages))}" />',
+            *(f'\t\t<add key="{attribute(key)}" value="{attribute(value)}" />' for key, value in feeds),
+            "\t</packageSources>",
+            "\t<packageSourceMapping>",
+            f'\t\t<packageSource key="{PACKED_SOURCE}">',
+            *(f'\t\t\t<package pattern="{attribute(identifier)}" />' for identifier in packed),
+            "\t\t</packageSource>",
+            *(line for key, _ in feeds for line in (
+                f'\t\t<packageSource key="{attribute(key)}">', '\t\t\t<package pattern="*" />', "\t\t</packageSource>")),
+            "\t</packageSourceMapping>",
+            "</configuration>",
+        ]
+        NUGET_CONFIG.write_text("\n".join(lines) + "\n")
+        log(f"{NUGET_CONFIG.relative_to(REPO)}: {len(packed)} packages from {PACKED_SOURCE} only, the rest from {[key for key, _ in feeds]}")
 
     def pack(self, version):
         cache = Path(os.environ.get("NUGET_PACKAGES") or Path.home() / ".nuget" / "packages")
@@ -337,7 +410,7 @@ class Run:
         self.check("the sample builds against the packed packages", self.packed_packages_are_used)
 
     def packed_packages_are_used(self):
-        packed = {package.name[:-len(f".{self.version}.nupkg")].lower() for package in self.packages.glob(f"*.{self.version}.nupkg")}
+        packed = {package_id(package, self.version) for package in self.packages.glob(f"*.{self.version}.nupkg")}
         used = 0
         for project, required in ((APP_PROJECT, CLIENT_PACKAGE), (APPHOST_PROJECT, HOSTING_PACKAGE)):
             libraries = json.loads((project.parent / "obj" / "project.assets.json").read_text())["libraries"]
@@ -605,7 +678,8 @@ class Run:
     def stopping_the_head_closes_the_app(self, process):
         first = self.heartbeat()
         self.wait_for("a heartbeat of the app", lambda: (self.heartbeat() or 0) > (first or 0), 30, interval=1)
-        self.snapshot_owned(process)
+        if self.head["host_process"]:
+            self.snapshot_owned(process)
         self.aspire("resource", self.head["resource"], "stop")
         self.wait_for(f"the end of the app (process {process})", lambda: process not in process_table(), STOP_TIMEOUT, interval=1)
         stopped = self.heartbeat()
@@ -620,12 +694,14 @@ class Run:
         process = self.wait_for(
             "a call of the restarted app", lambda: self.app_process() if self.app_process() != previous else None,
             RESTART_TIMEOUT, watch=self.head_must_run)
-        self.snapshot_owned(process)
+        if self.head["host_process"]:
+            self.snapshot_owned(process)
         return f"the app runs again as process {process}"
 
     def stopping_the_apphost_stops_everything(self):
         state = self.try_state() or {}
-        self.snapshot_owned(state.get("apiProcess"), self.app_process())
+        reported = [state.get("apiProcess")] + ([self.app_process()] if self.head["host_process"] else [])
+        self.snapshot_owned(*reported, require_orchestrator=True)
         owned = dict(self.owned)
         stopped = self.aspire("stop", check=False)
         try:
@@ -700,7 +776,10 @@ class Run:
                     running = self.still_running()
                     if not running:
                         break
+                    protected = ancestors(process_table(), os.getpid())
                     for pid, command in running.items():
+                        if pid <= 1 or pid in protected:
+                            continue
                         log(f"Ending a process the run left: {pid} {command[:120]}")
                         try:
                             os.kill(pid, wanted)
@@ -745,6 +824,15 @@ def process_table():
     return table
 
 
+def ancestors(table, pid):
+    """The process and every parent of it up to the first process."""
+    found = set()
+    while pid in table and pid not in found:
+        found.add(pid)
+        pid = table[pid][0]
+    return found
+
+
 def descendants(table, roots):
     found, pending = set(), list(roots)
     while pending:
@@ -773,6 +861,16 @@ def json_array(text):
         if isinstance(parsed, list):
             return parsed
     return None
+
+
+def package_id(package, version):
+    """The id of a .nupkg file of the given version, as NuGet writes it in lower case."""
+    return package.name[:-len(f".{version}.nupkg")].lower()
+
+
+def attribute(value):
+    """A value escaped for an XML attribute between double quotes."""
+    return escape(value, {'"': "&quot;"})
 
 
 def tail(text, lines):
