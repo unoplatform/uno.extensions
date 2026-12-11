@@ -1,0 +1,81 @@
+# The Aspire end-to-end test with the desktop head: a real AppHost, a real dev server and the probe app, against the
+# packages the Packages stage built (artifact NuGet_Packages). See specs/027-aspire-support/spec.md, "End-to-end test
+# with a real AppHost".
+parameters:
+  # Keep in step with the AppHost's Aspire.AppHost.Sdk version (testing/AspireE2E/AspireE2E.AppHost): Aspire 17 takes its
+  # orchestrator and dashboard from the CLI, and the script fails when the two differ.
+  - name: AspireCliVersion
+    type: string
+    default: '17.0.0'
+
+jobs:
+- job: Aspire_E2E_Desktop
+  displayName: 'Aspire End-to-End - Desktop'
+  # The script's own time limit (--timeout 1800), its watchdog's 3 minutes, then the publishing of the logs: the job's
+  # timeout is the backstop, 27 minutes above, so the script is the one that stops the AppHost and keeps the logs.
+  timeoutInMinutes: 60
+  cancelTimeoutInMinutes: 5
+
+  pool:
+    vmImage: 'ubuntu-24.04'
+
+  variables:
+    AspireE2EOutput: '$(Build.ArtifactStagingDirectory)/aspire-e2e'
+
+  steps:
+  - checkout: self
+    clean: true
+
+  # As the other Linux lanes that run a head under xvfb: the agent's unused SDKs out of the way of the build.
+  - template: templates/host-cleanup-linux.yml
+
+  # Before anything can fail: a step that fails before the script still leaves a folder to publish, not a second error.
+  - bash: mkdir -p "$(AspireE2EOutput)"
+    displayName: 'Create the output folder'
+
+  # The .NET 10 SDK, which has `dnx`: the AppHost starts the dev server through it. The desktop head needs no workload.
+  - template: templates/dotnet-install.yml
+
+  # As in every stage that builds: a canary build updates the files the solutions share. The sample is not listed in
+  # canary-updater.yml: its Uno.Extensions versions are the packed ones, which the script sets.
+  - template: templates/canary-updater.yml
+
+  # The packages the Packages stage built: the test runs against the bits that ship, and nothing is built twice.
+  - task: DownloadPipelineArtifact@2
+    displayName: 'Download the packages'
+    inputs:
+      artifactName: 'NuGet_Packages'
+      itemPattern: '**/*.nupkg'
+      targetPath: '$(Pipeline.Workspace)/NuGet_Packages'
+
+  # `aspire setup` unpacks the CLI's bundle (the orchestrator and the dashboard the AppHost runs with) here, where a
+  # failure is retried, rather than in the sample's first build.
+  - bash: |
+      set -euo pipefail
+      dotnet tool update --global Aspire.Cli --version ${{ parameters.AspireCliVersion }} --add-source https://api.nuget.org/v3/index.json
+      export PATH="${HOME}/.dotnet/tools:${PATH}"
+      aspire setup
+      echo "##vso[task.prependpath]${HOME}/.dotnet/tools"
+    displayName: 'Install the Aspire CLI'
+    retryCountOnTaskFailure: 3
+
+  # xvfb because the Skia desktop head needs a display server even headless. Everything else is in the script, which
+  # runs the same way on a developer machine. exec: the agent's signals reach xvfb-run directly.
+  - bash: |
+      exec xvfb-run --auto-servernum --server-args='-screen 0 1280x1024x24' \
+        python3 build/test-scripts/aspire-e2e.py \
+          --packages "$(Pipeline.Workspace)/NuGet_Packages" \
+          --output "$(AspireE2EOutput)" \
+          --trust-dev-certificate \
+          --timeout 1800
+    displayName: 'Run the Aspire end-to-end test'
+
+  # The log of every resource, the report, the build's binary log: all a red run leaves. One artifact per attempt, so a
+  # re-run does not fail on the name of the first.
+  - task: PublishPipelineArtifact@1
+    displayName: 'Publish the logs'
+    condition: always()
+    inputs:
+      targetPath: '$(AspireE2EOutput)'
+      artifact: 'aspire-e2e-desktop-logs-$(System.JobAttempt)'
+      publishLocation: 'pipeline'
