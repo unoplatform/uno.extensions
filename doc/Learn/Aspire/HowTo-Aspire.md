@@ -268,6 +268,7 @@ What to know:
 * As for WebAssembly, every variable set on the head reaches the app, and anyone who unpacks the app can read them. A variable with a backslash in its value is left out, and the log warns.
 * The app's telemetry reaches the dashboard through the dev server, in Debug builds. Its HTTP calls show as traces only when the endpoint sets `UseNativeHandler = false`: the native iOS handler skips .NET's HTTP tracing. The `ApiClient:UseNativeHandler` setting is read only when the app passes no `EndpointOptions`.
 * The iOS workload has to match Xcode: a 26.x workload needs Xcode 26, and with a newer Xcode it refuses to build (`requires Xcode 26.0`).
+* The head sends the app's output to its log, through the run's `_MlaunchStandardOutputPath` and `_MlaunchStandardErrorPath` properties. To write it to a file instead, set `StandardOutputPath` or `StandardErrorPath` in the app's project or with `WithArgs("-p:StandardErrorPath=<file>")` (iOS workload 27.2 or later; with an older one, use the `_Mlaunch` name in `WithArgs`). The system log cuts a console entry at about 32 KB; the telemetry carries it whole.
 * As for WebAssembly, the address is in every Debug build for a simulator made while the AppHost runs, and in no ordinary IDE device build, Release build or publish. Physical-device heads use their own scoped environment: on a device, `localhost` is the device itself. It replaces a variable of the same name set with `--setenv` in `MtouchExtraArgs`.
 
 ### If the iOS app cannot reach the API

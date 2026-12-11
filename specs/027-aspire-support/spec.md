@@ -250,7 +250,7 @@ app.AddiOSSimulator().WithReference(api).WaitFor(api);
 | Desktop | `dotnet run --project <path> -f <tfm> --no-build --no-launch-profile` in the project folder | Process environment |
 | WebAssembly | the same, plus an HTTP endpoint for the served app | Baked into the bootstrapper at build time |
 | Android emulator | the same, plus `-p:AdbTarget=-e` | Baked into the APK at build time |
-| iOS simulator | the same, plus `-p:Device=<udid>` and `-p:_DeviceName=:v2:udid=<udid>` | Baked into the app bundle at build time |
+| iOS simulator | the same, plus `-p:Device=<udid>`, `-p:_DeviceName=:v2:udid=<udid>` and the app's output paths (see *iOS simulator*) | Baked into the app bundle at build time |
 | Android device | Explicit serial selection; no emulator flag | Baked into the APK by the selected head's scoped build |
 | iOS device | Explicit hardware UDID selection on macOS/Xcode | Baked into the device app by the selected head's scoped build |
 
@@ -794,6 +794,49 @@ simulator launcher with the iOS 27.1 workload pack only; the 26.0 pack ignored i
   is given one. The `Device` property is what its `--device` option sets, read by the iOS SDK 26.2
   and later; `_DeviceName` is the one every SDK reads. The UDID is in upper case, as .NET for iOS
   compares it.
+- The run also gets `-p:_MlaunchStandardOutputPath=/dev/stdout` and
+  `-p:_MlaunchStandardErrorPath=/dev/stderr`, so that the app's output reaches the head's log
+  through a pty.
+  - Why: the head's output is a pipe, not a terminal. Without an output path, mlaunch then starts
+    the app with `simctl launch --console`, which gives the app two FIFOs and waits for their
+    content with events. As observed on macOS 27.2, such a reader is not woken while one write
+    larger than the FIFO's free space is blocked, though a blocking read is. The FIFO took 8,192
+    bytes before such a write blocked. The 16 KB of
+    [unoplatform/uno.extensions#3340](https://github.com/unoplatform/uno.extensions/issues/3340)
+    is consistent with draining it by hand: on a 20,000-byte entry, each read of 8,192 bytes let the
+    blocked write go on by as much, and after 16,384 bytes the rest fit. The app's log entries are mirrored to
+    `stderr` in one write each, so an entry over 8 KB, an exception with a long stack trace for
+    example, froze the logging thread for good, then every thread that logged, with the head still
+    shown as running. A plain `dotnet run` whose output is redirected freezes the same way; in a
+    terminal it does not.
+  - To recognize the freeze: `lsof -p <app pid> -a -d 2` shows a `launch_console-<pid>-2` FIFO in
+    the simulator's `data/tmp` folder, and `sample <app pid> 2` shows a thread in
+    `_os_log_impl_mirror_to_stderr` / `writev` for the whole sample.
+  - Given an output path, mlaunch gives the app a pty instead, reads it with a blocking read and
+    writes what it reads to the path, here its own output. It still waits for the app, so the head
+    runs while the app does and finishes when it exits, by itself or not, and the stop below is
+    unchanged.
+  - The head sets only these internal names of the iOS SDK. The 27.2 SDK copies `StandardOutputPath`
+    and `StandardErrorPath` over them inside its launch target, where a value set in a target wins
+    over a `-p:` one, so a path set under a public name in the app's project or with `WithArgs`
+    wins; one set with `WithArgs` under an internal name comes later on the command line, and
+    `dotnet run` keeps the last. An internal name set in the app's project loses to the head's. The
+    26.x packs read only the internal names.
+  - Should a later SDK stop reading the internal names, the head would be back on
+    `simctl launch --console`, and an entry over 8 KB would freeze the app again: the 10,000 and
+    20,000-character check below is what catches it.
+  - The app's `stderr`, where its log entries and its `Console` output arrive, stays the head's
+    `stderr`, as it was through `--console`, so the dashboard marks every app line as an error. The
+    pty ends lines with `\r\n`; the head's log shows them without the `\r`. A stream sent to a file
+    no longer reaches the head's log.
+  - An entry longer than about 32 KB reaches the head's log cut at that length (one of 200,000
+    characters arrived as 32,719): the limit is the system log's, the same in a terminal, and the
+    telemetry carries the whole entry.
+  - *Proven* on macOS 27.2 with Xcode 27.2 and the 27.2 pack: entries of 10,000 and 20,000
+    characters, and the ones after them, reached the head's log, and an output path set as above
+    won. The 26.0 pack turns the internal names into mlaunch's `--stdout` and `--stderr`, but was
+    not run: it needs Xcode 26.0, and with that check off, its mlaunch does not find this Xcode's
+    simulator app.
 - Without `WithDevice`, the head lists the available iOS simulators with `xcrun simctl list
   devices --json` at each Start; an unavailable one, left by a runtime Xcode no longer has, is left
   out, since its build would succeed and its launch fail. One simulator is taken; several go to the
