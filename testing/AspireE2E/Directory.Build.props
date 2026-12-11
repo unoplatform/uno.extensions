@@ -18,8 +18,10 @@
 
 	<!--
 		This sample tests the packages, not the projects: the dev server add-in and the buildTransitive files exist in the
-		package only. build/test-scripts/aspire-e2e.py writes PackedPackages.props with the version under test and the folder
-		that holds it, and NuGet.config, which makes that folder the only source of the packages it holds. Files and not
+		package only. build/test-scripts/aspire-e2e.py writes the run's inputs into PackedPackages.props: the version under
+		test (AspireE2EPackageVersion), the folder that holds it (AspireE2EPackageSource) and the heads under test
+		(AspireE2EHeads, which the app's target frameworks follow). It also writes NuGet.config, which makes that folder the
+		only source of the packages it holds. Files and not
 		command-line properties: the AppHost builds the app itself, and the dev server loads it in its own workspace, and
 		neither sees the properties of another command line.
 	-->

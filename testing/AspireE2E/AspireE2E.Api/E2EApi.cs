@@ -1,9 +1,9 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO.Compression;
-using System.Security.Cryptography;
 using System.Text;
 using AspireE2E.Contracts;
+using static AspireE2E.Contracts.Payloads;
 using Microsoft.AspNetCore.Http.Features;
 
 namespace AspireE2E.Api;
@@ -15,25 +15,11 @@ internal static class E2EApi
 	private static readonly ConcurrentQueue<Hit> Hits = new();
 	private static readonly ConcurrentDictionary<string, ProbeReport> Reports = new();
 	private static readonly ConcurrentDictionary<string, HeartbeatState> Heartbeats = new();
-	private static readonly ConcurrentDictionary<string, ConcurrentQueue<string>> Commands = new();
 	private static readonly ConcurrentQueue<string> Aborted = new();
 	private static readonly ConcurrentQueue<string> Completed = new();
 
 	// The process of each head, as its last request named it: the test script checks that it ends with its head.
 	private static readonly ConcurrentDictionary<string, int> Processes = new();
-
-	internal static byte[] Pattern(int size, int seed)
-	{
-		var bytes = new byte[size];
-		for (var i = 0; i < size; i++)
-		{
-			bytes[i] = (byte)((i * 31 + seed + (i >> 8)) & 0xFF);
-		}
-
-		return bytes;
-	}
-
-	private static string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 
 	internal static WebApplication MapE2E(this WebApplication app)
 	{
@@ -226,7 +212,7 @@ internal static class E2EApi
 			return Results.NoContent();
 		});
 
-		// The app's heartbeat: carries the failures since its last success, and takes the next command for the head.
+		// The app's heartbeat: carries the failures since its last success.
 		app.MapPost("/e2e/heartbeat", async (HttpContext context, string head, int n) =>
 		{
 			if (await context.Request.ReadFromJsonAsync(E2EJson.Default.Heartbeat, context.RequestAborted) is not { } beat)
@@ -239,13 +225,6 @@ internal static class E2EApi
 				head,
 				_ => new HeartbeatState(n, utc, beat.Label, beat.Failures, beat.Failures),
 				(_, previous) => new HeartbeatState(n, utc, beat.Label, beat.Failures, [.. previous.AllFailures, .. beat.Failures]));
-			var command = Commands.TryGetValue(head, out var queue) && queue.TryDequeue(out var next) ? next : null;
-			return Results.Json(new HeartbeatReply(command), E2EJson.Default.HeartbeatReply);
-		});
-
-		app.MapPost("/e2e/command", (string head, string cmd) =>
-		{
-			Commands.GetOrAdd(head, _ => new()).Enqueue(cmd);
 			return Results.NoContent();
 		});
 
@@ -258,7 +237,7 @@ internal static class E2EApi
 				Aborted.ToArray(),
 				Completed.Count,
 				Hits.Where(hit => head is null || hit.Head == head)
-					.GroupBy(hit => $"{hit.Head}|{hit.Test}|{hit.Method}|{hit.Scheme}|{hit.Host}|{hit.Protocol}|trace={hit.HasTraceParent}")
+					.GroupBy(HitKey.Of)
 					.OrderBy(group => group.Key)
 					.ToDictionary(group => group.Key, group => group.Count()),
 				hits == true ? Hits.Where(hit => head is null || hit.Head == head).ToArray() : null),
