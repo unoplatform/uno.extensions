@@ -23,7 +23,7 @@ public static class UnoProjectBuilderExtensions
 	private const string DeviceNamePropertyPrefix = "-p:_DeviceName=:v2:udid=";
 
 	// With no output path and no terminal, mlaunch reads the app through simctl launch --console, whose FIFO froze the app
-	// on a log entry over 8 KB; with one, it relays a pty. Only the internal names: the SDK copies a StandardOutputPath or
+	// on a log entry over 8 KB; with one, it relays a pty. Only the internal names: newer SDKs copy a StandardOutputPath or
 	// StandardErrorPath the app or AppHost sets over them, and a later -p: wins. See spec 027, iOS simulator.
 	private static readonly string[] AppOutputArguments =
 		["-p:_MlaunchStandardOutputPath=/dev/stdout", "-p:_MlaunchStandardErrorPath=/dev/stderr"];

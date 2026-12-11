@@ -803,8 +803,8 @@ simulator launcher with the iOS 27.1 workload pack only; the 26.0 pack ignored i
     larger than the FIFO's free space is blocked, though a blocking read is. The FIFO took 8,192
     bytes before such a write blocked. The 16 KB of
     [unoplatform/uno.extensions#3340](https://github.com/unoplatform/uno.extensions/issues/3340)
-    came from draining it by hand: each read of 8,192 bytes let the blocked write go on by as much,
-    and after 16,384 bytes the rest of that entry fit. The app's log entries are mirrored to
+    is consistent with draining it by hand: on a 20,000-byte entry, each read of 8,192 bytes let the
+    blocked write go on by as much, and after 16,384 bytes the rest fit. The app's log entries are mirrored to
     `stderr` in one write each, so an entry over 8 KB, an exception with a long stack trace for
     example, froze the logging thread for good, then every thread that logged, with the head still
     shown as running. A plain `dotnet run` whose output is redirected freezes the same way; in a
@@ -825,9 +825,10 @@ simulator launcher with the iOS 27.1 workload pack only; the 26.0 pack ignored i
   - Should a later SDK stop reading the internal names, the head would be back on
     `simctl launch --console`, and an entry over 8 KB would freeze the app again: the 10,000 and
     20,000-character check below is what catches it.
-  - The app's `stderr`, where its log entries are mirrored, stays the head's `stderr`, as it was
-    through `--console`, so the dashboard shows them as errors, as before. The pty ends lines with
-    `\r\n`; the head's log shows them without the `\r`.
+  - The app's `stderr`, where its log entries and its `Console` output arrive, stays the head's
+    `stderr`, as it was through `--console`, so the dashboard marks every app line as an error. The
+    pty ends lines with `\r\n`; the head's log shows them without the `\r`. A stream sent to a file
+    no longer reaches the head's log.
   - An entry longer than about 32 KB reaches the head's log cut at that length (one of 200,000
     characters arrived as 32,719): the limit is the system log's, the same in a terminal, and the
     telemetry carries the whole entry.

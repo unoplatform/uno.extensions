@@ -58,7 +58,7 @@ public class Given_iOSSimulatorHead
 		result.Arguments.Select(argument => argument.Value).Should().ContainInOrder(AppOutputArguments);
 	}
 
-	// The iOS SDK copies StandardOutputPath and StandardErrorPath, wherever the app or the AppHost sets them, over the
+	// From 27.2, the iOS SDK copies StandardOutputPath and StandardErrorPath, wherever the app or the AppHost sets them, over the
 	// internal names inside its target, where they win over a -p: value. The head sets neither public name, so the user's
 	// is the only one.
 	[TestMethod]
