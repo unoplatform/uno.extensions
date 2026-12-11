@@ -166,17 +166,18 @@ Review: The old DCP log showed `Failed to start resource` for `OperationCanceled
 
 Issue [unoplatform/uno.extensions#3341](https://github.com/unoplatform/uno.extensions/issues/3341). Design in [End-to-end test with a real AppHost](spec.md#end-to-end-test-with-a-real-apphost).
 
-- [x] Import the manual test's sample as `testing/AspireE2E`: desktop head only, no device, signing or machine setting, its own solution, packed packages only.
+- [x] Import the manual test's sample as `testing/AspireE2E`: the desktop head, no device, signing or machine setting, its own solution, packed packages only.
 - [x] One script, `build/test-scripts/aspire-e2e.py`, for the build agent and a developer machine: packages, build, AppHost, report, checks, stop, logs, clean-up, time limit.
 - [x] Type the JSON the probe and the API exchange (`Shared/Contracts.cs`, source-generated context).
 - [x] Stage `Aspire_E2E` after `Packages`, on its `NuGet_Packages` artifact.
 - [x] Keep it out of the package build and its test run.
 - [x] Run it here: three passes in a row, a deliberate failure, the time limit, a signal, a checkout with nothing but the committed files.
-- [ ] First pipeline run: Linux, `xvfb-run`, the agent's SDK, the Aspire CLI's bundle, the development certificate, the artifact.
+- [x] Apply the review panel's findings: process ids, reported variables, package sources, failing fast, checks that can fail, the stage's trigger and artifact, the sample's leftovers.
+- [ ] First pipeline run, see below.
 
 | Check of the issue | State | Why |
 | --- | --- | --- |
-| The battery of direct calls | In | `T00` to `T33`, read from the report the app posts to the API. |
+| The battery of direct calls | In | `T00` to `T33`, read from the report the app posts to the API; none may be not applicable. |
 | What is written into the app: head log | In | The build's output and the app's console lines are in the head's log. |
 | What is written into the app: values file | Deferred to [unoplatform/uno.extensions#3342](https://github.com/unoplatform/uno.extensions/issues/3342) | The desktop head has a process environment and no values file. The run checks that none is written and reads the values from the app's own environment instead. |
 | The app's spans and logs on the dashboard, the API's span as child | In | Read with `aspire otel traces` and `aspire otel logs`. |
@@ -186,10 +187,21 @@ Issue [unoplatform/uno.extensions#3341](https://github.com/unoplatform/uno.exten
 
 Decisions
 
-- **The later copy of the manual sample**, the one with the device heads: same app, API and probe as the earlier one, and an AppHost that is a superset. Everything but the desktop head was left out.
+- **The later copy of the manual sample**, the one with the device heads: same app, API and probe as the earlier one, and an AppHost that is a superset. The AppHost has the desktop head only. The probe and the API keep what the Android emulator head of [unoplatform/uno.extensions#3342](https://github.com/unoplatform/uno.extensions/issues/3342) runs: the relayed checks `T40` to `T46`, the client without resilience handler, `/e2e/reset`, and the Development environment an Android Debug build sets itself. What neither head uses (WebAssembly CORS, iOS log filter and scheme, the heartbeat's commands, the Hot Reload label) was removed.
+- **Process ids are checked before anything is ended**: the API takes them unauthenticated, so the clean-up ends only the AppHost's process tree and reported ids of the sample's own processes.
+- **The packed folder is the only source of its packages**, through package source mapping in a `NuGet.config` the script writes, generated from the folder's ids: a pattern such as `Uno.Extensions.*` would also take packages this repository does not pack (`Uno.Extensions.Logging.WebAssembly.Console`).
+- **A retry on the desktop head fails the run**: its calls go to the same machine, and in every run so far the first call, the report and the heartbeats got through the first time. A relayed head keeps its retries.
+- **The stage runs on Aspire changes only** and on every build that is not a pull request, and gates no publishing.
 - **The package stage's artifact, not a second pack**: the test runs against the packages that would be published, built on Windows for every target, and the job does not build the repository again. The script can still pack, for a developer machine.
 - **A Python script** with the standard library only: the agents and macOS have Python 3, and the run needs timeouts, signals, JSON and process tables, which the stock `bash` of macOS does poorly.
 - **The Aspire CLI** reads the telemetry, stops and starts the head and stops the AppHost: it is the public way in, and Aspire 17 needs it installed anyway.
 - **Aspire 17.0.0 only**, see the spec.
 
 Review: on macOS, with Aspire 17.0.0, the .NET SDK 10.0.401 and `uno.devserver` 7.0.29. Three runs in a row passed all 11 checks (73, 76 and 79 s; battery 33 passed, 0 failed, `T22` not applicable). A run with `--fail-check T05` exited with 1, with that check named and the ten others passing, and left nothing running. A run with a 45 s limit exited with 124 and one ended by `SIGTERM` (sent twice) with 143; both stopped the AppHost and left no process and no listening port. From a checkout holding only the committed files, the script packed the repository under a new version and passed (120 s, of which 37 s for the pack). Three bugs of the script were found by these runs and fixed: it expected the report to be answered with 200 where the API answers 204, it read the head's log before the AppHost had forwarded the app's last lines, and its pack step passed `-r` to `dotnet build`. `dotnet build Uno.Extensions-packageonly.slnf -c Release`: no error, 1,584 warnings, the same count as before the change, and no project of the sample in its log. Release suites: 126 client tests passed; 322 hosting tests passed, five skipped. Not run here: anything on Linux, the pipeline stage, and the path where the build has to set up the Aspire CLI's bundle.
+
+To watch on the first pipeline runs:
+
+- The pipeline itself: Linux, `xvfb-run` and `DISPLAY`/`XAUTHORITY` reaching the head through the orchestrator, the agent's SDK (10.0.101, see below), `aspire setup` on a fresh agent, trusting the development certificate on Linux, the artifact's layout, the stage's trigger (`aspireChanges`), the cold dev server registration within the AppHost's two minutes.
+- Timing on a slower agent: the windows of `T28` (8 s for 20 calls), `T29` and `T30` (the abort and the 10 s timeout), and the circuit breaker's margin.
+- Cancelling the job: whether the agent's signal reaches the script through `xvfb-run`, so it stops the AppHost and publishes the logs.
+- The first run on `main`, where the packages are signed: whether the sample restores them from the folder as it does unsigned ones.
