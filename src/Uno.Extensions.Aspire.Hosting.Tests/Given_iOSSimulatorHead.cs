@@ -28,11 +28,59 @@ public class Given_iOSSimulatorHead
 
 		ios.Resource.Name.Should().Be("app-ios");
 		var result = await ExecutionConfiguration.ResolveAsync(builder, ios.Resource);
-		result.Arguments.Select(argument => argument.Value).Should()
-			.Equal("run", "--project", _solution.ProjectPath, "-f", TestSolution.IOSTargetFramework, "--no-build", "--no-launch-profile", $"-p:Device={Udid}", $"-p:_DeviceName=:v2:udid={Udid}");
+		string[] expected =
+		[
+			"run", "--project", _solution.ProjectPath, "-f", TestSolution.IOSTargetFramework, "--no-build", "--no-launch-profile",
+			$"-p:Device={Udid}", $"-p:_DeviceName=:v2:udid={Udid}",
+			.. AppOutputArguments,
+		];
+		result.Arguments.Select(argument => argument.Value).Should().Equal(expected);
 		result.EnvironmentVariables.Should().NotContainKey("OTEL_EXPORTER_OTLP_ENDPOINT");
 		ios.Resource.Annotations.OfType<ExplicitStartupAnnotation>().Should().ContainSingle();
 		ios.Resource.Annotations.OfType<ManifestPublishingCallbackAnnotation>().Should().Equal(ManifestPublishingCallbackAnnotation.Ignore);
+	}
+
+	// Without them, mlaunch reads the app's output through simctl's console, where an entry over 8 KB freezes the app.
+	private static readonly string[] AppOutputArguments =
+	[
+		"-p:_MlaunchStandardOutputPath=/dev/stdout",
+		"-p:_MlaunchStandardErrorPath=/dev/stderr",
+		"-p:StandardOutputPath=/dev/stdout",
+		"-p:StandardErrorPath=/dev/stderr",
+	];
+
+	[TestMethod]
+	public async Task When_NoSimulatorIsSelectedYet_Then_TheAppOutputStillGoesThroughThePty()
+	{
+		var builder = _solution.CreateBuilder();
+		var ios = _solution.AddiOSSimulator(builder);
+
+		var result = await ExecutionConfiguration.ResolveAsync(builder, ios.Resource);
+
+		result.Arguments.Select(argument => argument.Value).Should().ContainInOrder(AppOutputArguments);
+	}
+
+	[TestMethod]
+	public async Task When_TheAppHostAddsRunArguments_Then_TheAppOutputArgumentsStayOnceAndReachTheBuild()
+	{
+		var builder = _solution.CreateBuilder();
+		var ios = _solution.AddiOSSimulator(builder).WithArgs("-p:Marker=added", "-p:StandardErrorPath=app.log");
+		ios.Resource.SelectedDevice = Udid;
+
+		// Resolved at each start of the head.
+		await ExecutionConfiguration.ResolveAsync(builder, ios.Resource);
+		var arguments = (await ExecutionConfiguration.ResolveAsync(builder, ios.Resource)).Arguments.Select(argument => argument.Value).ToList();
+
+		arguments.Should().Contain("-p:Marker=added");
+		foreach (var argument in AppOutputArguments)
+		{
+			arguments.Should().ContainSingle(value => value == argument);
+		}
+
+		// MSBuild keeps the last value of a property: an output path the AppHost sets itself wins.
+		arguments.IndexOf("-p:StandardErrorPath=app.log").Should().BeGreaterThan(arguments.IndexOf("-p:StandardErrorPath=/dev/stderr"));
+		// The head runs with --no-build: the build is given the same properties.
+		HeadBuild.SelectBuildArguments(arguments).Should().ContainInOrder(AppOutputArguments);
 	}
 
 	private const string OtherUdid = "0B6C4E8A-5A1D-4F2E-9F3D-2C7B1E0A6D45";

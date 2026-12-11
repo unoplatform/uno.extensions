@@ -22,6 +22,28 @@ public static class UnoProjectBuilderExtensions
 	private const string DevicePropertyPrefix = "-p:Device=";
 	private const string DeviceNamePropertyPrefix = "-p:_DeviceName=:v2:udid=";
 
+	// Where mlaunch writes what the simulator app writes: its own output, which is the head's.
+	// The head's output is a pipe, not a terminal, and mlaunch then falls back to simctl launch --console. simctl waits
+	// for the app's output on a FIFO with events, and macOS does not wake such a reader while one write larger than the
+	// FIFO's free space (8,192 bytes when empty) is blocked: an app that logs an entry over 8 KB froze for good.
+	// Given an output path, mlaunch gives the app a pty instead and relays it with a blocking read.
+	// The _Mlaunch names are the iOS SDK's internal ones, read by every pack from net8 17.0 to 27.2; the unprefixed
+	// pair is the public one, read by 27.2 and later. Should a later mlaunch stop honoring them, the app's output would
+	// no longer reach the head's log, but the app would not freeze.
+	private const string AppStandardOutputPath = "/dev/stdout";
+	private const string AppStandardErrorPath = "/dev/stderr";
+	private const string InternalStandardOutputPathProperty = "_MlaunchStandardOutputPath";
+	private const string InternalStandardErrorPathProperty = "_MlaunchStandardErrorPath";
+	private const string StandardOutputPathProperty = "StandardOutputPath";
+	private const string StandardErrorPathProperty = "StandardErrorPath";
+	private static readonly string[] AppOutputArguments =
+	[
+		$"-p:{InternalStandardOutputPathProperty}={AppStandardOutputPath}",
+		$"-p:{InternalStandardErrorPathProperty}={AppStandardErrorPath}",
+		$"-p:{StandardOutputPathProperty}={AppStandardOutputPath}",
+		$"-p:{StandardErrorPathProperty}={AppStandardErrorPath}",
+	];
+
 	/// <summary>
 	/// Adds the project of an Uno Platform app. It starts nothing until a head is added, for example with <see cref="AddDesktop"/>.
 	/// </summary>
@@ -280,6 +302,11 @@ public static class UnoProjectBuilderExtensions
 				{
 					context.Args.Add($"{DevicePropertyPrefix}{udid}");
 					context.Args.Add($"{DeviceNamePropertyPrefix}{udid}");
+				}
+
+				foreach (var argument in AppOutputArguments)
+				{
+					context.Args.Add(argument);
 				}
 			})
 			.OnResourceStopped((head, @event, cancellationToken) =>
