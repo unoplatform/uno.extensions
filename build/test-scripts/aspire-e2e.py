@@ -484,7 +484,8 @@ class Run:
             problems.append(f"the report is of head '{report.get('head')}', relayed={report.get('relayed')}")
         if report.get("environment") != "Development":
             problems.append(f"the app ran in the '{report.get('environment')}' environment, not Development")
-        if list(outcomes) != self.head["checks"]:
+        # As a set: the probe runs its checks in its own order (T46 before T45), not in the order of their numbers.
+        if set(outcomes) != set(self.head["checks"]) or len(outcomes) != len(report.get("results", [])):
             missing = [check for check in self.head["checks"] if check not in outcomes]
             extra = [check for check in outcomes if check not in self.head["checks"]]
             problems.append(f"the checks are not the expected ones: missing {missing}, unexpected {extra}")
