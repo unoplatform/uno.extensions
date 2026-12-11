@@ -18,10 +18,7 @@ public partial class App : Application
 		try
 		{
 			var builder = this.CreateBuilder(args)
-				.Configure(host => host
-#if DEBUG
-					.UseEnvironment(Environments.Development)
-#endif
+				.Configure(host => DebugEnvironment(host)
 					.UseLogging(configure: (context, logBuilder) =>
 					{
 						logBuilder
@@ -77,5 +74,19 @@ public partial class App : Application
 			Console.Out.Flush();
 			Environment.Exit(1);
 		}
+	}
+
+	// A desktop head runs in the environment the AppHost passes (DOTNET_ENVIRONMENT), which the test script checks. An
+	// Android head has no process environment, and the AppHost does not write that variable into the app: as the Uno
+	// template does for every head, its Debug build sets Development itself.
+	private static IHostBuilder DebugEnvironment(IHostBuilder host)
+	{
+#if DEBUG
+		if (OperatingSystem.IsAndroid())
+		{
+			return host.UseEnvironment(Environments.Development);
+		}
+#endif
+		return host;
 	}
 }

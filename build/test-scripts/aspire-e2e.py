@@ -82,8 +82,8 @@ HEADS = {
         "report": "desktop",
         "relayed": False,
         "checks": DIRECT_CHECKS,
-        # T22: a handler that did not ask for gzip leaves a body the API compressed unasked.
-        "not_applicable": {"T22"},
+        # The checks that may report N/A on this head: none, each asserts something of a direct head.
+        "not_applicable": set(),
         # Starts with the AppHost. A head with explicit start is started through the Aspire CLI.
         "explicit_start": False,
         # Gets a process environment: nothing is written into the app's obj folder.
@@ -352,8 +352,14 @@ class Run:
                 raise Failure(f"`{tool}` is not on the PATH ({why})")
         log(f"dotnet SDK {self.execute(['dotnet', '--version']).stdout.strip()}")
 
-        sdk = re.search(r'Sdk="Aspire\.AppHost\.Sdk/([^"]+)"', APPHOST_PROJECT.read_text())
+        project = APPHOST_PROJECT.read_text()
+        sdk = re.search(r'Sdk="Aspire\.AppHost\.Sdk/([^"]+)"', project)
         aspire_version = sdk.group(1) if sdk else "unknown"
+        hosting = re.search(r'<PackageReference Include="Aspire\.Hosting\.AppHost" Version="([^"]+)"', project)
+        if not hosting or hosting.group(1) != aspire_version:
+            raise Failure(
+                f"{APPHOST_PROJECT.name} references Aspire.Hosting.AppHost {hosting.group(1) if hosting else '(none)'} with the "
+                f"Aspire.AppHost.Sdk {aspire_version}: the two and the Aspire CLI go together")
         if shutil.which("aspire") is None:
             raise Failure(
                 f"the Aspire CLI is not on the PATH. The AppHost is on Aspire {aspire_version}, which takes its orchestrator "
@@ -511,9 +517,12 @@ class Run:
         log(f"Ports: {self.ports}")
 
         environment = dict(self.environment)
+        # The head inherits the AppHost's environment: without DOTNET_ENVIRONMENT there, the Development the app reports is
+        # the one the AppHost sets on the head, which the checks compare.
+        environment.pop("DOTNET_ENVIRONMENT", None)
         environment.update({
-            # launchSettings.json is not checked in: what a launch profile would set.
-            "DOTNET_ENVIRONMENT": "Development",
+            # launchSettings.json is not checked in: what a launch profile would set. ASPNETCORE_ENVIRONMENT, which the
+            # AppHost reads and Uno's host does not.
             "ASPNETCORE_ENVIRONMENT": "Development",
             "ASPNETCORE_URLS": f"http://localhost:{self.ports['dashboard']}",
             "ASPIRE_DASHBOARD_OTLP_ENDPOINT_URL": f"http://localhost:{self.ports['otlp']}",
@@ -555,9 +564,12 @@ class Run:
         lines = [line.split(" ", 2) for line in states.read_text(errors="replace").splitlines()]
         return [line[2] for line in lines if len(line) == 3 and line[1] == resource]
 
-    def head_log(self):
-        path = self.resource_logs / f"{self.head['resource']}.log"
+    def resource_log(self, resource):
+        path = self.resource_logs / f"{resource}.log"
         return path.read_text(errors="replace") if path.is_file() else ""
+
+    def head_log(self):
+        return self.resource_log(self.head["resource"])
 
     def last_state(self, resource):
         states = self.resource_states(resource)
@@ -691,6 +703,10 @@ class Run:
         problems = [f"{name} is '{variables.get(name)}', expected '{value}'" for name, value in expected.items() if variables.get(name) != value]
         if not variables.get("otel_exporter_otlp_endpoint"):
             problems.append("no OTEL_EXPORTER_OTLP_ENDPOINT")
+        # A head with a process environment runs in the environment the AppHost set on it; a head whose environment is
+        # written into the app does not get this variable (the AppHost keeps it for the head's process).
+        if self.head["values_file"] is None and variables.get("dotnet_environment") != "Development":
+            problems.append(f"DOTNET_ENVIRONMENT is '{variables.get('dotnet_environment')}', expected 'Development' as the AppHost sets it")
         if self.head["relayed"] != ("uno_aspire_http_relay" in variables):
             problems.append(f"UNO_ASPIRE_HTTP_RELAY is {'missing' if self.head['relayed'] else 'set on a head that calls the API directly'}")
         if problems:
@@ -738,10 +754,20 @@ class Run:
         states = self.resource_states(DEV_SERVER_RESOURCE)
         if not states or states[-1] != "Running":
             raise Failure(f"the dev server is not running: states {states or 'none'}; see resources/{DEV_SERVER_RESOURCE}.log")
-        port = re.search(r"-p:UnoRemoteControlPort=(\d+)", self.head_log())
-        if not port:
-            raise Failure("the head was not started with the dev server's port (UnoRemoteControlPort)")
-        return f"started by the AppHost, the head was given its port {port.group(1)}"
+        # What the AppHost says of the dev server it uses, and what it gave the head.
+        used = re.findall(r"Using the dev server of .*: process (\d+), port (\d+)\.", self.resource_log(DEV_SERVER_RESOURCE))
+        if not used:
+            raise Failure(f"resources/{DEV_SERVER_RESOURCE}.log does not name the dev server's process and port")
+        process, port = (int(value) for value in used[-1])
+        given = set(re.findall(r"-p:UnoRemoteControlPort=(\d+)", self.head_log()))
+        if given != {str(port)}:
+            raise Failure(f"the head was started with the dev server port(s) {sorted(given) or 'none'}, not {port}")
+        table = process_table()
+        tree, _ = self.run_tree(table)
+        command = table.get(process, (0, ""))[1]
+        if process not in tree or f"--httpPort {port} " not in command + " ":
+            raise Failure(f"process {process} is not a dev server of this AppHost on port {port}: {command[:160] or 'not running'}")
+        return f"process {process} of the run listens on port {port}, the port the head was given"
 
     def telemetry_reached_the_dashboard(self):
         resource = self.head["resource"]
@@ -779,11 +805,25 @@ class Run:
         state = self.try_state()
         return (state or {}).get("processes", {}).get(self.head["report"])
 
+    def app_process_of(self, process, origin):
+        """
+        The id of the app's process, as the app reported it: required, and for an app of this machine, a running process of
+        the sample's app. Without it the stop and restart checks would prove nothing.
+        """
+        if type(process) is not int or process <= 1:
+            raise Failure(f"{origin} gives no valid process id of the app: {process!r}")
+        if self.head["host_process"]:
+            command = process_table().get(process, (0, ""))[1]
+            if "AspireE2E.App" not in command:
+                raise Failure(f"process {process}, which {origin} gives, is not the sample's app: {command[:160] or 'not running'}")
+        return process
+
     def heartbeat(self):
         state = self.try_state()
         return ((state or {}).get("heartbeats", {}).get(self.head["report"]) or {}).get("n")
 
     def stopping_the_head_closes_the_app(self, process):
+        process = self.app_process_of(process, "the report")
         first = self.heartbeat()
         self.wait_for("a heartbeat of the app", lambda: (self.heartbeat() or 0) > (first or 0), 30, interval=1)
         if self.head["host_process"]:
@@ -800,8 +840,9 @@ class Run:
     def the_head_starts_again(self, previous):
         self.aspire("resource", self.head["resource"], "start", timeout=RESTART_TIMEOUT)
         process = self.wait_for(
-            "a call of the restarted app", lambda: self.app_process() if self.app_process() != previous else None,
+            "a call of the restarted app", lambda: self.app_process() if self.app_process() not in (None, previous) else None,
             RESTART_TIMEOUT, watch=self.head_must_run)
+        process = self.app_process_of(process, "the restarted app's calls")
         if self.head["host_process"]:
             self.snapshot_owned(process)
         return f"the app runs again as process {process}"
@@ -817,7 +858,10 @@ class Run:
         except subprocess.TimeoutExpired:
             raise Failure(f"the AppHost still runs {STOP_TIMEOUT} s after `aspire stop` (exit code {stopped.returncode}): {tail(stopped.stdout, 3)}")
         self.wait_for_the_end_of_owned(STOP_TIMEOUT)
-        return f"the AppHost exited with {self.apphost.returncode}; all {len(owned)} processes of the run ended"
+        # What `aspire stop` leads to: the AppHost ends as asked, with 0.
+        if self.apphost.returncode != 0:
+            raise Failure(f"the AppHost exited with {self.apphost.returncode} after `aspire stop`; all {len(owned)} processes of the run ended")
+        return f"the AppHost exited with 0; all {len(owned)} processes of the run ended"
 
     def wait_for_the_end_of_owned(self, timeout):
         """Waits for the processes of the run to end; raises with the ones that did not."""

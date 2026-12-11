@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
@@ -311,8 +312,8 @@ namespace AspireE2E.App
 				var body = await response.Content.ReadAsByteArrayAsync();
 				Check(body.Length == 0, $"body of {body.Length} bytes");
 				var length = response.Content.Headers.ContentLength;
-				// A browser hides nothing here, but the check is the relay's: the add-in must not drop the header of a HEAD.
-				Check(!Relayed || length == 4321, $"Content-Length is {length?.ToString() ?? "(none)"}");
+				// The API states 4321 bytes it does not send: neither the handlers of the app nor the relay may drop or fix it.
+				Check(length == 4321, $"Content-Length is {length?.ToString() ?? "(none)"}");
 				return $"contentLength={length?.ToString() ?? "(none)"}";
 			});
 
@@ -383,8 +384,9 @@ namespace AspireE2E.App
 				using var response = await typed.GetAsync("/e2e/redirect?to=/e2e/echo/redirected");
 				if (!Relayed)
 				{
-					Check(response.StatusCode == HttpStatusCode.OK, $"status {(int)response.StatusCode}");
-					return "followed by the platform handler: 200";
+					var target = await EchoAsync(response);
+					Check(response.StatusCode == HttpStatusCode.OK && target.Path == "/e2e/echo/redirected", $"status {(int)response.StatusCode}, path {target.Path}");
+					return "followed by the platform handler to /e2e/echo/redirected: 200";
 				}
 
 				// The relay does not follow: the app gets the 3xx with the Location written back as the placeholder.
@@ -402,9 +404,12 @@ namespace AspireE2E.App
 			{
 				if (!Relayed)
 				{
+					// A foreign Location is the platform handler's to follow, off this test's API: only the relayed heads, which
+					// pass it to the app as it is, check it.
 					using var followed = await typed.GetAsync("/e2e/redirect?kind=relative&to=/e2e/echo/rel");
-					Check(followed.StatusCode == HttpStatusCode.OK, $"status {(int)followed.StatusCode}");
-					return "relative followed by the platform handler: 200; foreign not tried";
+					var target = await EchoAsync(followed);
+					Check(followed.StatusCode == HttpStatusCode.OK && target.Path == "/e2e/echo/rel", $"status {(int)followed.StatusCode}, path {target.Path}");
+					return "relative Location followed by the platform handler to /e2e/echo/rel: 200";
 				}
 
 				using var relative = await typed.GetAsync("/e2e/redirect?kind=relative&to=/e2e/echo/rel");
@@ -507,10 +512,15 @@ namespace AspireE2E.App
 				using var response = await typed.GetAsync("/e2e/gzip?size=90000");
 				var body = await response.Content.ReadAsByteArrayAsync();
 				var expected = response.Headers.TryGetValues("X-Uncompressed-Sha", out var values) ? values.Single() : "(header missing)";
-				if (!Relayed && Sha(body) != expected && response.Content.Headers.ContentEncoding.Contains("gzip"))
+				if (!Relayed && response.Content.Headers.ContentEncoding.Contains("gzip"))
 				{
-					// The API compresses without being asked: a direct handler that did not ask leaves the body as it is, and says so.
-					return $"N/A: the handler of this head left the {body.Length} bytes compressed, labelled gzip";
+					// The API compresses without being asked, and a direct handler that did not ask leaves the body as it came:
+					// it must be the API's text, intact, once decompressed here.
+					using var gzip = new GZipStream(new MemoryStream(body), CompressionMode.Decompress);
+					using var text = new MemoryStream();
+					await gzip.CopyToAsync(text);
+					Check(Sha(text.ToArray()) == expected, $"{body.Length} bytes labelled gzip, which decompress to another text than the API's ({expected})");
+					return $"{body.Length} bytes left compressed by the handler, labelled gzip; decompressed here: the API's {text.Length} bytes";
 				}
 
 				Check(Sha(body) == expected, $"{body.Length} bytes, sha differs from the uncompressed text ({expected})");
@@ -574,10 +584,12 @@ namespace AspireE2E.App
 				var seenExplicit = await explicitCookie.Content.ReadAsStringAsync();
 				using var implicitCookie = await typed.GetAsync("/e2e/cookie/get");
 				var seenImplicit = await implicitCookie.Content.ReadAsStringAsync();
-				if (Relayed)
+				Check(setCookies.Length == 2, $"{setCookies.Length} Set-Cookie headers reached the app");
+				Check(seenExplicit.Contains("manual=1", StringComparison.Ordinal), $"the API saw Cookie '{seenExplicit}'");
+				if (!Relayed)
 				{
-					Check(setCookies.Length == 2, $"{setCookies.Length} Set-Cookie headers reached the app");
-					Check(seenExplicit.Contains("manual=1", StringComparison.Ordinal), $"the API saw Cookie '{seenExplicit}'");
+					// The platform handler of a direct head keeps cookies: the two the API set come back on a call with none.
+					Check(seenImplicit.Contains("e2e-a=1", StringComparison.Ordinal) && seenImplicit.Contains("e2e-b=2", StringComparison.Ordinal), $"with no Cookie header, the API saw '{seenImplicit}'");
 				}
 
 				return $"setCookie={setCookies.Length}; explicit seen by the API: '{seenExplicit}'; with no header (container): '{seenImplicit}'";
