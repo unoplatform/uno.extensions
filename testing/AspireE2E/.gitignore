@@ -1,2 +1,4 @@
-# Written by build/test-scripts/aspire-e2e.py: the version and the folder of the packed packages under test.
+# Written by build/test-scripts/aspire-e2e.py: the inputs of the run (the version and the folder of the packed packages
+# under test, the heads), and the package sources, the packed folder being the only one of the packages it holds.
 PackedPackages.props
+NuGet.config
