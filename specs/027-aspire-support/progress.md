@@ -177,3 +177,26 @@ reached `aspire logs`; the 200,000-character one arrived cut at 32,719 character
 the telemetry. Stop closed the app, a second start ran, a XAML and a C# change reached the app, and
 stopping the AppHost left no process. Older packs and Xcode versions were not run. Nothing was
 changed for the physical iOS head.
+
+### Review follow-up
+
+- [x] Settle with a standalone project whether a property set in a target wins over a `-p:` one.
+- [x] Set only the internal names, so a path the app or the AppHost sets wins; test the decision.
+- [x] Check every user override on the 27.2 pack with `dotnet run` and under the AppHost.
+- [x] Try the 26.0 pack; check the app exiting by itself, the bytes and streams the head relays.
+- [x] Correct the spec: what happens without the internal names, how to recognize the freeze.
+
+Review: a property set inside a target wins over a `-p:` one, and of two `-p:` values the last
+wins; with the four properties, a `StandardErrorPath` in the app's project lost to the head's. With
+the internal pair only, a public path given in the project or with `WithArgs`, and an internal one
+given with `WithArgs`, reached mlaunch's `--stderr` and received the app's entries, through
+`dotnet run` and under the AppHost. Hosting tests 327 passed / 5 skipped, client tests 126 passed
+(Release, macOS); the public-name tests failed before the change. With the repacked head: 10,000
+and 20,000-character entries whole, a second start, Hot Reload, telemetry, the app exiting by
+itself (head *Finished*, exit code 0) and the AppHost stop. The 26.0 pack computed the same
+`--stdout`/`--stderr`, but could not run with Xcode 27.2. The pty adds `\r`, which the head's log
+does not show; log entries were on `stderr` before and still are.
+
+Physical iOS head, not changed: one manual run, not through the AppHost's device head, of a device
+build launched with `devicectl … --console` and `OS_ACTIVITY_DT_MODE=YES` passed entries of 10,000
+and 20,000 characters without freezing. That is one check, not a proof for the head.
