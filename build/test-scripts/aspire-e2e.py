@@ -23,7 +23,7 @@ Ports come from ASPIRE_E2E_DASHBOARD_PORT, ASPIRE_E2E_OTLP_PORT, ASPIRE_E2E_RESO
 ASPIRE_E2E_API_HTTP_PORT and ASPIRE_E2E_API_HTTPS_PORT; a port not given is a free one.
 
 Exit code: 0 when every check passed, 1 when one failed, 2 when the run could not start,
-124 when the time limit was reached.
+124 when the time limit was reached, 128 plus the signal's number when a signal ended the run.
 """
 
 import argparse
@@ -102,6 +102,14 @@ class Failure(Exception):
 
 class TimeLimit(Failure):
     """The overall time limit was reached."""
+
+
+class Interrupted(TimeLimit):
+    """A signal asked the run to end: it stops as at the time limit, at once."""
+
+    def __init__(self, number):
+        super().__init__(f"interrupted by signal {number}")
+        self.number = number
 
 
 def log(message=""):
@@ -676,7 +684,10 @@ class Run:
                 while self.still_running() and time.monotonic() < end:
                     time.sleep(1)
                 for wanted in (signal.SIGTERM, signal.SIGKILL):
-                    for pid, command in self.still_running().items():
+                    running = self.still_running()
+                    if not running:
+                        break
+                    for pid, command in running.items():
                         log(f"Ending a process the run left: {pid} {command[:120]}")
                         try:
                             os.kill(pid, wanted)
@@ -769,7 +780,7 @@ def main():
     run = Run(arguments)
 
     def interrupted(number, _frame):
-        raise TimeLimit(f"interrupted by signal {number}")
+        raise Interrupted(number)
 
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
@@ -787,6 +798,8 @@ def main():
     problem, code = None, 0
     try:
         run.run()
+    except Interrupted as interruption:
+        problem, code = str(interruption), 128 + interruption.number
     except TimeLimit as limit:
         problem, code = str(limit), 124
     except Failure as failure:
@@ -794,6 +807,9 @@ def main():
     except Exception as unexpected:  # noqa: BLE001 - reported as a failed run, after the clean-up
         problem, code = f"{type(unexpected).__name__}: {unexpected}", 1
     finally:
+        # A second signal must not end the clean-up half-way.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         run.clean_up()
 
     if problem and os.environ.get("TF_BUILD"):

@@ -161,3 +161,35 @@ Review: A separate Aspire 13.6.5 dashboard offered 36 real Xcode simulators. Can
 - [x] Verify state and retry in a separate dashboard session before updating the PR.
 
 Review: The old DCP log showed `Failed to start resource` for `OperationCanceledException` after Cancel. Verified on Aspire 13.6.5 with the real command service, DCP, Xcode simulator discovery and scripted interaction answers: cancellation returned `Canceled`, the resource remained `NotStarted`, and the build marker was absent. A confirmed retry reached the guarded SDK build with two prompts total across both attempts. The separate headless dashboard run observed Not started; its full retry sequence was inconclusive because Fluent UI intermittently failed to focus the choice dialog. Start/Restart regressions passed; Release hosting tests: 316 passed, four platform skips. Incremental package-only Release build: no errors or warnings.
+
+## End-to-end test in CI: a real AppHost with the desktop head
+
+Issue [unoplatform/uno.extensions#3341](https://github.com/unoplatform/uno.extensions/issues/3341). Design in [End-to-end test with a real AppHost](spec.md#end-to-end-test-with-a-real-apphost).
+
+- [x] Import the manual test's sample as `testing/AspireE2E`: desktop head only, no device, signing or machine setting, its own solution, packed packages only.
+- [x] One script, `build/test-scripts/aspire-e2e.py`, for the build agent and a developer machine: packages, build, AppHost, report, checks, stop, logs, clean-up, time limit.
+- [x] Type the JSON the probe and the API exchange (`Shared/Contracts.cs`, source-generated context).
+- [x] Stage `Aspire_E2E` after `Packages`, on its `NuGet_Packages` artifact.
+- [x] Keep it out of the package build and its test run.
+- [x] Run it here: three passes in a row, a deliberate failure, the time limit, a signal, a checkout with nothing but the committed files.
+- [ ] First pipeline run: Linux, `xvfb-run`, the agent's SDK, the Aspire CLI's bundle, the development certificate, the artifact.
+
+| Check of the issue | State | Why |
+| --- | --- | --- |
+| The battery of direct calls | In | `T00` to `T33`, read from the report the app posts to the API. |
+| What is written into the app: head log | In | The build's output and the app's console lines are in the head's log. |
+| What is written into the app: values file | Deferred to [unoplatform/uno.extensions#3342](https://github.com/unoplatform/uno.extensions/issues/3342) | The desktop head has a process environment and no values file. The run checks that none is written and reads the values from the app's own environment instead. |
+| The app's spans and logs on the dashboard, the API's span as child | In | Read with `aspire otel traces` and `aspire otel logs`. |
+| Stopping the head closes the app | In | The app's process id comes from its requests; the heartbeat stops. The head is then started again. |
+| Stopping the AppHost leaves no `.proj` in `obj/uno-aspire` | In place, not exercised | It cannot fail for the desktop head, which writes none. The run also checks that every process of the run has ended. |
+| Hot Reload | Deferred | Needs an edit of the app's source during the run and a way to tell a late update from a lost one; a flaky check is worse than none. |
+
+Decisions
+
+- **The later copy of the manual sample**, the one with the device heads: same app, API and probe as the earlier one, and an AppHost that is a superset. Everything but the desktop head was left out.
+- **The package stage's artifact, not a second pack**: the test runs against the packages that would be published, built on Windows for every target, and the job does not build the repository again. The script can still pack, for a developer machine.
+- **A Python script** with the standard library only: the agents and macOS have Python 3, and the run needs timeouts, signals, JSON and process tables, which the stock `bash` of macOS does poorly.
+- **The Aspire CLI** reads the telemetry, stops and starts the head and stops the AppHost: it is the public way in, and Aspire 17 needs it installed anyway.
+- **Aspire 17.0.0 only**, see the spec.
+
+Review: on macOS, with Aspire 17.0.0, the .NET SDK 10.0.401 and `uno.devserver` 7.0.29. Three runs in a row passed all 11 checks (85, 112 and 77 s; battery 33 passed, 0 failed, `T22` not applicable). A run with `--fail-check T05` exited with 1, with that check named and the ten others passing, and left nothing running. A run with a 45 s limit exited with 124 and one ended by `SIGTERM` (sent twice) with 143; both stopped the AppHost and left no process and no listening port. From a checkout holding only the committed files, the script packed the repository under a new version and passed (120 s, of which 37 s for the pack). Two bugs of the script were found by these runs and fixed: the head's log was read before the AppHost had forwarded the app's last lines, and the pack step passed `-r` to `dotnet build`. `dotnet build Uno.Extensions-packageonly.slnf -c Release`: no error, 1,584 warnings, the same count as before the change, and no project of the sample in its log. Release suites: 126 client tests passed; 322 hosting tests passed, five skipped. Not run here: anything on Linux, the pipeline stage, and the path where the build has to set up the Aspire CLI's bundle.
