@@ -22,8 +22,8 @@ jobs:
     # The budget, at each limit (aspire-e2e-android.sh sets the emulator's): the cmdline-tools' download, 3 attempts of
     # 3 minutes and 20 s between them, about 9.5 minutes; sdkmanager, 20; the boot, 10; the script's own time limit, 45
     # (60 nightly), and its watchdog's 3; the emulator's stop, about 1. That is 88.5 minutes (103.5), which leaves 31.5
-    # (46.5) of the job's for the steps before the wrapper (uno-check with the Android SDK, about 10 minutes on a clean
-    # agent) and the logs' publication, so the script, not the job's timeout, stops the AppHost and keeps the logs.
+    # (46.5) of the job's for the steps before the wrapper (uno-check with the Android SDK, the longest, has no limit of
+    # its own) and the logs' publication, so the script, not the job's timeout, stops the AppHost and keeps the logs.
     timeoutInMinutes: ${{ iif(parameters.Nightly, 150, 120) }}
     # On a cancel: up to 5 minutes for the step (PROCESS_SIGINT_TIMEOUT plus PROCESS_SIGTERM_TIMEOUT, below), then about 3
     # for the publication of the logs, which runs on a cancel too (always()).
