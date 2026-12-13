@@ -1363,7 +1363,7 @@ an SDK of their own. Provisioning, creating the AVD (checked with `emulator -lis
 and stopping the emulator are `build/test-scripts/android-emulator.sh`'s, which the runtime-test
 lanes source too: a failure there exits with 3 and an error on the run, saying whether the emulator
 died or did not boot in time, with the last 200 lines of its log. The helper's process id is the
-emulator's own (its subshell execs it), and the Aspire wrapper starts it in a session of its own
+emulator's own (the shell it starts in execs it), and the Aspire wrapper starts it in a session of its own
 (`setsid`, which execs it in turn), so an emulator that acknowledges `emu kill` but does not exit
 is killed after 30 s, with its process group. The helper sets no limit on `sdkmanager` by default,
 which the runtime-test lanes keep; the wrapper gives it 20 minutes, and the download of the
