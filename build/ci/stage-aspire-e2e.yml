@@ -26,10 +26,8 @@ jobs:
   - template: templates/aspire-e2e-prerequisites.yml
     parameters:
       OutputFolder: '$(AspireE2EOutput)'
-      InstallDotnet:
-        # The .NET 10 SDK, which has `dnx`: the AppHost starts the dev server through it. The desktop head needs no workload.
-        # From the repository's root: a template inside a template parameter is expanded in another file.
-        - template: /build/ci/templates/dotnet-install.yml
+      # The .NET 10 SDK only: the desktop head needs no workload.
+      DotnetInstall: sdk
 
   # xvfb because the Skia desktop head needs a display server even headless. Everything else is in the script, which
   # runs the same way on a developer machine. exec: the agent's signals reach xvfb-run directly.

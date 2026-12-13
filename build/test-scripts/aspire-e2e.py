@@ -99,7 +99,7 @@ VALUES_ITEM = "_UnoAspireEnvironment"
 # src/Uno.Extensions.Aspire.DevServer/HttpRelayForwarder.cs.
 LEASE_REFUSED = "lease is missing or expired"
 # The app's failures when the dev server is gone, both naming it: DevServerHttpRelayClient's NotConnected and
-# ConnectionClosed, src/Uno.Extensions.Aspire/DevServerHttpRelayClient.cs.
+# ConnectionLost, src/Uno.Extensions.Aspire/DevServerHttpRelayClient.cs.
 NAMES_THE_DEV_SERVER = "dev server"
 
 # The host names a relayed app must never get, besides this machine's own addresses (see host_addresses()).

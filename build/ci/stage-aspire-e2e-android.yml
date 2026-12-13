@@ -51,12 +51,8 @@ jobs:
         parameters:
           OutputFolder: '$(AspireE2EOutput)'
           PackageSource: ${{ parameters.PackageSource }}
-          InstallDotnet:
-            # The .NET 10 SDK with `dnx`, the Android workload and the agent's Android SDK the app builds with. From the
-            # repository's root: a template inside a template parameter is expanded in another file.
-            - template: /build/ci/templates/dotnet-install-uno-check.yml
-              parameters:
-                InstallAndroidSdk: true
+          # The .NET 10 SDK, the Android workload and the agent's Android SDK the app builds with.
+          DotnetInstall: uno-check-android
 
       # See stage-runtime-tests-android.yml: without it the emulator falls back to a software CPU, ten times slower.
       - bash: |

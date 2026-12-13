@@ -5,9 +5,13 @@ parameters:
   # The folder the job publishes its logs from.
   - name: OutputFolder
     type: string
-  # The steps that install the .NET SDK, and whatever workload the head needs.
-  - name: InstallDotnet
-    type: stepList
+  # What installs the .NET SDK: `sdk`, the SDK alone (dotnet-install.yml); `uno-check-android`, the SDK, the Android
+  # workload and the agent's Android SDK the app builds with (dotnet-install-uno-check.yml).
+  - name: DotnetInstall
+    type: string
+    values:
+      - sdk
+      - uno-check-android
   # Where the packages under test come from: `current`, the Packages stage of this run; `main`, the latest successful run
   # of the uno.extensions pipeline on main (the nightly pipeline, which builds no packages of its own).
   - name: PackageSource
@@ -27,7 +31,14 @@ steps:
   - bash: mkdir -p "${{ parameters.OutputFolder }}"
     displayName: 'Create the output folder'
 
-  - ${{ parameters.InstallDotnet }}
+  # The .NET 10 SDK, which has `dnx`: the AppHost starts the dev server through it.
+  - ${{ if eq(parameters.DotnetInstall, 'sdk') }}:
+    - template: dotnet-install.yml
+
+  - ${{ if eq(parameters.DotnetInstall, 'uno-check-android') }}:
+    - template: dotnet-install-uno-check.yml
+      parameters:
+        InstallAndroidSdk: true
 
   # As in every stage that builds: a canary build updates the files the solutions share. The sample is not listed in
   # canary-updater.yml: its Uno.Extensions versions are the packed ones, which the script sets.
@@ -65,7 +76,8 @@ steps:
     # that commit succeeded.
     - bash: |
         set -euo pipefail
-        url="$(System.CollectionUri)$(System.TeamProject)/_apis/build/builds/${PACKAGES_RUN}?api-version=7.1"
+        # The project's id, not its name, which has a space.
+        url="$(System.CollectionUri)$(System.TeamProjectId)/_apis/build/builds/${PACKAGES_RUN}?api-version=7.1"
         source_version="$(curl -fsS --retry 3 -H "Authorization: Bearer ${SYSTEM_ACCESSTOKEN}" "${url}" \
           | python3 -c 'import json, sys; print(json.load(sys.stdin)["sourceVersion"])')"
         echo "Packages of run ${PACKAGES_RUN} on main, which built ${source_version}; this run checked out ${BUILD_SOURCEVERSION}."

@@ -58,8 +58,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# platform-tools as in the runtime-test lanes: the emulator looks for adb under its own SDK, although this script talks
-# to it with the agent's.
+# platform-tools with the emulator, as the runtime-test lanes install them, so the emulator's SDK is complete: this
+# script itself talks to the emulator with the agent's adb.
 emulator_provision "${AVD_IMAGE}" "emulator" "platform-tools"
 emulator_create_avd "${AVD_NAME}" "${AVD_IMAGE}" "${AVD_DEVICE}"
 
