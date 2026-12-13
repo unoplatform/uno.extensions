@@ -39,6 +39,11 @@ EMULATOR_ADB="${adb}"
 EMULATOR_LOG="${OUTPUT}/emulator.log"
 EMULATOR_PORT="${EMULATOR_PORT:-5554}"
 EMULATOR_OWN_SESSION=1
+# Limits that fit the job's budget: see the arithmetic in build/ci/stage-aspire-e2e-android.yml. The helper's own
+# defaults (no limit on sdkmanager) are the runtime-test lanes'.
+EMULATOR_INSTALL_TIMEOUT="${EMULATOR_INSTALL_TIMEOUT:-1200}"
+EMULATOR_DOWNLOAD_MAX_TIME="${EMULATOR_DOWNLOAD_MAX_TIME:-180}"
+EMULATOR_DOWNLOAD_RETRIES="${EMULATOR_DOWNLOAD_RETRIES:-2}"
 source "${BUILD_SOURCESDIRECTORY}/build/test-scripts/android-emulator.sh"
 
 if [[ ! -x "${adb}" ]]; then
@@ -58,9 +63,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# platform-tools with the emulator, as the runtime-test lanes install them, so the emulator's SDK is complete: this
-# script itself talks to the emulator with the agent's adb.
-emulator_provision "${AVD_IMAGE}" "emulator" "platform-tools"
+# The emulator takes a folder as its SDK only when it holds platform-tools (without, it ends with "Broken AVD system
+# path"), and it runs the adb it finds there; the emulator package does not bring platform-tools. The agent's are linked
+# in rather than installed, so the one adb on the agent, the one PATH and EMULATOR_ADB name, is also the emulator's.
+mkdir -p "${EMULATOR_SDK}"
+ln -sfn "${ANDROID_HOME}/platform-tools" "${EMULATOR_SDK}/platform-tools"
+emulator_provision "${AVD_IMAGE}" "emulator"
 emulator_create_avd "${AVD_NAME}" "${AVD_IMAGE}" "${AVD_DEVICE}"
 
 "${adb}" start-server

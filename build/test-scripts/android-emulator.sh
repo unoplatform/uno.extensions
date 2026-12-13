@@ -9,8 +9,10 @@
 #   EMULATOR_LOG        the emulator's own log
 #   EMULATOR_PORT       its console port (default 5554): its serial is emulator-<port>
 #   EMULATOR_BOOT_TIMEOUT     seconds (default 600)
-#   EMULATOR_INSTALL_TIMEOUT  seconds sdkmanager has to install the packages (default 2400: on a clean agent it downloads
-#                             the system image, and build 227603 hit the job's timeout in a slow download)
+#   EMULATOR_INSTALL_TIMEOUT  seconds sdkmanager has to install the packages (default: no limit but the job's; on a clean
+#                             agent it downloads the system image, which in build 227603 took most of an hour)
+#   EMULATOR_DOWNLOAD_MAX_TIME, EMULATOR_DOWNLOAD_RETRIES  curl's limit per attempt (default 300 s) and its retries (default
+#                             3) for the cmdline-tools
 #   EMULATOR_OWN_SESSION      1 to start the emulator in a session of its own, so stopping it ends qemu, its child, too
 #
 # No trap is installed here: the caller's EXIT trap calls emulator_stop, with whatever else it stops. A failure to provision
@@ -18,7 +20,9 @@
 
 EMULATOR_PORT="${EMULATOR_PORT:-5554}"
 EMULATOR_BOOT_TIMEOUT="${EMULATOR_BOOT_TIMEOUT:-600}"
-EMULATOR_INSTALL_TIMEOUT="${EMULATOR_INSTALL_TIMEOUT:-2400}"
+EMULATOR_INSTALL_TIMEOUT="${EMULATOR_INSTALL_TIMEOUT:-}"
+EMULATOR_DOWNLOAD_MAX_TIME="${EMULATOR_DOWNLOAD_MAX_TIME:-300}"
+EMULATOR_DOWNLOAD_RETRIES="${EMULATOR_DOWNLOAD_RETRIES:-3}"
 EMULATOR_SERIAL="emulator-${EMULATOR_PORT}"
 EMULATOR_PID=""
 # adb commands that only ask something: an emulator that stopped answering must not stall the script.
@@ -48,7 +52,7 @@ emulator_provision() {
     local zip_name="commandlinetools-linux-11076708_latest.zip"
     local tmp_dir
     tmp_dir="$(mktemp -d)"
-    curl -fsSL --retry 3 --retry-delay 10 --max-time 300 "https://dl.google.com/android/repository/${zip_name}" -o "${tmp_dir}/${zip_name}" \
+    curl -fsSL --retry "${EMULATOR_DOWNLOAD_RETRIES}" --retry-delay 10 --max-time "${EMULATOR_DOWNLOAD_MAX_TIME}" "https://dl.google.com/android/repository/${zip_name}" -o "${tmp_dir}/${zip_name}" \
       || emulator_fail "the Android cmdline-tools could not be downloaded"
     unzip -q "${tmp_dir}/${zip_name}" -d "${EMULATOR_SDK}/cmdline-tools" || emulator_fail "the Android cmdline-tools could not be unpacked"
     rm -rf "${tmp_dir}"
@@ -64,10 +68,13 @@ emulator_provision() {
   local IFS=' '
   echo "Installing Android SDK packages: $* (this is the slow step on a clean agent)..."
   date -u +"  start: %H:%M:%SZ"
-  local status=0
-  emulator_in_sdk timeout "${EMULATOR_INSTALL_TIMEOUT}" "${sdkmanager}" --sdk_root="${EMULATOR_SDK}" --install "$@" || status=$?
+  local status=0 limit=()
+  if [[ -n "${EMULATOR_INSTALL_TIMEOUT}" ]]; then
+    limit=(timeout "${EMULATOR_INSTALL_TIMEOUT}")
+  fi
+  emulator_in_sdk ${limit[@]+"${limit[@]}"} "${sdkmanager}" --sdk_root="${EMULATOR_SDK}" --install "$@" || status=$?
   date -u +"  done:  %H:%M:%SZ"
-  if [[ "${status}" == 124 ]]; then
+  if [[ -n "${EMULATOR_INSTALL_TIMEOUT}" && "${status}" == 124 ]]; then
     emulator_fail "sdkmanager did not install the emulator's packages within ${EMULATOR_INSTALL_TIMEOUT}s"
   elif [[ "${status}" != 0 ]]; then
     emulator_fail "sdkmanager could not install the emulator's packages (exit ${status})"
@@ -93,7 +100,10 @@ emulator_create_avd() {
   echo "AVD ${name} ready in ${EMULATOR_AVD_HOME}."
 }
 
-# Starts the AVD $1 in the background, headless; further arguments are passed to the emulator.
+# Starts the AVD $1 in the background, headless; further arguments are passed to the emulator. EMULATOR_PID is the
+# emulator's own process: the subshell execs it (or setsid, which execs it in turn), so stopping it by its id, or its
+# session's process group by the same id, reaches the emulator and not a shell above it. setsid execs without forking
+# because a background process of a script is no process group leader (a script runs without job control).
 emulator_start() {
   local name="$1"
   shift
@@ -101,16 +111,17 @@ emulator_start() {
   if [[ "${EMULATOR_OWN_SESSION:-0}" == 1 ]]; then
     session=(setsid)
   fi
-  emulator_in_sdk ${session[@]+"${session[@]}"} "${EMULATOR_SDK}/emulator/emulator" -avd "${name}" \
-    -no-window -no-audio -no-boot-anim \
-    -no-snapshot -wipe-data \
-    -no-metrics \
-    -gpu swiftshader_indirect \
-    -accel on \
-    -port "${EMULATOR_PORT}" \
-    "$@" \
-    >"${EMULATOR_LOG}" 2>&1 \
-    </dev/null &
+  (
+    export ANDROID_HOME="${EMULATOR_SDK}" ANDROID_SDK_ROOT="${EMULATOR_SDK}" ANDROID_AVD_HOME="${EMULATOR_AVD_HOME}"
+    exec ${session[@]+"${session[@]}"} "${EMULATOR_SDK}/emulator/emulator" -avd "${name}" \
+      -no-window -no-audio -no-boot-anim \
+      -no-snapshot -wipe-data \
+      -no-metrics \
+      -gpu swiftshader_indirect \
+      -accel on \
+      -port "${EMULATOR_PORT}" \
+      "$@"
+  ) >"${EMULATOR_LOG}" 2>&1 </dev/null &
   EMULATOR_PID=$!
   echo "Emulator starting (pid=${EMULATOR_PID}, log=${EMULATOR_LOG})"
 }

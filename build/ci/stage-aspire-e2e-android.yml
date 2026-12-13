@@ -7,8 +7,8 @@ parameters:
   - name: Nightly
     type: boolean
     default: false
-  # Where the packages come from: `current`, the Packages stage of this run; `main`, the latest successful run of the
-  # uno.extensions pipeline on main (templates/aspire-e2e-prerequisites.yml).
+  # Where the packages come from: `current`, the Packages stage of this run; `main`, those of the latest run of the
+  # uno.extensions pipeline on main that published its packages (templates/aspire-e2e-prerequisites.yml).
   - name: PackageSource
     type: string
     default: current
@@ -19,12 +19,15 @@ parameters:
 jobs:
   - job: Aspire_E2E_Android${{ iif(parameters.Nightly, '_Nightly', '') }}
     displayName: "Aspire End-to-End - Android Emulator${{ iif(parameters.Nightly, ' (nightly)', '') }}"
-    # Up to about 35 minutes before the script on a clean agent (uno-check with the Android SDK, the emulator's download and
-    # first boot), then the script's own time limit (45 minutes, 60 nightly) and its watchdog's 3 minutes: the job's
-    # timeout is the backstop, over 15 minutes above that, so the script is the one that stops the AppHost and keeps the logs.
+    # The budget, at each limit (aspire-e2e-android.sh sets the emulator's): the cmdline-tools' download, 3 attempts of
+    # 3 minutes and 20 s between them, about 9.5 minutes; sdkmanager, 20; the boot, 10; the script's own time limit, 45
+    # (60 nightly), and its watchdog's 3; the emulator's stop, about 1. That is 88.5 minutes (103.5), which leaves 31.5
+    # (46.5) of the job's for the steps before the wrapper (uno-check with the Android SDK, about 10 minutes on a clean
+    # agent) and the logs' publication, so the script, not the job's timeout, stops the AppHost and keeps the logs.
     timeoutInMinutes: ${{ iif(parameters.Nightly, 150, 120) }}
-    # A cancelled job gives the test PROCESS_SIGINT_TIMEOUT, then PROCESS_SIGTERM_TIMEOUT (below), then ends it: within this.
-    cancelTimeoutInMinutes: 6
+    # On a cancel: up to 5 minutes for the step (PROCESS_SIGINT_TIMEOUT plus PROCESS_SIGTERM_TIMEOUT, below), then about 3
+    # for the publication of the logs, which runs on a cancel too (always()).
+    cancelTimeoutInMinutes: 8
 
     pool:
       vmImage: 'ubuntu-24.04'
@@ -33,10 +36,11 @@ jobs:
       # Read by host-cleanup-linux.sh: the app is built with the agent's Android SDK.
       KEEP_ANDROID_SDK: 1
       AspireE2EOutput: '$(Build.ArtifactStagingDirectory)/aspire-e2e-android'
-      # On a cancel the agent sends the step SIGINT, then SIGTERM after this many milliseconds, then ends it after the
-      # second (agent knobs ProccessSigintTimeout and ProccessSigtermTimeout, read from these variables by the Bash task's
-      # handler; defaults 7.5 s and 2.5 s). The wrapper passes the signal on to the test, which writes its summary at once
-      # and then stops the AppHost and the app: about 4 minutes for that, and the emulator's stop.
+      # On a cancel the agent sends the step's process SIGINT, then SIGTERM after the first of these many milliseconds,
+      # then kills it after the second: the agent reads these variables as its knobs ProccessSigintTimeout and
+      # ProccessSigtermTimeout (AgentKnobs.cs; defaults 7.5 s and 2.5 s), and the Bash task passes the signals on to its
+      # script (bash.ts). The wrapper passes them on to the test, which writes its summary at once, then stops the AppHost
+      # and the app (up to about 3 minutes, its watchdog's margin); the wrapper then stops the emulator (up to about 1).
       PROCESS_SIGINT_TIMEOUT: 240000
       PROCESS_SIGTERM_TIMEOUT: 60000
 
