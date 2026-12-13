@@ -2,8 +2,9 @@
 # (the 100 s wait, dev server loss, the lease). See specs/027-aspire-support/spec.md, "End-to-end test".
 #
 # A pipeline of its own, so the schedule runs only this job. It builds and signs no package: it tests the packages of the
-# latest successful run of the uno.extensions pipeline on main (templates/aspire-e2e-prerequisites.yml), and publishes
-# only its logs. It runs once it is registered in Azure DevOps as a pipeline pointing at this file: see
+# latest run of the uno.extensions pipeline on main that published them (tag nuget-packages-published), fails when that
+# run is over 7 days old (templates/aspire-e2e-prerequisites.yml), and publishes only its logs. It runs once it is
+# registered in Azure DevOps as a pipeline pointing at this file, and finds packages once main has built with the tag: see
 # specs/027-aspire-support/progress.md for what the registration needs.
 trigger: none
 pr: none

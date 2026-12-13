@@ -92,3 +92,10 @@ jobs:
     condition: always()
     inputs:
         ArtifactName: NuGet_Packages
+
+  # Marks a run whose packages were built, tested and published, whatever its other stages do: the Aspire nightly
+  # (build/ci/templates/aspire-e2e-prerequisites.yml) downloads the packages of the latest run on main with this tag.
+  # Pull requests are not tagged: the nightly takes main's runs only.
+  - powershell: Write-Host "##vso[build.addbuildtag]nuget-packages-published"
+    displayName: Tag the run as having published its packages
+    condition: and(succeeded(), ne(variables['Build.Reason'], 'PullRequest'))
