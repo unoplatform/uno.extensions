@@ -8,7 +8,9 @@ namespace Uno.Extensions.Aspire.DevServer;
 /// </summary>
 /// <remarks>
 /// Uno.Extensions.Aspire.Hosting compiles this file too, and writes to <see cref="PathOf"/>: change <see cref="FormatVersion"/>
-/// with the format. See specs/027-aspire-support/spec.md, "API calls through the dev server".
+/// with the format. See specs/027-aspire-support/spec.md, "API calls through the dev server". The end-to-end test,
+/// build/test-scripts/aspire-e2e.py, copies <see cref="Folder"/>, <see cref="PathOf"/> and <see cref="PlaceholderSuffix"/>:
+/// keep it in step too.
 /// </remarks>
 internal static class ServiceRelayFile
 {

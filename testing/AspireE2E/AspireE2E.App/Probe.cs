@@ -119,8 +119,10 @@ namespace AspireE2E.App
 		// Test-only: the id of a check to fail on purpose, which proves that a failed check fails the test run.
 		private static string? FailCheck { get; } = Environment.GetEnvironmentVariable("E2E_FAIL_CHECK");
 
-		// Test-only: the checks too slow for every pull request (T45, 100 s), which a nightly run sets.
-		private static bool SlowChecks { get; } = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("E2E_SLOW_CHECKS"));
+		// Test-only: the checks too slow for every pull request (T45, 100 s), which a nightly run sets to "true". Any other value,
+		// "false" or "0" among them, leaves them out.
+		private static bool SlowChecks { get; } = Environment.GetEnvironmentVariable("E2E_SLOW_CHECKS") is { } slow
+			&& (slow == "1" || string.Equals(slow, "true", StringComparison.OrdinalIgnoreCase));
 
 		// The variables the report carries: the ones build/test-scripts/aspire-e2e.py compares with what the AppHost set.
 		private static readonly string[] ReportedVariables =
@@ -147,6 +149,14 @@ namespace AspireE2E.App
 
 		// Every head calls the API's https address: directly, or through the relay.
 		private const string ExpectedScheme = "https";
+
+		// How many calls of one app the dev server relays at once, and what it answers past them: HttpRelayForwarder.MaxInFlight
+		// and its message in Uno.Extensions.Aspire.DevServer.
+		private const int RelaySlots = 32;
+		private const string RelayFullMessage = "already relays 32";
+
+		// The addresses of the host a relayed app must never be given.
+		private static readonly string[] HostAddresses = ["localhost", "127.0.0.1", "[::1]", "10.0.2.2"];
 
 		// What each heartbeat carries as its label, and the page shows.
 		private const string HeartbeatLabel = "heartbeat";
@@ -193,7 +203,8 @@ namespace AspireE2E.App
 							failures.Add(failure);
 						}
 
-						Console.WriteLine($"E2E-HB|FAIL|n={n}|{failure.Seconds}s|{failure.Type}|{failure.Message}");
+						// Invariant: the test script parses the seconds, whatever the culture of the device.
+						Console.WriteLine(FormattableString.Invariant($"E2E-HB|FAIL|n={n}|{failure.Seconds}s|{failure.Type}|{failure.Message}"));
 						Status(heartbeat: $"heartbeat {n} FAILED in {watch.Elapsed.TotalSeconds:F2}s: {failure.Type}");
 					}
 					finally
@@ -650,9 +661,8 @@ namespace AspireE2E.App
 				}
 			});
 
-			// T31 counts the dev server's 32 slots exactly. No pause after T30: the dev server frees the slot of the request T30
-			// abandoned when the app's cancel frame reaches it (HttpRelayForwarder.Cancel), not when the service answers, and
-			// T30 ends only once the API saw the abort that cancel causes. See specs/027-aspire-support/spec.md, "T31 and the
+			// T31 proves the dev server's limit of 32 calls at once by what the API ran at the same time, not by how many calls were
+			// answered, which depends on when each one reached the dev server. See specs/027-aspire-support/spec.md, "T31 and the
 			// relay's slots".
 			await Run("T31", "40 slow calls at once (the relay carries 32)", async () =>
 			{
@@ -670,17 +680,25 @@ namespace AspireE2E.App
 						return Truncate($"{exception.GetType().Name}: {Flatten(exception)}", 160);
 					}
 				}));
+				var elapsed = watch.Elapsed.TotalSeconds;
 				var succeeded = outcomes.Count(outcome => outcome == "ok");
-				var refused = outcomes.Where(outcome => outcome.Contains("already relays 32", StringComparison.Ordinal)).ToArray();
-				var others = outcomes.Where(outcome => outcome != "ok" && !outcome.Contains("already relays 32", StringComparison.Ordinal)).Distinct().ToArray();
+				var refused = outcomes.Where(outcome => outcome.Contains(RelayFullMessage, StringComparison.Ordinal)).ToArray();
+				var others = outcomes.Where(outcome => outcome != "ok" && !outcome.Contains(RelayFullMessage, StringComparison.Ordinal)).Distinct().ToArray();
+				// Through the client without a circuit breaker: T31's refusals count among the typed client's failures.
+				using var stateTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+				using var stateResponse = await slow.GetAsync($"/e2e/state?head={Head}", stateTimeout.Token);
+				var peak = (await JsonAsync(stateResponse, E2EJson.Default.ApiState)).DelayPeaks.GetValueOrDefault(DelayKey.Of(Head, "T31"));
 				if (Relayed)
 				{
-					Check(succeeded == 32 && refused.Length == 8 && others.Length == 0, $"{succeeded} ok, {refused.Length} refused, others: {string.Join(" / ", others)}");
-					return $"32 answered, 8 refused with: {refused[0]}";
+					// The limit, whatever the timing: the API never ran more than 32 at once and ran 32 at some point, the relay
+					// refused at least one with its message, and every call was either answered or refused so.
+					var counts = $"{succeeded} answered, {refused.Length} refused, at most {peak} at once at the API, others: {(others.Length == 0 ? "none" : string.Join(" / ", others))}";
+					Check(peak == RelaySlots && refused.Length > 0 && succeeded + refused.Length == 40 && others.Length == 0, counts);
+					return $"{counts}, in {elapsed:F1}s; refused with: {refused[0]}";
 				}
 
 				Check(succeeded == 40, $"{succeeded} ok, others: {string.Join(" / ", others)}");
-				return $"all 40 answered in {watch.Elapsed.TotalSeconds:F1}s";
+				return $"all 40 answered in {elapsed:F1}s, at most {peak} at once at the API";
 			});
 
 			await Run("T32", "the service addresses the app was given", () =>
@@ -694,7 +712,7 @@ namespace AspireE2E.App
 					Check(services.All(pair => new Uri(pair.Value).Host.EndsWith(".uno-relay.invalid", StringComparison.Ordinal)), $"a service address is not a placeholder: {listing}");
 					// Every variable that may carry an address, not only the reported ones; their names only, as the values may hold a credential.
 					var leaks = AddressVariableNames().Where(name => Environment.GetEnvironmentVariable(name) is { } value
-						&& (value.Contains("localhost", StringComparison.OrdinalIgnoreCase) || value.Contains("127.0.0.1", StringComparison.Ordinal) || value.Contains("10.0.2.2", StringComparison.Ordinal))).ToArray();
+						&& HostAddresses.Any(address => value.Contains(address, StringComparison.OrdinalIgnoreCase))).ToArray();
 					Check(leaks.Length == 0, $"an address of the host reached the app, in: {string.Join(", ", leaks)}");
 					Check(Guid.TryParseExact(Environment.GetEnvironmentVariable("UNO_ASPIRE_HTTP_RELAY"), "N", out _), "the relay id is not a bare GUID");
 				}
@@ -998,7 +1016,7 @@ namespace AspireE2E.App
 			{
 				if (entry.Key is string name && entry.Value is string value && ReportedVariables.Contains(name, StringComparer.OrdinalIgnoreCase))
 				{
-					var shortened = name.StartsWith("UNO_ASPIRE", StringComparison.Ordinal) && value.Length > 8;
+					var shortened = name.StartsWith("UNO_ASPIRE", StringComparison.OrdinalIgnoreCase) && value.Length > 8;
 					reported[name] = shortened ? $"{value[..4]}...({value.Length} chars)" : value;
 				}
 			}

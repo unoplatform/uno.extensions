@@ -21,6 +21,9 @@ internal static class E2EApi
 	// The process of each head, as its last request named it: the test script checks that it ends with its head.
 	private static readonly ConcurrentDictionary<string, int> Processes = new();
 
+	// The calls to /e2e/delay of each head and test running now, and the most that ran at once (DelayKey).
+	private static readonly ConcurrentDictionary<string, Concurrency> Delays = new();
+
 	internal static WebApplication MapE2E(this WebApplication app)
 	{
 		app.Use(async (context, next) =>
@@ -38,6 +41,7 @@ internal static class E2EApi
 					Interlocked.Increment(ref _seq),
 					DateTime.UtcNow,
 					request.Headers["X-E2E-Head"].ToString(),
+					request.Headers["X-E2E-Process"].ToString(),
 					request.Headers["X-E2E-Test"].ToString(),
 					request.Method,
 					request.Scheme,
@@ -140,6 +144,8 @@ internal static class E2EApi
 
 		app.MapMethods("/e2e/delay", ["GET", "POST"], async (HttpContext context, int ms, string? id) =>
 		{
+			var concurrency = Delays.GetOrAdd(DelayKey.Of(context.Request.Headers["X-E2E-Head"].ToString(), context.Request.Headers["X-E2E-Test"].ToString()), _ => new Concurrency());
+			concurrency.Enter();
 			try
 			{
 				await Task.Delay(ms, context.RequestAborted);
@@ -148,6 +154,10 @@ internal static class E2EApi
 			{
 				Aborted.Enqueue(id ?? "?");
 				throw;
+			}
+			finally
+			{
+				concurrency.Exit();
 			}
 
 			Completed.Enqueue(id ?? "?");
@@ -240,6 +250,8 @@ internal static class E2EApi
 					.GroupBy(HitKey.Of)
 					.OrderBy(group => group.Key)
 					.ToDictionary(group => group.Key, group => group.Count()),
+				Delays.Where(delay => head is null || delay.Key.StartsWith(DelayKey.Of(head, ""), StringComparison.Ordinal))
+					.ToDictionary(delay => delay.Key, delay => delay.Value.Peak),
 				hits == true ? Hits.Where(hit => head is null || hit.Head == head).ToArray() : null),
 			E2EJson.Default.ApiState));
 
@@ -251,9 +263,37 @@ internal static class E2EApi
 			Processes.Clear();
 			Aborted.Clear();
 			Completed.Clear();
+			Delays.Clear();
 			return Results.NoContent();
 		});
 
 		return app;
+	}
+
+	// How many calls run now, and the most that ran at once.
+	private sealed class Concurrency
+	{
+		private int _current;
+		private int _peak;
+
+		internal int Peak => Volatile.Read(ref _peak);
+
+		internal void Enter()
+		{
+			var current = Interlocked.Increment(ref _current);
+			var peak = Volatile.Read(ref _peak);
+			while (current > peak)
+			{
+				var seen = Interlocked.CompareExchange(ref _peak, current, peak);
+				if (seen == peak)
+				{
+					break;
+				}
+
+				peak = seen;
+			}
+		}
+
+		internal void Exit() => Interlocked.Decrement(ref _current);
 	}
 }

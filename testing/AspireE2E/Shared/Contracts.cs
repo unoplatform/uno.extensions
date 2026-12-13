@@ -59,11 +59,12 @@ internal sealed record ProbeReport(
 	SortedDictionary<string, string> Variables,
 	CheckResult[] Results);
 
-// A request the API received under /e2e.
+// A request the API received under /e2e. Process: the app's process id, as its X-E2E-Process header gave it.
 internal sealed record Hit(
 	int Seq,
 	DateTime Utc,
 	string Head,
+	string Process,
 	string Test,
 	string Method,
 	string Scheme,
@@ -83,7 +84,14 @@ internal static class HitKey
 	internal static string Prefix(string head, string test, string method) => $"{head}|{test}|{method}|";
 }
 
-// GET /e2e/state: everything the API recorded.
+// The key of a peak in GET /e2e/state's delayPeaks: head|test.
+internal static class DelayKey
+{
+	internal static string Of(string head, string test) => $"{head}|{test}";
+}
+
+// GET /e2e/state: everything the API recorded. DelayPeaks: the most calls to /e2e/delay of one head and test the API ran at
+// the same time, which shows a limit of the relay without depending on when each call arrived.
 internal sealed record ApiState(
 	Dictionary<string, ProbeReport> Reports,
 	Dictionary<string, HeartbeatState> Heartbeats,
@@ -92,6 +100,7 @@ internal sealed record ApiState(
 	string[] Aborted,
 	int Completed,
 	Dictionary<string, int> HitCounts,
+	Dictionary<string, int> DelayPeaks,
 	Hit[]? Hits);
 
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
