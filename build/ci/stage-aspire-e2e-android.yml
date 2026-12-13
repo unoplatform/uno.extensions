@@ -1,17 +1,20 @@
 # The Aspire end-to-end test with the Android emulator head: a real AppHost, a real dev server and the probe app on an
-# emulator, whose calls to the API go through the dev server relay, against the packages the Packages stage built
-# (artifact NuGet_Packages): the dev server add-in and the build logic exist in the package only. See
-# specs/027-aspire-support/spec.md, "End-to-end test", for what each run checks and why the slow checks run nightly only.
+# emulator, whose calls to the API go through the dev server relay, against packed packages (artifact NuGet_Packages): the
+# dev server add-in and the build logic exist in the package only. See specs/027-aspire-support/spec.md, "End-to-end
+# test", for what each run checks and why the slow checks run nightly only.
 parameters:
   # true: the nightly run (aspire-e2e-nightly.yml), which adds the 100 s wait, dev server loss and the lease.
   - name: Nightly
     type: boolean
     default: false
-  # Keep in step with the AppHost's Aspire.AppHost.Sdk version (testing/AspireE2E/AspireE2E.AppHost): Aspire 17 takes its
-  # orchestrator and dashboard from the CLI, and the script fails when the two differ.
-  - name: AspireCliVersion
+  # Where the packages come from: `current`, the Packages stage of this run; `main`, the latest successful run of the
+  # uno.extensions pipeline on main (templates/aspire-e2e-prerequisites.yml).
+  - name: PackageSource
     type: string
-    default: '17.0.0'
+    default: current
+    values:
+      - current
+      - main
 
 jobs:
   - job: Aspire_E2E_Android${{ iif(parameters.Nightly, '_Nightly', '') }}
@@ -20,7 +23,8 @@ jobs:
     # first boot), then the script's own time limit (45 minutes, 60 nightly) and its watchdog's 3 minutes: the job's
     # timeout is the backstop, over 15 minutes above that, so the script is the one that stops the AppHost and keeps the logs.
     timeoutInMinutes: ${{ iif(parameters.Nightly, 150, 120) }}
-    cancelTimeoutInMinutes: 5
+    # A cancelled job gives the test PROCESS_SIGINT_TIMEOUT, then PROCESS_SIGTERM_TIMEOUT (below), then ends it: within this.
+    cancelTimeoutInMinutes: 6
 
     pool:
       vmImage: 'ubuntu-24.04'
@@ -29,6 +33,12 @@ jobs:
       # Read by host-cleanup-linux.sh: the app is built with the agent's Android SDK.
       KEEP_ANDROID_SDK: 1
       AspireE2EOutput: '$(Build.ArtifactStagingDirectory)/aspire-e2e-android'
+      # On a cancel the agent sends the step SIGINT, then SIGTERM after this many milliseconds, then ends it after the
+      # second (agent knobs ProccessSigintTimeout and ProccessSigtermTimeout, read from these variables by the Bash task's
+      # handler; defaults 7.5 s and 2.5 s). The wrapper passes the signal on to the test, which writes its summary at once
+      # and then stops the AppHost and the app: about 4 minutes for that, and the emulator's stop.
+      PROCESS_SIGINT_TIMEOUT: 240000
+      PROCESS_SIGTERM_TIMEOUT: 60000
 
     steps:
       - checkout: self
@@ -36,36 +46,17 @@ jobs:
 
       - template: templates/host-cleanup-linux.yml
 
-      # Before anything can fail: a step that fails before the script still leaves a folder to publish, not a second error.
-      - bash: mkdir -p "$(AspireE2EOutput)"
-        displayName: 'Create the output folder'
-
-      # The .NET 10 SDK with `dnx`, the Android workload and the agent's Android SDK the app builds with.
-      - template: templates/dotnet-install-uno-check.yml
+      # The output folder, the .NET SDK, the canary update, the packages under test and the Aspire CLI.
+      - template: templates/aspire-e2e-prerequisites.yml
         parameters:
-          InstallAndroidSdk: true
-
-      # As in every stage that builds: a canary build updates the files the solutions share. The sample's Uno.Extensions
-      # versions are the packed ones, which the script sets.
-      - template: templates/canary-updater.yml
-
-      # As stage-aspire-e2e.yml: the packages the Packages stage built, so the test runs against the bits that ship.
-      - task: DownloadPipelineArtifact@2
-        displayName: 'Download the packages'
-        inputs:
-          artifactName: 'NuGet_Packages'
-          itemPattern: '**/*.nupkg'
-          targetPath: '$(Pipeline.Workspace)/NuGet_Packages'
-
-      # As stage-aspire-e2e.yml: `aspire setup` unpacks the CLI's bundle here, where a failure is retried.
-      - bash: |
-          set -euo pipefail
-          dotnet tool update --global Aspire.Cli --version ${{ parameters.AspireCliVersion }} --add-source https://api.nuget.org/v3/index.json
-          export PATH="${HOME}/.dotnet/tools:${PATH}"
-          aspire setup
-          echo "##vso[task.prependpath]${HOME}/.dotnet/tools"
-        displayName: 'Install the Aspire CLI'
-        retryCountOnTaskFailure: 3
+          OutputFolder: '$(AspireE2EOutput)'
+          PackageSource: ${{ parameters.PackageSource }}
+          InstallDotnet:
+            # The .NET 10 SDK with `dnx`, the Android workload and the agent's Android SDK the app builds with. From the
+            # repository's root: a template inside a template parameter is expanded in another file.
+            - template: /build/ci/templates/dotnet-install-uno-check.yml
+              parameters:
+                InstallAndroidSdk: true
 
       # See stage-runtime-tests-android.yml: without it the emulator falls back to a software CPU, ten times slower.
       - bash: |
@@ -89,12 +80,16 @@ jobs:
           BUILD_SOURCESDIRECTORY: $(Build.SourcesDirectory)
           ASPIRE_E2E_PACKAGES: $(Pipeline.Workspace)/NuGet_Packages
           ASPIRE_E2E_OUTPUT: $(AspireE2EOutput)
-          # Fixed: the agents are fresh, and fixed ports make the logs of two runs comparable.
+          # The ports of the runs on developer machines, so the logs of both read alike; the agent is fresh, so they are free.
           ASPIRE_E2E_DASHBOARD_PORT: 15680
           ASPIRE_E2E_OTLP_PORT: 19680
           ASPIRE_E2E_RESOURCE_PORT: 20680
           ASPIRE_E2E_API_HTTP_PORT: 5501
           ASPIRE_E2E_API_HTTPS_PORT: 5502
+          # The builds the run starts (the sample, the AppHost's head) leave no MSBuild node or compiler server running
+          # beside the emulator on a 4-core agent, and none outlives the run.
+          MSBUILDDISABLENODEREUSE: 1
+          UseSharedCompilation: false
 
       # The log of every resource, the emulator's logcat, the report, the build's binary log: all a red run leaves. One
       # artifact per attempt, so a re-run does not fail on the name of the first.

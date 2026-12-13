@@ -1,0 +1,92 @@
+# The steps both Aspire end-to-end jobs run before their test (stage-aspire-e2e.yml, stage-aspire-e2e-android.yml): the
+# output folder, the .NET SDK, the canary update, the packages under test and the Aspire CLI. See
+# specs/027-aspire-support/spec.md, "End-to-end test with a real AppHost".
+parameters:
+  # The folder the job publishes its logs from.
+  - name: OutputFolder
+    type: string
+  # The steps that install the .NET SDK, and whatever workload the head needs.
+  - name: InstallDotnet
+    type: stepList
+  # Where the packages under test come from: `current`, the Packages stage of this run; `main`, the latest successful run
+  # of the uno.extensions pipeline on main (the nightly pipeline, which builds no packages of its own).
+  - name: PackageSource
+    type: string
+    default: current
+    values:
+      - current
+      - main
+  # Keep in step with the AppHost's Aspire.AppHost.Sdk version (testing/AspireE2E/AspireE2E.AppHost): Aspire 17 takes its
+  # orchestrator and dashboard from the CLI, and the script fails when the two differ.
+  - name: AspireCliVersion
+    type: string
+    default: '17.0.0'
+
+steps:
+  # Before anything can fail: a step that fails before the script still leaves a folder to publish, not a second error.
+  - bash: mkdir -p "${{ parameters.OutputFolder }}"
+    displayName: 'Create the output folder'
+
+  - ${{ parameters.InstallDotnet }}
+
+  # As in every stage that builds: a canary build updates the files the solutions share. The sample is not listed in
+  # canary-updater.yml: its Uno.Extensions versions are the packed ones, which the script sets.
+  - template: canary-updater.yml
+
+  # The packages the test runs against: the bits that ship, never built twice. Only the .nupkg files of the artifact.
+  - ${{ if eq(parameters.PackageSource, 'current') }}:
+    - task: DownloadPipelineArtifact@2
+      displayName: 'Download the packages'
+      inputs:
+        artifactName: 'NuGet_Packages'
+        itemPattern: '**/*.nupkg'
+        targetPath: '$(Pipeline.Workspace)/NuGet_Packages'
+
+  - ${{ if eq(parameters.PackageSource, 'main') }}:
+    # Definition 112 is the uno.extensions pipeline (build/ci/.azure-pipelines.yml) of this project. Succeeded runs only:
+    # its Packages job publishes NuGet_Packages even when the job fails (condition: always()).
+    - task: DownloadPipelineArtifact@2
+      name: MainPackages
+      displayName: 'Download the packages of main'
+      inputs:
+        buildType: 'specific'
+        project: '$(System.TeamProjectId)'
+        definition: '112'
+        buildVersionToDownload: 'latestFromBranch'
+        branchName: 'refs/heads/main'
+        allowPartiallySucceededBuilds: false
+        allowFailedBuilds: false
+        artifactName: 'NuGet_Packages'
+        itemPattern: '**/*.nupkg'
+        targetPath: '$(Pipeline.Workspace)/NuGet_Packages'
+
+    # Which run the packages come from, and whether it built the commit this run tests with: the sample and the script
+    # are this checkout's, and a change to both the product and the test lands in the packages only once main's run of
+    # that commit succeeded.
+    - bash: |
+        set -euo pipefail
+        url="$(System.CollectionUri)$(System.TeamProject)/_apis/build/builds/${PACKAGES_RUN}?api-version=7.1"
+        source_version="$(curl -fsS --retry 3 -H "Authorization: Bearer ${SYSTEM_ACCESSTOKEN}" "${url}" \
+          | python3 -c 'import json, sys; print(json.load(sys.stdin)["sourceVersion"])')"
+        echo "Packages of run ${PACKAGES_RUN} on main, which built ${source_version}; this run checked out ${BUILD_SOURCEVERSION}."
+        if [[ "${source_version}" != "${BUILD_SOURCEVERSION}" ]]; then
+          echo "##vso[task.logissue type=warning]The packages come from run ${PACKAGES_RUN} of main, which built ${source_version}, not the checked-out ${BUILD_SOURCEVERSION}: a change to both the product and the test is tested half-way until main's run of it succeeds."
+        fi
+      displayName: 'Show the run the packages come from'
+      # Information only: the test runs whatever this step finds.
+      continueOnError: true
+      env:
+        PACKAGES_RUN: $(MainPackages.BuildNumber)
+        SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+        BUILD_SOURCEVERSION: $(Build.SourceVersion)
+
+  # `aspire setup` unpacks the CLI's bundle (the orchestrator and the dashboard the AppHost runs with) here, where a
+  # failure is retried, rather than in the sample's first build.
+  - bash: |
+      set -euo pipefail
+      dotnet tool update --global Aspire.Cli --version ${{ parameters.AspireCliVersion }} --add-source https://api.nuget.org/v3/index.json
+      export PATH="${HOME}/.dotnet/tools:${PATH}"
+      aspire setup
+      echo "##vso[task.prependpath]${HOME}/.dotnet/tools"
+    displayName: 'Install the Aspire CLI'
+    retryCountOnTaskFailure: 3

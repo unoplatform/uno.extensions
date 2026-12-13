@@ -1,8 +1,10 @@
 # Nightly: the Aspire end-to-end test on an Android emulator, with the checks too slow or too new for every pull request
 # (the 100 s wait, dev server loss, the lease). See specs/027-aspire-support/spec.md, "End-to-end test".
 #
-# A pipeline of its own, so the schedule runs only this and publishes nothing. It runs once it is registered in Azure
-# DevOps as a pipeline pointing at this file.
+# A pipeline of its own, so the schedule runs only this job. It builds and signs no package: it tests the packages of the
+# latest successful run of the uno.extensions pipeline on main (templates/aspire-e2e-prerequisites.yml), and publishes
+# only its logs. It runs once it is registered in Azure DevOps as a pipeline pointing at this file: see
+# specs/027-aspire-support/progress.md for what the registration needs.
 trigger: none
 pr: none
 
@@ -17,15 +19,10 @@ schedules:
     always: true
 
 stages:
-  - stage: Packages
-    displayName: Packages
-    jobs:
-      - template: stage-build-packages.yml
-
   - stage: Aspire_E2E_Android_Nightly
     displayName: Aspire End-to-End - Android (nightly)
-    dependsOn: Packages
     jobs:
       - template: stage-aspire-e2e-android.yml
         parameters:
           Nightly: true
+          PackageSource: main

@@ -160,8 +160,9 @@ stages:
   - template: stage-aspire-e2e.yml
 
 # The Aspire end-to-end test on an Android emulator: the dev server relay with a real AppHost. Tests the packages of the
-# Packages stage, and runs on Aspire changes only (see stage-determine-changes.yml). The slow checks run nightly, in
-# aspire-e2e-nightly.yml.
+# Packages stage, on pull requests with Aspire changes and on every build that is not a pull request (aspireChanges, see
+# stage-determine-changes.yml). The slow checks run nightly, in aspire-e2e-nightly.yml, against the packages of main's
+# latest successful run: the two overlap on main on purpose, as the per-merge run names the commit that broke the test.
 - stage: Aspire_E2E_Android
   displayName: Aspire End-to-End - Android
   dependsOn:
