@@ -1302,7 +1302,7 @@ heartbeat through the replacement dev server failed within about 2 s with
 the API had received it, and the next one went through. The relay's rule above is that a request
 the service ran is never reported failed for a connection that closed before it was sent; this
 request was sent on the new connection, which then closed. Whether that second close is expected is
-not known, and it is tracked separately. The nightly run counts these beats and warns on them
+not known, and no issue has been filed for it yet. The nightly run counts these beats and warns on them
 rather than failing, until the cause is known.
 
 **`T31` and the relay's slots.** `T31` proves the relay's limit of 32 calls at once by what the
