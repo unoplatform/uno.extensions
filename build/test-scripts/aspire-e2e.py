@@ -35,6 +35,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -95,7 +96,7 @@ API_HTTPS_PLACEHOLDER = f"https://api-https-0{PLACEHOLDER_SUFFIX}"
 API_HTTP_PLACEHOLDER = f"http://api-http-0{PLACEHOLDER_SUFFIX}"
 # The item of a values file: BakedEnvironment.CreateValues, src/Uno.Extensions.Aspire.Hosting/BakedEnvironment.cs.
 VALUES_ITEM = "_UnoAspireEnvironment"
-# The relay's refusals: HttpRelayForwarder.ForwardAsync and HttpRelayForwarder.MaxInFlight (32),
+# The relay's refusal of an app whose lease is gone: HttpRelayForwarder.SendAsync,
 # src/Uno.Extensions.Aspire.DevServer/HttpRelayForwarder.cs.
 LEASE_REFUSED = "lease is missing or expired"
 # The app's failures when the dev server is gone, both naming it: DevServerHttpRelayClient's NotConnected and
@@ -116,11 +117,11 @@ OTLP_SECRETS = ("OTEL_EXPORTER_OTLP", "x-otlp-api-key")
 
 # What adb's server runs as: it outlives whoever started it and serves every device of the machine, so it is never the run's.
 ADB_SERVER_MARKER = "fork-server"
-# What the app's lines on the emulator's log are searched for when it failed: its package, the runtime's crash lines.
 # The app's crash, in the emulator's log: AndroidRuntime's "Process: <package>, PID: <pid>", and the tombstone's header.
 APP_CRASHED = (f"Process: {ANDROID_PACKAGE},", f">>> {ANDROID_PACKAGE} <<<")
 # What starts the lines the script writes into the emulator's log (log_on_emulator()).
 SCRIPT_MARK = "E2E-SCRIPT|"
+# What the app's lines on the emulator's log are searched for when it failed: its package, the runtime's crash lines.
 FATAL_PATTERN = re.compile(rf"{re.escape(ANDROID_PACKAGE)}|AndroidRuntime|FATAL|monodroid|DEBUG.*Abort message|E2E")
 # A line of `adb logcat -v threadtime`: date, time, process id, thread id, level, tag, message.
 LOGCAT_LINE = re.compile(r"^(\d\d-\d\d) (\d\d):(\d\d):(\d\d\.\d+)\s+(\d+)\s+\d+\s+\w\s+[^:]*?:\s?(.*)$")
@@ -707,7 +708,8 @@ class Run:
     def log_on_emulator(self, message):
         """Writes a line of the script into the emulator's log, on the emulator's clock: where something began, for the app's lines."""
         try:
-            written = self.adb("shell", "log", "-t", "E2E-SCRIPT", f"'{message}'", timeout=ADB_PROBE_TIMEOUT, check=False)
+            # adb shell joins its arguments into one command line for the device's shell: quoted, the message is one word.
+            written = self.adb("shell", "log", "-t", "E2E-SCRIPT", shlex.quote(message), timeout=ADB_PROBE_TIMEOUT, check=False)
         except Failure as problem:
             written = None
             log(f"WARNING: the line '{message}' was not written into the emulator's log: {problem}")
@@ -1071,7 +1073,7 @@ class Run:
         values = self.relayed_values()
         self.relay_id = values["UNO_ASPIRE_HTTP_RELAY"]
         placeholders = sorted(name for name, value in values.items() if PLACEHOLDER_SUFFIX in value)
-        return (f"{self.head['values_file']} written: the {len(values)} expected values, placeholders in {placeholders}, no "
+        return (f"{self.head['values_file']} written: {len(values)} values, all expected, placeholders in {placeholders}, no "
                 "address of the host, no OTLP endpoint or key")
 
     def values_names(self):
@@ -1079,7 +1081,11 @@ class Run:
         return RELAYED_VALUES | ({"E2E_SLOW_CHECKS"} if self.arguments.nightly else set()) | ({"E2E_FAIL_CHECK"} if self.arguments.fail_check else set())
 
     def relayed_values(self):
-        """The values file of a relayed head, checked item by item: the expected names only, and nothing that leaks."""
+        """
+        The values file of a relayed head, checked item by item: no name outside the expected ones, and nothing that leaks.
+        A missing value is app_received()'s to report, from what the app got; a name outside the list fails, as a value
+        baked into an app that nothing here checks would.
+        """
         values = read_values_file(VALUES_FOLDER / self.head["values_file"])
         names = {name.upper() for name in values}
         if len(names) != len(values):
@@ -1088,9 +1094,11 @@ class Run:
                    if name.upper().startswith(OTLP_SECRETS[0]) or OTLP_SECRETS[1] in value.lower()]
         if secrets:
             raise Failure(f"an OTLP endpoint or key is written into the app, in: {secrets}")
-        if names != self.values_names():
-            raise Failure(f"{self.head['values_file']} holds other names than expected: unexpected "
-                          f"{sorted(names - self.values_names())}, missing {sorted(self.values_names() - names)}")
+        unexpected = names - self.values_names()
+        if unexpected:
+            raise Failure(f"{self.head['values_file']} holds names outside the expected ones: {sorted(unexpected)}")
+        if "UNO_ASPIRE_HTTP_RELAY" not in values:
+            raise Failure(f"{self.head['values_file']} holds no UNO_ASPIRE_HTTP_RELAY, the head's relay id")
         leaks = [name for name, value in values.items() if leaks_an_address(value)]
         if leaks:
             raise Failure(f"values with an address of the host, or of no placeholder, are written into the app: {leaks}")
@@ -1332,8 +1340,9 @@ class Run:
                 f"round {loss['round']}: before the replacement listened {failure_kinds(loss['beforeRecovery'])}, after it "
                 f"{failure_kinds(loss['afterRecovery'])}, relayed again after {loss['recoverySeconds']} s")
         if lost:
-            # Observed in every round so far, and tracked separately: the spec says a call the service ran is never reported
-            # failed because a connection closed. Counted, and shown on the run's page, without failing the run yet.
+            # Observed in every round so far, and no issue has been filed for it yet: the spec says a call the service ran is
+            # never reported failed because a connection closed. Counted, and shown on the run's page, without failing the
+            # run yet.
             message = (f"{len(lost)} failed beats of the app were received by the API, their answers lost ({', '.join(lost)}): "
                        "see loss.json")
             log(f"WARNING: {message}")
@@ -1730,9 +1739,13 @@ class Run:
                     log(f"\n--- last lines of {name}")
                     log(tail(path.read_text(errors="replace"), 40))
             if self.emulator is not None:
-                state = subprocess.run([self.adb_path, "-s", self.emulator, "get-state"], stdout=subprocess.PIPE,
-                                       stderr=subprocess.STDOUT, text=True, errors="replace", timeout=ADB_PROBE_TIMEOUT, check=False)
-                log(f"\n--- the emulator: adb get-state: {state.stdout.strip() or 'no answer'}")
+                try:
+                    state = subprocess.run([self.adb_path, "-s", self.emulator, "get-state"], stdout=subprocess.PIPE,
+                                           stderr=subprocess.STDOUT, text=True, errors="replace", timeout=ADB_PROBE_TIMEOUT,
+                                           check=False).stdout.strip() or "no answer"
+                except (subprocess.TimeoutExpired, OSError) as problem:
+                    state = f"no answer ({type(problem).__name__})"
+                log(f"\n--- the emulator: adb get-state: {state}")
                 log(f"--- logcat.log, the app's and the runtime's lines (last {SUMMARY_FATAL_LINES})")
                 log(self.fatal_lines(SUMMARY_FATAL_LINES))
         log(f"\nLogs: {self.output}")
