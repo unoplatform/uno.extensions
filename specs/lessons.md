@@ -372,3 +372,11 @@ For Android emulator services, the DevServer HTTP relay replaces the loopback-IP
 When aligning AppHost APIs with MAUI, compare the zero- and one-argument calls, not just the explicit-ID case: a single string names the resource; the hardware identifier is optional and comes second.
 
 For an Aspire picker, verify the resource state and retry action after Cancel, not just the absence of a build. Aspire treats all exceptions from its pre-start event as startup failures, including `OperationCanceledException`.
+
+## `$!` of a shell function run in the background is a forked bash, not the program it runs
+
+**Problem:** `android-emulator.sh` started the emulator as `emulator_in_sdk [setsid] emulator ... &`, where `emulator_in_sdk` is a function that sets the SDK variables. Running a function in the background forks a bash for it, so `$!` was that bash, whose child was the emulator (or `setsid`, which then had no reason not to fork). The hard kill of an emulator that ignores `emu kill` (build 239767) ended the bash and, in a session of its own, hit no process group: the emulator survived, and only the runtime-test lanes' `pkill` by name hid it. Every review read the line as correct.
+
+**Correct pattern:** background a `( ... )` group that `exec`s the program, with the environment exported inside it: `( export A=...; exec [setsid] program ... ) >log 2>&1 </dev/null &`. `$!` is then the program itself (`setsid` execs too, since a background process of a script is no process group leader). Prove it with a stand-in that writes its own `$$` and compare it with `$!`.
+
+**Apply to:** any script that records `$!` to stop a process later (`dev-server.sh` already uses this shape); never wrap the command in a function or a pipeline before the `&`.
