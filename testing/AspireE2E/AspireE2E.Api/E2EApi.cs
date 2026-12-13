@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
@@ -21,8 +22,11 @@ internal static class E2EApi
 	// The process of each head, as its last request named it: the test script checks that it ends with its head.
 	private static readonly ConcurrentDictionary<string, int> Processes = new();
 
-	// The calls to /e2e/delay of each head and test running now, and the most that ran at once (DelayKey).
-	private static readonly ConcurrentDictionary<string, Concurrency> Delays = new();
+	// T31's barriers, by the group the probe makes up for each run of the check (BarrierTiming).
+	private static readonly ConcurrentDictionary<string, HoldBarrier> Barriers = new();
+
+	// More than any check asks for, so a wrong count cannot hold calls by the thousand.
+	private const int MaxBarrierCount = 100;
 
 	internal static WebApplication MapE2E(this WebApplication app)
 	{
@@ -144,8 +148,6 @@ internal static class E2EApi
 
 		app.MapMethods("/e2e/delay", ["GET", "POST"], async (HttpContext context, int ms, string? id) =>
 		{
-			var concurrency = Delays.GetOrAdd(DelayKey.Of(context.Request.Headers["X-E2E-Head"].ToString(), context.Request.Headers["X-E2E-Test"].ToString()), _ => new Concurrency());
-			concurrency.Enter();
 			try
 			{
 				await Task.Delay(ms, context.RequestAborted);
@@ -155,13 +157,23 @@ internal static class E2EApi
 				Aborted.Enqueue(id ?? "?");
 				throw;
 			}
-			finally
-			{
-				concurrency.Exit();
-			}
 
 			Completed.Enqueue(id ?? "?");
 			return Results.Json(new Delayed(id, ms), E2EJson.Default.Delayed);
+		});
+
+		// T31: holds the calls of a group until `count` of them are held at once (BarrierTiming).
+		app.MapPost("/e2e/barrier", async (HttpContext context, string group, int count, string? id) =>
+		{
+			if (count is < 1 or > MaxBarrierCount)
+			{
+				return Results.BadRequest($"count must be between 1 and {MaxBarrierCount}");
+			}
+
+			var barrier = Barriers.GetOrAdd(group, _ => new HoldBarrier(count));
+			var held = Stopwatch.StartNew();
+			var (wasHeld, reached, atOnce) = await barrier.PassAsync(context.RequestAborted);
+			return Results.Json(new BarrierPassed(id, wasHeld, reached, atOnce, (int)held.ElapsedMilliseconds), E2EJson.Default.BarrierPassed);
 		});
 
 		// No Content-Length: chunks sent over time, then the end.
@@ -250,8 +262,6 @@ internal static class E2EApi
 					.GroupBy(HitKey.Of)
 					.OrderBy(group => group.Key)
 					.ToDictionary(group => group.Key, group => group.Count()),
-				Delays.Where(delay => head is null || delay.Key.StartsWith(DelayKey.Of(head, ""), StringComparison.Ordinal))
-					.ToDictionary(delay => delay.Key, delay => delay.Value.Peak),
 				hits == true ? Hits.Where(hit => head is null || hit.Head == head).ToArray() : null),
 			E2EJson.Default.ApiState));
 
@@ -263,37 +273,67 @@ internal static class E2EApi
 			Processes.Clear();
 			Aborted.Clear();
 			Completed.Clear();
-			Delays.Clear();
+			Barriers.Clear();
 			return Results.NoContent();
 		});
 
 		return app;
 	}
 
-	// How many calls run now, and the most that ran at once.
-	private sealed class Concurrency
+	// The calls of one group of T31: see BarrierTiming.
+	private sealed class HoldBarrier(int count)
 	{
-		private int _current;
-		private int _peak;
+		private readonly TaskCompletionSource<(bool Reached, int AtOnce)> _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+		private int _arrived;
+		private int _held;
 
-		internal int Peak => Volatile.Read(ref _peak);
-
-		internal void Enter()
+		// Held: whether the call waited at the barrier; Reached and AtOnce: whether the count was held at the release, and
+		// how many were.
+		internal async Task<(bool Held, bool Reached, int AtOnce)> PassAsync(CancellationToken cancellation)
 		{
-			var current = Interlocked.Increment(ref _current);
-			var peak = Volatile.Read(ref _peak);
-			while (current > peak)
+			var arrived = Interlocked.Increment(ref _arrived);
+			if (arrived > count)
 			{
-				var seen = Interlocked.CompareExchange(ref _peak, current, peak);
-				if (seen == peak)
-				{
-					break;
-				}
+				return (false, true, count);
+			}
 
-				peak = seen;
+			Interlocked.Increment(ref _held);
+			if (arrived == 1)
+			{
+				_ = ReleaseAfterAsync(BarrierTiming.HoldTimeout);
+			}
+
+			if (arrived == count)
+			{
+				_ = ReleaseAfterAsync(BarrierTiming.Linger);
+			}
+
+			try
+			{
+				var (reached, atOnce) = await _released.Task.WaitAsync(cancellation);
+				return (true, reached, atOnce);
+			}
+			catch (OperationCanceledException)
+			{
+				// A call its client gave up on is no longer held: the others are released all the same.
+				Interlocked.Decrement(ref _held);
+				throw;
 			}
 		}
 
-		internal void Exit() => Interlocked.Decrement(ref _current);
+		// The first of the two to end releases the calls.
+		private async Task ReleaseAfterAsync(TimeSpan delay)
+		{
+			try
+			{
+				await Task.Delay(delay);
+				var held = Volatile.Read(ref _held);
+				_released.TrySetResult((held >= count, held));
+			}
+			catch (Exception exception)
+			{
+				_released.TrySetException(exception);
+			}
+		}
 	}
 }

@@ -31,6 +31,25 @@ internal sealed record Hashed(int Length, string Sha256, string? ContentType, bo
 // Partial, as is CheckResult: in the app, Uno.Extensions generates key equality for a record with an Id.
 internal sealed partial record Delayed(string? Id, int Ms);
 
+// T31's barrier, POST /e2e/barrier?group=&count=: the API holds each call of a group until `count` of them are held at
+// once, then releases them together Linger later; when fewer arrive, it releases them HoldTimeout after the first one. A
+// call that arrives past the count goes straight through. Here so that the probe names the same limits as the API.
+internal static class BarrierTiming
+{
+	// Under the typed client's 10 s attempt timeout, with room for each call's way to the API and back; the 32 calls of
+	// T31 have all arrived within a second in every run so far.
+	internal static readonly TimeSpan HoldTimeout = TimeSpan.FromSeconds(5);
+
+	// How long the calls stay held once the count is reached: the calls the relay refuses were sent with the 32 and must
+	// reach the dev server before a slot is freed. A margin, not a measurement: they arrive within milliseconds.
+	internal static readonly TimeSpan Linger = TimeSpan.FromSeconds(1);
+}
+
+// The answer of POST /e2e/barrier. Held: the call waited at the barrier (false: it arrived past the count and went straight
+// through). Reached: the count was held at once when the barrier released. AtOnce: how many it held then. HeldMs: how long
+// the API held this call.
+internal sealed partial record BarrierPassed(string? Id, bool Held, bool Reached, int AtOnce, int HeldMs);
+
 // A heartbeat that did not get through, as the app kept it until the next one that did.
 internal sealed record HeartbeatFailure(int N, string Utc, double Seconds, string Type, string Message);
 
@@ -84,14 +103,7 @@ internal static class HitKey
 	internal static string Prefix(string head, string test, string method) => $"{head}|{test}|{method}|";
 }
 
-// The key of a peak in GET /e2e/state's delayPeaks: head|test.
-internal static class DelayKey
-{
-	internal static string Of(string head, string test) => $"{head}|{test}";
-}
-
-// GET /e2e/state: everything the API recorded. DelayPeaks: the most calls to /e2e/delay of one head and test the API ran at
-// the same time, which shows a limit of the relay without depending on when each call arrived.
+// GET /e2e/state: everything the API recorded.
 internal sealed record ApiState(
 	Dictionary<string, ProbeReport> Reports,
 	Dictionary<string, HeartbeatState> Heartbeats,
@@ -100,13 +112,13 @@ internal sealed record ApiState(
 	string[] Aborted,
 	int Completed,
 	Dictionary<string, int> HitCounts,
-	Dictionary<string, int> DelayPeaks,
 	Hit[]? Hits);
 
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
 [JsonSerializable(typeof(Echo))]
 [JsonSerializable(typeof(Hashed))]
 [JsonSerializable(typeof(Delayed))]
+[JsonSerializable(typeof(BarrierPassed))]
 [JsonSerializable(typeof(Heartbeat))]
 [JsonSerializable(typeof(ProbeReport))]
 [JsonSerializable(typeof(ApiState))]

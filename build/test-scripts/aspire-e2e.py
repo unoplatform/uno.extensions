@@ -992,11 +992,13 @@ class Run:
     def warn_on_budgets(self, outcomes):
         """
         A warning, not a failure, when a call of T31 or a transfer of T46 took half the attempt timeout it must stay under:
-        a loaded agent shows there first, before the checks fail.
+        a loaded agent shows there first, before the checks fail. For T31, the time beyond the API's hold, which the
+        barrier sets and which is no sign of load.
         """
         spent = []
         if "T31" in outcomes and self.head["relayed"]:
-            spent.append(("T31's 40 calls", float(outcomes["T31"]["seconds"])))
+            spent += [("a call of T31, beyond the API's hold,", float(seconds))
+                      for seconds in re.findall(r"at most ([\d.]+)s beyond the hold", outcomes["T31"]["detail"])]
         if "T46" in outcomes:
             spent += [("a transfer of T46", float(seconds)) for seconds in re.findall(r"in ([\d.]+)s", outcomes["T46"]["detail"])]
         for what, seconds in spent:

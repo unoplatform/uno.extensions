@@ -661,44 +661,57 @@ namespace AspireE2E.App
 				}
 			});
 
-			// T31 proves the dev server's limit of 32 calls at once by what the API ran at the same time, not by how many calls were
-			// answered, which depends on when each one reached the dev server. See specs/027-aspire-support/spec.md, "T31 and the
-			// relay's slots".
+			// T31 proves the dev server's limit of 32 calls at once with a barrier at the API, which holds the calls until 32 are
+			// held at once. See specs/027-aspire-support/spec.md, "T31 and the relay's slots".
 			await Run("T31", "40 slow calls at once (the relay carries 32)", async () =>
 			{
+				// A group of its own for each run of the check: a later battery must not meet a barrier an earlier one released.
+				var group = $"T31-{Head}-{runId}-{Guid.NewGuid():N}";
 				var watch = Stopwatch.StartNew();
-				var outcomes = await Task.WhenAll(Enumerable.Range(0, 40).Select(async index =>
+				var calls = await Task.WhenAll(Enumerable.Range(0, 40).Select(async index =>
 				{
+					var call = Stopwatch.StartNew();
 					try
 					{
 						using var content = new StringContent("x");
-						using var response = await typed.PostAsync($"/e2e/delay?ms=4000&id=c40-{runId}-{index}", content);
-						return response.IsSuccessStatusCode ? "ok" : $"status {(int)response.StatusCode}";
+						using var response = await typed.PostAsync($"/e2e/barrier?group={group}&count={RelaySlots}&id=c40-{runId}-{index}", content);
+						if (!response.IsSuccessStatusCode)
+						{
+							return (Outcome: $"status {(int)response.StatusCode}", Answer: (BarrierPassed?)null, Seconds: call.Elapsed.TotalSeconds);
+						}
+
+						return (Outcome: "ok", Answer: await JsonAsync(response, E2EJson.Default.BarrierPassed), Seconds: call.Elapsed.TotalSeconds);
 					}
 					catch (Exception exception)
 					{
-						return Truncate($"{exception.GetType().Name}: {Flatten(exception)}", 160);
+						return (Outcome: Truncate($"{exception.GetType().Name}: {Flatten(exception)}", 160), Answer: null, Seconds: call.Elapsed.TotalSeconds);
 					}
 				}));
 				var elapsed = watch.Elapsed.TotalSeconds;
-				var succeeded = outcomes.Count(outcome => outcome == "ok");
-				var refused = outcomes.Where(outcome => outcome.Contains(RelayFullMessage, StringComparison.Ordinal)).ToArray();
-				var others = outcomes.Where(outcome => outcome != "ok" && !outcome.Contains(RelayFullMessage, StringComparison.Ordinal)).Distinct().ToArray();
-				// Through the client without a circuit breaker: T31's refusals count among the typed client's failures.
-				using var stateTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-				using var stateResponse = await slow.GetAsync($"/e2e/state?head={Head}", stateTimeout.Token);
-				var peak = (await JsonAsync(stateResponse, E2EJson.Default.ApiState)).DelayPeaks.GetValueOrDefault(DelayKey.Of(Head, "T31"));
+				var answers = calls.Select(call => call.Answer).OfType<BarrierPassed>().ToArray();
+				var held = answers.Where(answer => answer.Held).ToArray();
+				var passed = answers.Length - held.Length;
+				var atOnce = held.Select(answer => answer.AtOnce).DefaultIfEmpty(0).Max();
+				var reached = held.Length > 0 && held.All(answer => answer.Reached);
+				var refused = calls.Where(call => call.Outcome.Contains(RelayFullMessage, StringComparison.Ordinal)).Select(call => call.Outcome).ToArray();
+				var others = calls.Select(call => call.Outcome).Where(outcome => outcome != "ok" && !outcome.Contains(RelayFullMessage, StringComparison.Ordinal)).Distinct().ToArray();
+				// The time of an answered call beyond the API's hold: what the relay, or the network, took.
+				var beyond = calls.Where(call => call.Answer is not null).Select(call => call.Seconds - (call.Answer?.HeldMs ?? 0) / 1000.0).DefaultIfEmpty(0).Max();
+				// Invariant: build/test-scripts/aspire-e2e.py reads the seconds beyond the hold.
+				var counts = FormattableString.Invariant(
+					$"{answers.Length} answered ({held.Length} held at the barrier, {passed} past it), {refused.Length} refused, others: {(others.Length == 0 ? "none" : string.Join(" / ", others))}; {atOnce} held at once; in {elapsed:F1}s, at most {beyond:F1}s beyond the hold");
+				// The floor: a relay that lets fewer than 32 through never fills the barrier.
+				Check(reached, FormattableString.Invariant($"the API never held {RelaySlots} at once within its {BarrierTiming.HoldTimeout.TotalSeconds:0} s hold: {counts}"));
 				if (Relayed)
 				{
-					// The limit, whatever the timing: the API never ran more than 32 at once and ran 32 at some point, the relay
-					// refused at least one with its message, and every call was either answered or refused so.
-					var counts = $"{succeeded} answered, {refused.Length} refused, at most {peak} at once at the API, others: {(others.Length == 0 ? "none" : string.Join(" / ", others))}";
-					Check(peak == RelaySlots && refused.Length > 0 && succeeded + refused.Length == 40 && others.Length == 0, counts);
-					return $"{counts}, in {elapsed:F1}s; refused with: {refused[0]}";
+					// The ceiling: with the relay's 32 slots held at the barrier, the other 8 are refused with its message.
+					Check(answers.Length == RelaySlots && passed == 0 && refused.Length == 40 - RelaySlots && others.Length == 0, counts);
+					return $"{counts}; refused with: {refused[0]}";
 				}
 
-				Check(succeeded == 40, $"{succeeded} ok, others: {string.Join(" / ", others)}");
-				return $"all 40 answered in {elapsed:F1}s, at most {peak} at once at the API";
+				// No relay: the 32 fill the barrier, the other 8 go straight through, none is refused.
+				Check(answers.Length == 40 && held.Length == RelaySlots && passed == 40 - RelaySlots && others.Length == 0, counts);
+				return counts;
 			});
 
 			await Run("T32", "the service addresses the app was given", () =>
@@ -971,7 +984,8 @@ namespace AspireE2E.App
 			var body = await response.Content.ReadAsByteArrayAsync();
 			Check(body.Length == size, $"got {body.Length} bytes of {size}");
 			Check(Sha(body) == Sha(Pattern(size, 3)), "the bytes differ");
-			return $"{size} bytes identical in {watch.Elapsed.TotalSeconds:F1}s";
+			// Invariant: build/test-scripts/aspire-e2e.py reads the seconds.
+			return FormattableString.Invariant($"{size} bytes identical in {watch.Elapsed.TotalSeconds:F1}s");
 		}
 
 		private static async Task<string> UploadAsync(HttpClient client, int size)
@@ -985,7 +999,8 @@ namespace AspireE2E.App
 			var hashed = await JsonAsync(response, E2EJson.Default.Hashed);
 			Check(hashed.Length == size, $"the API got {hashed.Length} bytes of {size}");
 			Check(hashed.Sha256 == Sha(bytes), "the bytes differ at the API");
-			return $"{size} bytes identical at the API in {watch.Elapsed.TotalSeconds:F1}s";
+			// Invariant: build/test-scripts/aspire-e2e.py reads the seconds.
+			return FormattableString.Invariant($"{size} bytes identical at the API in {watch.Elapsed.TotalSeconds:F1}s");
 		}
 
 		// Seconds until the API reports the request aborted, or null when it does not within the wait.
