@@ -1288,7 +1288,8 @@ class Run:
         message that names it; a dev server this script starts on the same port relays them again (the AppHost's
         uno-devserver resource does not start one again). Several rounds: a manual run saw a timeout instead, at times.
         Each round's beats are read from the app's own log and split where the replacement listens, which the script
-        writes into that log: the beats that started after it are counted apart, with whether the API received them.
+        writes into that log: the beats that failed after it are counted apart. Whether the API received each failed beat
+        is recorded too.
         No wait here may watch the dependencies (head_must_run, dependencies_must_run): the AppHost's dev server is gone
         on purpose.
         """
@@ -1358,7 +1359,7 @@ class Run:
                 "three failed beats of the app", lambda: beats.read(app_log.lines()) and len(beats.failures) >= 3, 90,
                 interval=2, watch=self.app_must_run, states=beats.kinds)
             process = self.start_dev_server(self.dev_server_port)
-            # Into the app's log, on the emulator's clock: where the beats that started after the replacement begin.
+            # Into the app's log, on the emulator's clock: the beats that fail after this line failed with the replacement up.
             self.log_on_emulator(marker)
             beats.read(app_log.lines(), listening=True)
             # The round ends when the app got an answer again, which its log says: the API may see a beat whose answer
@@ -1956,7 +1957,8 @@ def failure_kinds(failures):
 class LossBeats:
     """
     A dev server loss round, from the app's log as it grows: the failed beats, where the replacement dev server listens
-    (the script's line in that log), and the first beat answered again.
+    (the script's line in that log), and the first beat answered again. Times are seconds since the start of the year, on
+    the emulator's clock.
     """
 
     def __init__(self, marker):
@@ -1974,7 +1976,8 @@ class LossBeats:
             elif beat == UNPARSED:
                 self.unparsed.append(entry["line"])
             elif beat is not None:
-                beat.update(pid=entry["pid"], loggedAt=entry["time"], startedAt=round(entry["seconds"] - beat["seconds"], 3),
+                beat.update(pid=entry["pid"], loggedAt=entry["time"], loggedSeconds=entry["seconds"],
+                            startedSeconds=round(entry["seconds"] - beat["seconds"], 3),
                             readAfterListening=self.read_after_listening)
                 self.failures.append(beat)
             elif self.recovered is None and "E2E-HB|RECOVERED|" in entry["message"]:
@@ -1983,9 +1986,13 @@ class LossBeats:
         return True
 
     def after(self, failure):
-        """Whether a beat started once the replacement listened: by the emulator's clock, or, without the script's line, by the order it was read in."""
+        """
+        Whether a beat failed once the replacement listened: by the emulator's clock, or, without the script's line, by the
+        order it was read in. By when it failed, not when it started: a beat waits up to 5 s for a connection, so the first
+        one through the replacement may have started before it listened.
+        """
         if self.listening is not None:
-            return failure["startedAt"] >= self.listening["seconds"]
+            return failure["loggedSeconds"] >= self.listening["seconds"]
         return failure["readAfterListening"]
 
     def recovery_seconds(self):
