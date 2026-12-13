@@ -261,7 +261,8 @@ Issue [unoplatform/uno.extensions#3342](https://github.com/unoplatform/uno.exten
 - [x] Apply the review panel's findings (see "Review findings" below) and run it all again.
 - [ ] Register `aspire-e2e-nightly.yml` as a pipeline in Azure DevOps, with what it needs:
   - [ ] A YAML pipeline in the project of the `uno.extensions` pipeline (definition 112), on `build/ci/aspire-e2e-nightly.yml`, default branch `main`.
-  - [ ] Its build service may read the runs and artifacts of definition 112 (View builds): it downloads `NuGet_Packages` of main's latest successful run and reads that run's commit. No variable group, secret or service connection.
+  - [ ] Its build service may read the runs and artifacts of definition 112 (View builds): it downloads `NuGet_Packages` of main's latest run tagged `nuget-packages-published` and reads that run's commit and end. No variable group, secret or service connection.
+  - [ ] A run of definition 112 on `main` with the tagging step merged: until one has added the tag, the nightly finds no run to download from and fails.
   - [ ] A notification subscription for its failed runs, to whoever owns the Aspire packages: a scheduled run that fails tells no pull request author.
 - [ ] First pipeline runs: Linux with KVM, the emulator the wrapper provisions, the agent's Android SDK and workload, timings, a cancelled run.
 
@@ -270,12 +271,12 @@ Issue [unoplatform/uno.extensions#3342](https://github.com/unoplatform/uno.exten
 | The full relayed battery `T00` to `T46` | In, but `T45` nightly | 40 checks on every run; `T45` waits 100 s. |
 | The app gets placeholders and the relay id only, no loopback address | In | Read from the report (the app's environment), from the values file item by item, and from the relay file; `T32` checks it in the app too. |
 | 16 MB bodies | In | `T46`, both ways, and one byte more refused. |
-| 32 requests at once | In | `T31`: the API ran at most 32 at once and 32 at some point, at least one refused with the relay's message, every call answered or refused so. |
+| 32 requests at once | In | `T31`: a barrier at the API holds the calls until 32 are held at once; exactly 32 answered from a full barrier, 8 refused with the relay's message, nothing else. |
 | An unlisted service | In | `T40`, and `T41` for a listed host under the other scheme. |
 | The 100 s wait | Nightly | `T45`. |
 | The app's spans and logs on the dashboard, the API's span as child | In | Through the dev server; read with `aspire otel`. |
 | The lease | Nightly | A removed relay file: refused with the AppHost stopped, and still refused while a second AppHost start has written a new relay id and file. The dev server is started by the script, not by the AppHost. An expired lease is the unit tests'. |
-| Dev server loss | Nightly | Two rounds per run, the replacement dev server started by the script, not by the AppHost's `uno-devserver` resource; every failed beat must be the documented `HttpRequestException` in under 9 s, so the `TimeoutRejectedException` seen on Windows fails the run and is counted. Failed beats the API received are counted apart and warned on: an open anomaly, tracked separately. |
+| Dev server loss | Nightly | Two rounds per run, the replacement dev server started by the script, not by the AppHost's `uno-devserver` resource; every failed beat must be the documented `HttpRequestException` in under 9 s, so the `TimeoutRejectedException` seen on Windows fails the run and is counted. Failed beats the API received are counted apart and warned on: an open anomaly, for which no issue has been filed yet. |
 | The battery of the restarted app | Nightly | A second deploy and battery; not asked by the issue. |
 | An iOS build that carries a relay id, the device heads | Deferred | Lot 8: the sample has no device head yet. |
 | Hot Reload over the relay | Deferred | As for the desktop head. |
@@ -286,8 +287,8 @@ Decisions
 - **Per pull request: everything but the slow checks**; the nightly run adds the 100 s wait, the restarted battery, dev server loss and the lease, which together take minutes and are the most likely to vary for reasons outside the change.
 - **A stage of its own, on Aspire changes only** for pull requests: an emulator costs an agent for half an hour.
 - **The emulator is not the script's.** The script needs one running and names it on every command; the CI wrapper boots and stops it. A phone attached to the same machine is never listed nor used.
-- **The packages of the Packages stage**, downloaded as the desktop job does; the nightly pipeline takes those of main's latest successful run instead, so it builds and signs nothing.
-- **`T31` checks the limit by the API's peak of calls at once**, not by an exact 32 answered and 8 refused, which depended on timing; no pause after `T30`. See the spec, "`T31` and the relay's slots".
+- **The packages of the Packages stage**, downloaded as the desktop job does; the nightly pipeline takes those of main's latest run tagged `nuget-packages-published` instead, so it builds and signs nothing, and fails when that run is over 7 days old.
+- **`T31` checks the limit with a barrier at the API**, which holds the calls until 32 are held at once: exactly 32 answered and 8 refused, no longer a matter of when each call arrives; no pause after `T30`. See the spec, "`T31` and the relay's slots".
 - **On top of the reviewed desktop script** ([unoplatform/uno.extensions#3346](https://github.com/unoplatform/uno.extensions/pull/3346)): the android head is `host_process: False`, so its process ids only need to be valid and are checked through adb; the Development check of the app's environment applies only to a head with a process environment; no wait of a dev server loss round or of the lease watches the dependencies, whose dev server is down on purpose; the AppHost's second start keeps the first one's ports; the emulator head's clean-up runs even when no AppHost started.
 
 Review: on macOS (Apple silicon) with an Android 16 (API 36, arm64) emulator, Aspire 17.0.0, the .NET SDK 10.0.401 and `uno.devserver` 7.0.29, against packages packed from this branch, on a machine shared with other sessions (load average sampled every 15 s).
@@ -302,9 +303,9 @@ Review: on macOS (Apple silicon) with an Android 16 (API 36, arm64) emulator, As
 
 Review findings: a panel of seven reviewers. What changed, beyond the spec's account of each check:
 
-- **The nightly pipeline builds no package.** It ran the Packages stage, which needs the signing secrets, signs every night and runs the whole unit-test suite; it now downloads `NuGet_Packages` of main's latest successful run (`templates/aspire-e2e-prerequisites.yml`, `PackageSource: main`), and warns when that run's commit is not the checked-out one.
-- **One emulator helper.** `android-emulator.sh` is sourced by the runtime-test lanes and the Aspire wrapper, whose copy had lost the `emulator -list-avds` check of `specs/lessons.md`. The runtime-test lanes keep their steps; they now exit with 3 on a provisioning or boot failure and cap `sdkmanager` at 40 minutes.
-- **Dev server loss** splits each round where the replacement listens, records whether the API received each failed beat, and warns on one it received; **the lease** now also proves that a second AppHost's new relay id leaves the old app refused; **`T31`** checks the API's peak instead of an exact count; the waits on the app fail at once when it crashes or the emulator goes away; settings such as `E2E_SLOW_CHECKS` come from the arguments only; the values file must hold exactly the expected names.
+- **The nightly pipeline builds no package.** It ran the Packages stage, which needs the signing secrets, signs every night and runs the whole unit-test suite; it now downloads `NuGet_Packages` of a run of main (`templates/aspire-e2e-prerequisites.yml`, `PackageSource: main`); which run, and what it fails on, changed in the second review (below).
+- **One emulator helper.** `android-emulator.sh` is sourced by the runtime-test lanes and the Aspire wrapper, whose copy had lost the `emulator -list-avds` check of `specs/lessons.md`. The runtime-test lanes keep their steps; they now exit with 3 on a provisioning or boot failure. The 40-minute cap on `sdkmanager` this added was removed again in the second review.
+- **Dev server loss** splits each round where the replacement listens, records whether the API received each failed beat, and warns on one it received; **the lease** now also proves that a second AppHost's new relay id leaves the old app refused; **`T31`** checked the API's peak instead of an exact count (a barrier since the second review); the waits on the app fail at once when it crashes or the emulator goes away; settings such as `E2E_SLOW_CHECKS` come from the arguments only; the values file was to hold exactly the expected names (none outside them since the second review).
 - **Shared steps.** The two Aspire jobs share their prerequisites, with the Aspire CLI version in one place; the desktop job's steps and their order are unchanged.
 - **Cancelling.** The Android job sets `PROCESS_SIGINT_TIMEOUT` and `PROCESS_SIGTERM_TIMEOUT`: agent knobs read from pipeline variables by the handler of the Bash task, whose task forwards the signal to its script; the script writes its summary as soon as it is interrupted.
 

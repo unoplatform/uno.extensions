@@ -1270,9 +1270,9 @@ python3 build/test-scripts/aspire-e2e.py --packages <folder> --head android \
 
 | Check | What it proves |
 | --- | --- |
-| The battery of calls | `T00` to `T33` and the relayed checks `T40` to `T46`, all through the relay: a placeholder the AppHost did not list is refused (`T40`), so is a listed host under the other scheme (`T41`), a `Host` header the app sets is not forwarded (`T42`), a synchronous `Send` (`T43`), a client outside the factory cannot resolve a placeholder (`T44`), bodies of exactly 16 MB pass and one byte more does not, both ways (`T46`). `T31` sends 40 slow calls at once: the API never runs more than 32 of them at the same time and runs 32 at some point, at least one is refused with the relay's message, and every one is either answered or refused so (see below). `T45`, a call the dev server gives up on after 100 s, runs nightly only. |
+| The battery of calls | `T00` to `T33` and the relayed checks `T40` to `T46`, all through the relay: a placeholder the AppHost did not list is refused (`T40`), so is a listed host under the other scheme (`T41`), a `Host` header the app sets is not forwarded (`T42`), a synchronous `Send` (`T43`), a client outside the factory cannot resolve a placeholder (`T44`), bodies of exactly 16 MB pass and one byte more does not, both ways (`T46`). `T31` sends 40 calls at once to a barrier at the API, which holds them until 32 are held at once: exactly 32 are answered, all of them held at the barrier, and the other 8 are refused with the relay's message (see below). `T45`, a call the dev server gives up on after 100 s, runs nightly only. |
 | What the app received | The API's addresses are placeholders under `.uno-relay.invalid`, the alias keeps its path and query on the placeholder, the loopback value that is not a service does not reach the app, no value holds `localhost`, `127.0.0.1`, `[::1]`, `10.0.2.2` or the machine's own address, no URL names a host that is neither a placeholder nor the expected external one (`example.com`), the app has a relay id for its calls and one for its telemetry, and no OTLP endpoint. Two reported names that differ only by case fail the check, since one would hide the other. The probe reports these variables whatever the case of their names, which the AppHost writes in upper case for Android. `DOTNET_ENVIRONMENT` is not compared: the AppHost writes no such variable into the app, whose Debug build runs in Development by itself (`App.xaml.cs`), which the report's environment shows. |
-| What is written into the app | `net10.0-android.v1.values.proj` in `obj/uno-aspire`, read item by item: exactly the names the AppHost is expected to write (anything else fails, an `OTEL_EXPORTER_OTLP*` name or a value holding `x-otlp-api-key` first), no two names that differ only by case, no address of the host or of no placeholder, and a relay id that is a bare GUID. |
+| What is written into the app | `net10.0-android.v1.values.proj` in `obj/uno-aspire`, read item by item: no name but those the AppHost is expected to write (any other fails, an `OTEL_EXPORTER_OTLP*` name or a value holding `x-otlp-api-key` first), no two names that differ only by case, no address of the host or of no placeholder, and a relay id that is a bare GUID. An expected name the file lacks is reported by the check of what the app received; a name the list lacks, such as a new variable from an Aspire upgrade, fails the run until it is added to the list, since a value baked into the app that nothing checks is what this check is for. |
 | The relay file | The AppHost's file for that id maps each placeholder to the API's own address on the host, nothing else, and only its owner can read it. |
 | Telemetry on the dashboard | As for the desktop head; the app's spans and logs reach the dashboard through the dev server. |
 | Stopping the head | `dotnet run` deploys and stays attached; stopping the head ends it and leaves the app running on the emulator. The script records which, and does not fail on it. |
@@ -1305,30 +1305,34 @@ request was sent on the new connection, which then closed. Whether that second c
 not known, and no issue has been filed for it yet. The nightly run counts these beats and warns on them
 rather than failing, until the cause is known.
 
-**`T31` and the relay's slots.** `T31` proves the relay's limit of 32 calls at once by what the
-API ran at the same time: the API records, per head and test, the most calls to `/e2e/delay` it
-ran at once (`delayPeaks` in `/e2e/state`). The check asks for a peak of exactly 32, at least one
-refusal with the relay's message ("already relays 32"), every call answered or refused so, and no
-other failure. How many of the 40 are answered depends on when each one reaches the dev server and
-when the slots of the first ones are freed, which an earlier exact count (32 answered, 8 refused)
-made a matter of timing. It runs right after `T30`, with no pause, which the add-in's code
-supports:
+**`T31` and the relay's slots.** `T31` proves the relay's limit of 32 calls of one app at once
+with a barrier at the API. Its 40 calls go to `POST /e2e/barrier`, under a group the probe makes up
+for each run of the check. The API holds each call of the group until 32 are held at once, keeps
+them held 1 s longer, then releases them together; a call that arrives past the 32nd goes straight
+through. When fewer than 32 arrive, it releases them 5 s after the first, and `T31` fails, saying
+how many were held at once. Each answer says whether that call was held, whether the barrier was
+full when it released, and how long the API held it.
 
-- An abandoned request does not keep its slot until the service answers. When the app stops waiting
-  (`T30`'s 10 s attempt timeout), `DevServerHttpRelayClient` sends a cancel frame, ahead of any
-  later request on the connection. The add-in's `HttpRelayForwarder.Cancel` cancels the request's
-  call to the service, and `ForwardAsync` frees the slot in its `finally` as that call ends, without
-  an answer. `T30` ends only once the API saw the abort, which that same cancellation causes.
-- What is left is timing, not a held slot: the cancel frame is sent best effort after the app's
-  call has already failed, and the slot is freed asynchronously after the cancellation, while the
-  dev server goes on to the next frames. All 40 calls must also reach the dev server within the
-  4 s the 32 answered ones take. One run of an earlier version on a loaded machine got 31 answers and 9
-  refusals, with no other request of the app in flight, which the exact count failed on; the peak
-  does not depend on it. A 3 s pause before `T31` was tried and is not kept, since the code gives
-  no reason for it.
-- On a machine with a load average of 95 to 211 on 8 cores, the API answered the 32 calls in about
-  4 s but the answers took 13 to 26 s to reach the app, after the client's 10 s attempt timeout.
-  Nothing in the test absorbs that; a CI agent of its own is not expected to be that loaded.
+- On the relayed head, the relay's 32 slots are all taken by calls held at the barrier, so the
+  other 8 are refused at once with the relay's message ("already relays 32"). The check asks for
+  exactly that: 32 answered, all of them held at a full barrier, none past it, 8 refused, no other
+  failure. A relay with fewer slots never fills the barrier and fails it; a relay with more answers
+  more than 32 and refuses fewer than 8.
+- On the desktop head, with no relay, the barrier fills with 32 calls and the other 8 pass straight
+  through: all 40 answered, none refused.
+- What no longer depends on timing: when each call reaches the API, up to the 5 s hold, and how
+  many are answered, which an exact count of an earlier version (32 answered, 8 refused, with a 4 s
+  delay) and a peak of calls at once after it both did. A run on a loaded machine had got 31
+  answers and 9 refusals; another, at a load average of 95 to 211, got answers 13 to 26 s late.
+- What is still assumed: the 32 calls reach the API within 5 s of the first; the 8 others reach the
+  dev server within 1 s of the 32nd reaching the API, which they were sent with; each call's answer
+  comes back within the client's 10 s attempt timeout, which the 5 s hold leaves room for; and no
+  slot of the relay is still taken when `T31` starts. `T30`'s abandoned call frees its slot as its
+  call to the service is cancelled (`HttpRelayForwarder.Cancel`, then the `finally` of
+  `ForwardAsync`), and `T30` ends only once the API saw that abort; a slot freed later than that
+  would fill the barrier with 31 and fail the check. The 31 answers of the loaded run above fit
+  that case, which the check now reports as such rather than as a count. A pause before `T31` was
+  tried and is not kept.
 
 **Watching the app on the emulator.** Every wait while the app should run also checks, through
 adb, that the emulator still answers (`adb get-state`), and that the app's process, once its start
@@ -1348,9 +1352,9 @@ a value left in a developer's shell does not reach the AppHost. The probe runs `
 or `true`.
 
 **What the run had.** `summary.txt` ends with the machine's cores, load average and memory, and the
-emulator's cores and memory, as the battery starts; a call of `T31` or a transfer of `T46` that took
-over half the client's 10 s attempt timeout is reported as a warning, which shows a loaded agent
-before the checks fail.
+emulator's cores and memory, as the battery starts; a call of `T31` whose time beyond the API's
+hold, or a transfer of `T46`, took over half the client's 10 s attempt timeout is reported as a
+warning, which shows a loaded agent before the checks fail.
 
 **The CI job.** `build/ci/stage-aspire-e2e-android.yml`, on `ubuntu-24.04` with KVM, through
 `build/test-scripts/aspire-e2e-android.sh`: the app builds with the agent's Android SDK, installed
@@ -1358,7 +1362,14 @@ by `uno-check`, and the emulator and its system image (API 34, x86_64, 2 cores a
 an SDK of their own. Provisioning, creating the AVD (checked with `emulator -list-avds`), booting
 and stopping the emulator are `build/test-scripts/android-emulator.sh`'s, which the runtime-test
 lanes source too: a failure there exits with 3 and an error on the run, saying whether the emulator
-died or did not boot in time, with the last 200 lines of its log. The boot's own `logcat` is saved
+died or did not boot in time, with the last 200 lines of its log. The helper's process id is the
+emulator's own (its subshell execs it), and the Aspire wrapper starts it in a session of its own
+(`setsid`, which execs it in turn), so an emulator that acknowledges `emu kill` but does not exit
+is killed after 30 s, with its process group. The helper sets no limit on `sdkmanager` by default,
+which the runtime-test lanes keep; the wrapper gives it 20 minutes, and the download of the
+command-line tools 3 attempts of 3 minutes. The emulator refuses an SDK folder without `platform-tools`
+and runs the `adb` it finds there, so the wrapper links the agent's `platform-tools` into the
+emulator's SDK rather than installing a second `adb`. The boot's own `logcat` is saved
 before the test clears the log. The steps both Aspire jobs run before their test (the output folder
 created first, the .NET SDK, the canary update, the packages, the Aspire CLI with `aspire setup` in
 the retried install step) are `build/ci/templates/aspire-e2e-prerequisites.yml`'s, which holds the
@@ -1369,12 +1380,15 @@ MSBuild node or compiler server (`MSBUILDDISABLENODEREUSE`, `UseSharedCompilatio
 - The step runs the wrapper under `exec`, and the wrapper runs the script in the background and
   passes TERM and INT on to it, so a cancelled job still stops the AppHost and writes the summary,
   and the wrapper's exit trap still stops the emulator. The script writes `summary.txt` as soon as
-  it is interrupted, before its clean-up. The job gives that 4 minutes before the agent's second
-  signal (`PROCESS_SIGINT_TIMEOUT`, `PROCESS_SIGTERM_TIMEOUT`, read by the Bash task's handler)
-  and 6 before it ends the job (`cancelTimeoutInMinutes`).
-- The script's time limit is 45 minutes (60 nightly), the job's 120 (150): up to about 35 minutes
-  go to `uno-check` and the emulator before the script, and the watchdog takes 3 more, which leaves
-  over 15 minutes for the logs.
+  it is interrupted, before its clean-up. The job gives the step 4 minutes before the agent's
+  second signal and 1 more before it kills it (`PROCESS_SIGINT_TIMEOUT`, `PROCESS_SIGTERM_TIMEOUT`,
+  pipeline variables the agent reads as knobs), which covers the script's clean-up (up to about 3
+  minutes) and the emulator's stop (up to about 1), and 8 before it ends the job
+  (`cancelTimeoutInMinutes`), which leaves about 3 for publishing the logs.
+- The budget at each limit: the command-line tools' download about 9.5 minutes, `sdkmanager` 20, the
+  boot 10, the script's time limit 45 (60 nightly) and its watchdog's 3, the emulator's stop 1:
+  88.5 minutes (103.5), which leaves 31.5 (46.5) of the job's 120 (150) for the steps before the
+  wrapper, `uno-check` with the Android SDK first, and the logs.
 - In `.azure-pipelines.yml`, the stage `Aspire_E2E_Android` runs on the same changes as the
   desktop stage (`aspireChanges`: the Aspire, Http and Hosting packages, the sample, the script or
   the stages) and on every build that is not a pull request. An emulator is half an hour of an
@@ -1382,9 +1396,17 @@ MSBuild node or compiler server (`MSBUILDDISABLENODEREUSE`, `UseSharedCompilatio
   run on purpose: the run of each merge names the commit that broke the test.
 - `build/ci/aspire-e2e-nightly.yml` is a pipeline of its own, scheduled daily on `main` even with no
   new commit. It builds and signs no package: it runs the same job with `--nightly` against the
-  `NuGet_Packages` artifact of the latest successful run of the `uno.extensions` pipeline on `main`
-  (definition 112), shows which run and commit that is, and warns when that commit is not the one
-  it checked out. It runs only once it is registered in Azure DevOps.
+  `NuGet_Packages` artifact of the latest run of the `uno.extensions` pipeline on `main`
+  (definition 112) tagged `nuget-packages-published`. The Packages job of that pipeline adds the
+  tag as its last step, on a build that is not a pull request, once its packages were built,
+  tested and published (`stage-build-packages.yml`); the download takes failed and partially
+  succeeded runs too, so a red stage elsewhere in a run does not decide which packages the nightly
+  tests, and a run that built no packages (documentation only) has no tag. The nightly fails when
+  that run finished over 7 days ago, naming the run, its date and its commit: `main` has then
+  published no packages for a week. A run that cannot be read is a warning; packages built from
+  another commit than the one checked out are an information line, since that is most nights. It
+  runs only once it is registered in Azure DevOps, and finds packages only once a run of `main` has
+  added the tag.
 
 **Aspire versions.** As for the desktop head: Aspire 17.0.0 for the AppHost and the CLI, with the
 AppHost package built against 13.6.5. No run covers an AppHost on 13.6.5.
