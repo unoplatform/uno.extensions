@@ -62,13 +62,17 @@ jobs:
       # without them and warns UNOASPIRE102 (doc/Learn/Aspire/HowTo-Aspire.md). uno-check 1.34.1, which the other lanes pin
       # (templates/dotnet-install-uno-check.yml), installs 36.0.0-rc.2 for the SDK 10.0.101, so this job alone moves the
       # Android manifest to the version of the runs on developer machines. Loose manifests: uno-check installs that way.
+      # The job's own SDK by its full path: the SDK installs a workload only where it can write, which a `dotnet` found on
+      # the agent's PATH may not be (run 253762: "Inadequate permissions").
       - bash: |
           set -euo pipefail
+          dotnet="${DOTNET_ROOT}/dotnet"
+          echo "dotnet on the PATH: $(command -v dotnet || echo none); the job's: ${dotnet}"
           rollback="$(Agent.TempDirectory)/aspire-e2e-android-workload.json"
           printf '{ "microsoft.net.sdk.android": "%s" }\n' "${ANDROID_WORKLOAD_MANIFEST}" > "${rollback}"
-          dotnet workload config --update-mode manifests
-          dotnet workload update --from-rollback-file "${rollback}" --source https://api.nuget.org/v3/index.json
-          dotnet workload list
+          "${dotnet}" workload config --update-mode manifests
+          "${dotnet}" workload update --from-rollback-file "${rollback}" --source https://api.nuget.org/v3/index.json
+          "${dotnet}" workload list
         displayName: 'Update the Android workload'
         retryCountOnTaskFailure: 2
         env:
