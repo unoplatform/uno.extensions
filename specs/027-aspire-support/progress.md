@@ -267,6 +267,8 @@ Issue [unoplatform/uno.extensions#3342](https://github.com/unoplatform/uno.exten
   - [ ] A notification subscription for its failed runs, to whoever owns the Aspire packages: a scheduled run that fails tells no pull request author.
 - [ ] First pipeline runs: Linux with KVM, the emulator the wrapper provisions, the agent's Android SDK and workload, timings, a cancelled run.
   - Run 253761 (pull request #3347): every runtime-test lane passed with the shared emulator helper, and so did the desktop end-to-end stage with the shared prerequisites. The Android stage failed: `uno-check` 1.34.1 installs the Android workload `36.0.0-rc.2.332`, which built the app without the AppHost's values (`UNOASPIRE102`), so the app called no address it knew; with that workload `dotnet run` also returned once the app started, and the head ended. The job now moves the Android manifest to 36.1.135, and the script fails at once on `UNOASPIRE102`.
+  - Runs 253762 and 253764: the workload update failed with "Inadequate permissions": `uno-check` leaves the job's SDK folder `metadata` owned by root, and the job runs as the agent user. The step now takes ownership of the job's own SDK folder when it cannot write there.
+  - Run 253770: the Android stage passed with the 36.1.135 workload, all 12 checks in 450 s; the battery passed 40 of 40, and `T31` answered 32 from a full barrier and refused 8. The desktop stage and every runtime-test lane passed too, after one retry of `Packages` for the flaky MVUX selection tests.
 
 | Check of the issue | State | Why |
 | --- | --- | --- |
