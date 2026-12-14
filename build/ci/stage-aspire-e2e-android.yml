@@ -62,12 +62,21 @@ jobs:
       # without them and warns UNOASPIRE102 (doc/Learn/Aspire/HowTo-Aspire.md). uno-check 1.34.1, which the other lanes pin
       # (templates/dotnet-install-uno-check.yml), installs 36.0.0-rc.2 for the SDK 10.0.101, so this job alone moves the
       # Android manifest to the version of the runs on developer machines. Loose manifests: uno-check installs that way.
-      # The job's own SDK by its full path: the SDK installs a workload only where it can write, which a `dotnet` found on
-      # the agent's PATH may not be (run 253762: "Inadequate permissions").
+      # The SDK installs a workload only if it can create a file in its metadata folder; runs 253762 and 253764 could not
+      # ("Inadequate permissions"), with the job's own SDK first on the PATH. The step shows who owns what it cannot
+      # write, and makes the job's own SDK folder the agent user's, and writable, before it updates.
       - bash: |
           set -euo pipefail
           dotnet="${DOTNET_ROOT}/dotnet"
-          echo "dotnet on the PATH: $(command -v dotnet || echo none); the job's: ${dotnet}"
+          echo "dotnet on the PATH: $(command -v dotnet || echo none); the job's: ${dotnet}; user: $(id -un)"
+          ls -ld "${DOTNET_ROOT}" "${DOTNET_ROOT}/metadata" "${DOTNET_ROOT}/metadata/workloads" 2>&1 || true
+          if ! { mkdir -p "${DOTNET_ROOT}/metadata" && touch "${DOTNET_ROOT}/metadata/.aspire-e2e-write-test"; } 2>/dev/null; then
+            echo "Not writable by $(id -un); owned by others:"
+            find "${DOTNET_ROOT}/metadata" ! -user "$(id -un)" 2>/dev/null | head -20 || true
+            sudo chown -R "$(id -un)" "${DOTNET_ROOT}"
+            chmod -R u+w "${DOTNET_ROOT}"
+          fi
+          rm -f "${DOTNET_ROOT}/metadata/.aspire-e2e-write-test"
           rollback="$(Agent.TempDirectory)/aspire-e2e-android-workload.json"
           printf '{ "microsoft.net.sdk.android": "%s" }\n' "${ANDROID_WORKLOAD_MANIFEST}" > "${rollback}"
           "${dotnet}" workload config --update-mode manifests
