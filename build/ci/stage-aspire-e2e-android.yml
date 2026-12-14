@@ -58,6 +58,22 @@ jobs:
           # The .NET 10 SDK, the Android workload and the agent's Android SDK the app builds with.
           DotnetInstall: uno-check-android
 
+      # An Android app gets the AppHost's values only from the Android workload 36.1.118 or later; an older one builds the app
+      # without them and warns UNOASPIRE102 (doc/Learn/Aspire/HowTo-Aspire.md). uno-check 1.34.1, which the other lanes pin
+      # (templates/dotnet-install-uno-check.yml), installs 36.0.0-rc.2 for the SDK 10.0.101, so this job alone moves the
+      # Android manifest to the version of the runs on developer machines. Loose manifests: uno-check installs that way.
+      - bash: |
+          set -euo pipefail
+          rollback="$(Agent.TempDirectory)/aspire-e2e-android-workload.json"
+          printf '{ "microsoft.net.sdk.android": "%s" }\n' "${ANDROID_WORKLOAD_MANIFEST}" > "${rollback}"
+          dotnet workload config --update-mode manifests
+          dotnet workload update --from-rollback-file "${rollback}" --source https://api.nuget.org/v3/index.json
+          dotnet workload list
+        displayName: 'Update the Android workload'
+        retryCountOnTaskFailure: 2
+        env:
+          ANDROID_WORKLOAD_MANIFEST: 36.1.135/10.0.100
+
       # See stage-runtime-tests-android.yml: without it the emulator falls back to a software CPU, ten times slower.
       - bash: |
           if [ -e /dev/kvm ]; then

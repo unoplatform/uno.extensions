@@ -884,6 +884,11 @@ class Run:
 
     def head_must_run(self):
         self.dependencies_must_run()
+        # The app was built without the AppHost's values, so it can only call addresses it does not have: say why at once.
+        unwritten = re.search(r"warning UNOASPIRE102:[^\n]*", self.head_log())
+        if unwritten:
+            raise Failure(f"the head built the app without the AppHost's values (resources/{self.head['resource']}.log): "
+                          f"{unwritten.group(0)}")
         self.app_must_run()
         # Before the head's state: the app writes the line, then ends, and the line reaches the log after the state changed.
         failure = self.app_failure()

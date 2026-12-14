@@ -266,6 +266,7 @@ Issue [unoplatform/uno.extensions#3342](https://github.com/unoplatform/uno.exten
   - [ ] A run of definition 112 on `main` with the tagging step merged: until one has added the tag, the nightly finds no run to download from and fails.
   - [ ] A notification subscription for its failed runs, to whoever owns the Aspire packages: a scheduled run that fails tells no pull request author.
 - [ ] First pipeline runs: Linux with KVM, the emulator the wrapper provisions, the agent's Android SDK and workload, timings, a cancelled run.
+  - Run 253761 (pull request #3347): every runtime-test lane passed with the shared emulator helper, and so did the desktop end-to-end stage with the shared prerequisites. The Android stage failed: `uno-check` 1.34.1 installs the Android workload `36.0.0-rc.2.332`, which built the app without the AppHost's values (`UNOASPIRE102`), so the app called no address it knew; with that workload `dotnet run` also returned once the app started, and the head ended. The job now moves the Android manifest to 36.1.135, and the script fails at once on `UNOASPIRE102`.
 
 | Check of the issue | State | Why |
 | --- | --- | --- |

@@ -1358,7 +1358,9 @@ warning, which shows a loaded agent before the checks fail.
 
 **The CI job.** `build/ci/stage-aspire-e2e-android.yml`, on `ubuntu-24.04` with KVM, through
 `build/test-scripts/aspire-e2e-android.sh`: the app builds with the agent's Android SDK, installed
-by `uno-check`, and the emulator and its system image (API 34, x86_64, 2 cores and 2048 MB) go into
+by `uno-check`, and the Android workload 36.1.135, to which the job moves the `36.0.0-rc.2` that
+`uno-check` 1.34.1 installs for the other lanes: an older workload than 36.1.118 builds the app
+without the AppHost's values (`UNOASPIRE102`), which the script reports at once. The emulator and its system image (API 34, x86_64, 2 cores and 2048 MB) go into
 an SDK of their own. Provisioning, creating the AVD (checked with `emulator -list-avds`), booting
 and stopping the emulator are `build/test-scripts/android-emulator.sh`'s, which the runtime-test
 lanes source too: a failure there exits with 3 and an error on the run, saying whether the emulator
