@@ -22,6 +22,12 @@ public static class UnoProjectBuilderExtensions
 	private const string DevicePropertyPrefix = "-p:Device=";
 	private const string DeviceNamePropertyPrefix = "-p:_DeviceName=:v2:udid=";
 
+	// With no output path and no terminal, mlaunch reads the app through simctl launch --console, whose FIFO froze the app
+	// on a log entry over 8 KB; with one, it relays a pty. Only the internal names: newer SDKs copy a StandardOutputPath or
+	// StandardErrorPath the app or AppHost sets over them, and a later -p: wins. See spec 027, iOS simulator.
+	private static readonly string[] AppOutputArguments =
+		["-p:_MlaunchStandardOutputPath=/dev/stdout", "-p:_MlaunchStandardErrorPath=/dev/stderr"];
+
 	/// <summary>
 	/// Adds the project of an Uno Platform app. It starts nothing until a head is added, for example with <see cref="AddDesktop"/>.
 	/// </summary>
@@ -280,6 +286,11 @@ public static class UnoProjectBuilderExtensions
 				{
 					context.Args.Add($"{DevicePropertyPrefix}{udid}");
 					context.Args.Add($"{DeviceNamePropertyPrefix}{udid}");
+				}
+
+				foreach (var argument in AppOutputArguments)
+				{
+					context.Args.Add(argument);
 				}
 			})
 			.OnResourceStopped((head, @event, cancellationToken) =>

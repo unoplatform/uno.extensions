@@ -28,11 +28,70 @@ public class Given_iOSSimulatorHead
 
 		ios.Resource.Name.Should().Be("app-ios");
 		var result = await ExecutionConfiguration.ResolveAsync(builder, ios.Resource);
-		result.Arguments.Select(argument => argument.Value).Should()
-			.Equal("run", "--project", _solution.ProjectPath, "-f", TestSolution.IOSTargetFramework, "--no-build", "--no-launch-profile", $"-p:Device={Udid}", $"-p:_DeviceName=:v2:udid={Udid}");
+		string[] expected =
+		[
+			"run", "--project", _solution.ProjectPath, "-f", TestSolution.IOSTargetFramework, "--no-build", "--no-launch-profile",
+			$"-p:Device={Udid}", $"-p:_DeviceName=:v2:udid={Udid}",
+			.. AppOutputArguments,
+		];
+		result.Arguments.Select(argument => argument.Value).Should().Equal(expected);
 		result.EnvironmentVariables.Should().NotContainKey("OTEL_EXPORTER_OTLP_ENDPOINT");
 		ios.Resource.Annotations.OfType<ExplicitStartupAnnotation>().Should().ContainSingle();
 		ios.Resource.Annotations.OfType<ManifestPublishingCallbackAnnotation>().Should().Equal(ManifestPublishingCallbackAnnotation.Ignore);
+	}
+
+	// Without them, mlaunch reads the app's output through simctl's console, where an entry over 8 KB freezes the app.
+	private static readonly string[] AppOutputArguments =
+	[
+		"-p:_MlaunchStandardOutputPath=/dev/stdout",
+		"-p:_MlaunchStandardErrorPath=/dev/stderr",
+	];
+
+	[TestMethod]
+	public async Task When_NoSimulatorIsSelectedYet_Then_TheAppOutputPathsAreStillSet()
+	{
+		var builder = _solution.CreateBuilder();
+		var ios = _solution.AddiOSSimulator(builder);
+
+		var result = await ExecutionConfiguration.ResolveAsync(builder, ios.Resource);
+
+		result.Arguments.Select(argument => argument.Value).Should().ContainInOrder(AppOutputArguments);
+	}
+
+	// From 27.2, the iOS SDK copies StandardOutputPath and StandardErrorPath, wherever the app or the AppHost sets them, over the
+	// internal names inside its target, where they win over a -p: value. The head sets neither public name, so the user's
+	// is the only one.
+	[TestMethod]
+	[DataRow("-p:StandardErrorPath=app.log")]
+	[DataRow("-p:StandardOutputPath=app.log")]
+	public async Task When_TheAppHostSetsAPublicOutputPath_Then_TheHeadSetsNoValueForIt(string userArgument)
+	{
+		var builder = _solution.CreateBuilder();
+		var ios = _solution.AddiOSSimulator(builder).WithArgs(userArgument);
+		ios.Resource.SelectedDevice = Udid;
+
+		var arguments = (await ExecutionConfiguration.ResolveAsync(builder, ios.Resource)).Arguments.Select(argument => argument.Value).ToList();
+
+		var userProperty = userArgument[..userArgument.IndexOf('=')];
+		arguments.Where(argument => argument.StartsWith(userProperty + "=", StringComparison.Ordinal)).Should().Equal(userArgument);
+	}
+
+	// dotnet run keeps the last value given to a property.
+	[TestMethod]
+	[DataRow("-p:_MlaunchStandardErrorPath=app.log", "-p:_MlaunchStandardErrorPath=/dev/stderr")]
+	[DataRow("-p:_MlaunchStandardOutputPath=app.log", "-p:_MlaunchStandardOutputPath=/dev/stdout")]
+	public async Task When_TheAppHostSetsAnInternalOutputPath_Then_ItComesAfterTheHeadsDefault(string userArgument, string headDefault)
+	{
+		var builder = _solution.CreateBuilder();
+		var ios = _solution.AddiOSSimulator(builder).WithArgs(userArgument);
+		ios.Resource.SelectedDevice = Udid;
+
+		// Resolved at each start of the head.
+		await ExecutionConfiguration.ResolveAsync(builder, ios.Resource);
+		var arguments = (await ExecutionConfiguration.ResolveAsync(builder, ios.Resource)).Arguments.Select(argument => argument.Value).ToList();
+
+		var userProperty = userArgument[..userArgument.IndexOf('=')];
+		arguments.Where(argument => argument.StartsWith(userProperty + "=", StringComparison.Ordinal)).Should().Equal(headDefault, userArgument);
 	}
 
 	private const string OtherUdid = "0B6C4E8A-5A1D-4F2E-9F3D-2C7B1E0A6D45";
