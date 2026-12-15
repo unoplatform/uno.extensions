@@ -99,9 +99,10 @@ VALUES_ITEM = "_UnoAspireEnvironment"
 # The relay's refusal of an app whose lease is gone: HttpRelayForwarder.SendAsync,
 # src/Uno.Extensions.Aspire.DevServer/HttpRelayForwarder.cs.
 LEASE_REFUSED = "lease is missing or expired"
-# The app's failures when the dev server is gone, both naming it: DevServerHttpRelayClient's NotConnected and
-# ConnectionLost, src/Uno.Extensions.Aspire/DevServerHttpRelayClient.cs.
-NAMES_THE_DEV_SERVER = "dev server"
+# The app's two failures when the dev server is gone: DevServerHttpRelayClient's NotConnected and ConnectionLost,
+# src/Uno.Extensions.Aspire/DevServerHttpRelayClient.cs. The relay's time limit and the dev server's refusals name the
+# dev server too, and are not among them.
+DEV_SERVER_GONE = ("is not connected", "closed before its answer arrived")
 
 # The host names a relayed app must never get, besides this machine's own addresses (see host_addresses()).
 HOST_ADDRESSES = ("localhost", "127.0.0.1", "[::1]", "10.0.2.2")
@@ -1330,7 +1331,7 @@ class Run:
         for loss in rounds:
             failures = loss["beforeRecovery"] + loss["afterRecovery"]
             for failure in failures:
-                documented = failure["type"] == "HttpRequestException" and NAMES_THE_DEV_SERVER in failure["message"]
+                documented = failure["type"] == "HttpRequestException" and any(text in failure["message"] for text in DEV_SERVER_GONE)
                 if not documented or failure["seconds"] >= LOSS_BEAT_LIMIT:
                     problems.append(f"round {loss['round']}, beat {failure['n']}: {failure['type']} after {failure['seconds']} s: {failure['message']}")
             if loss["unparsed"]:
@@ -1354,7 +1355,7 @@ class Run:
             issue("warning", message)
         if problems:
             raise Failure("; ".join(problems[:6]) + f" ({len(problems)} in all; see loss.json)")
-        return (f"every failed beat an HttpRequestException naming the dev server, in under {LOSS_BEAT_LIMIT} s; {len(lost)} "
+        return (f"every failed beat an HttpRequestException saying the dev server is gone, in under {LOSS_BEAT_LIMIT} s; {len(lost)} "
                 f"failed although the API received them: {'; '.join(summaries)}")
 
     def loss_round(self, number, process, rounds):
