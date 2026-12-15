@@ -758,7 +758,10 @@ class Run:
         if retries:
             raise Failure(f"{len(retries)} calls of the app needed another attempt: " + " / ".join(retries[:5]))
         # The log is forwarded with a delay; the API has every heartbeat failure the app reported.
-        beats = ((self.try_state() or {}).get("heartbeats") or {}).get(self.head["report"]) or {}
+        state = self.try_state()
+        if state is None:
+            raise Failure("the API's state could not be read: the app's heartbeats are not checked")
+        beats = (state.get("heartbeats") or {}).get(self.head["report"]) or {}
         if beats.get("allFailures"):
             raise Failure(f"{len(beats['allFailures'])} heartbeats of the app failed: {beats['allFailures'][:5]}")
         return "the first call, the report and the heartbeats so far got through the first time"
@@ -987,8 +990,8 @@ class Run:
         log("\n".join(lines))
         try:
             (self.output / "summary.txt").write_text("\n".join(lines) + "\n")
-        except OSError as problem:
-            log(f"summary.txt was not written: {problem}")
+        except OSError as error:
+            log(f"summary.txt was not written: {error}")
         if failed:
             for name in ("apphost.log", f"resources/{self.head['resource']}.log", f"resources/{DEV_SERVER_RESOURCE}.log",
                          f"resources/{API_RESOURCE}.log"):
