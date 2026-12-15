@@ -82,7 +82,7 @@ steps:
         set -uo pipefail
         # The project's id, not its name, which has a space.
         url="$(System.CollectionUri)$(System.TeamProjectId)/_apis/build/builds/${PACKAGES_RUN}?api-version=7.1"
-        if ! run="$(curl -fsS --retry 3 --max-time 60 -H "Authorization: Bearer ${SYSTEM_ACCESSTOKEN}" "${url}")"; then
+        if ! run="$(curl -fsS --retry 3 --retry-all-errors --max-time 60 -H "Authorization: Bearer ${SYSTEM_ACCESSTOKEN}" "${url}")"; then
           echo "##vso[task.logissue type=error]Run ${PACKAGES_RUN}, the one the packages come from, could not be read: their age cannot be checked."
           exit 1
         fi
@@ -95,8 +95,8 @@ steps:
             # Seven decimals of a second, which strptime does not read: to the second is enough.
             finished = datetime.datetime.strptime(run["finishTime"][:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc)
         except (ValueError, KeyError, TypeError) as problem:
-            print(f"##vso[task.logissue type=warning]Run {run_id}, the one the packages come from, could not be read ({problem!r}): their age is not checked.")
-            sys.exit(0)
+            print(f"##vso[task.logissue type=error]Run {run_id}, the one the packages come from, could not be read ({problem!r}): their age cannot be checked.")
+            sys.exit(1)
         age = datetime.datetime.now(datetime.timezone.utc) - finished
         print(f"Packages of run {run_id} on main, which built {commit} and finished {finished:%Y-%m-%d %H:%M}Z, {age.days} days ago; this run checked out {checked_out}.")
         if commit != checked_out:

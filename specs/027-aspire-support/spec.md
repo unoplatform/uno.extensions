@@ -1392,8 +1392,7 @@ MSBuild node or compiler server (`MSBUILDDISABLENODEREUSE`, `UseSharedCompilatio
   88.5 minutes (103.5), which leaves 31.5 (46.5) of the job's 120 (150) for the steps before the
   wrapper, `uno-check` with the Android SDK first, and the logs.
 - In `.azure-pipelines.yml`, the stage `Aspire_E2E_Android` runs on the same changes as the
-  desktop stage (`aspireChanges`: the Aspire, Http and Hosting packages, the sample, the script or
-  the stages) and on every build that is not a pull request. An emulator is half an hour of an
+  desktop stage (`aspireChanges`) and on every build that is not a pull request. An emulator is half an hour of an
   agent, which pull requests that do not touch Aspire do not pay. On `main` it overlaps the nightly
   run on purpose: the run of each merge names the commit that broke the test.
 - `build/ci/aspire-e2e-nightly.yml` is a pipeline of its own, scheduled daily on `main` even with no
@@ -1405,7 +1404,7 @@ MSBuild node or compiler server (`MSBUILDDISABLENODEREUSE`, `UseSharedCompilatio
   succeeded runs too, so a red stage elsewhere in a run does not decide which packages the nightly
   tests, and a run that built no packages (documentation only) has no tag. The nightly fails when
   that run finished over 7 days ago, naming the run, its date and its commit: `main` has then
-  published no packages for a week. A run that cannot be read is a warning; packages built from
+  published no packages for a week. A run that cannot be read fails it too; packages built from
   another commit than the one checked out are an information line, since that is most nights. It
   runs only once it is registered in Azure DevOps, and finds packages only once a run of `main` has
   added the tag.
