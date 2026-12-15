@@ -144,6 +144,27 @@ public class Given_DevServerHttpHandler
 		_devServer.Requests.Should().ContainSingle();
 	}
 
+	// The price of the rule above: a connection really lost during the send is not seen, and the request ends on a timeout.
+	[TestMethod]
+	public async Task When_TheConnectionIsLostDuringTheSend_Then_TheRequestEndsOnTheDeadline()
+	{
+		DevServerHttpRelayClient? relay = null;
+		relay = new DevServerHttpRelayClient(
+			(_, _, _, _, _, _) =>
+			{
+				relay!.Disconnected();
+				return Task.FromResult(true);
+			},
+			_ => Task.CompletedTask,
+			requestTimeout: TimeSpan.FromMilliseconds(50));
+		using var invoker = new HttpMessageInvoker(new DevServerHttpHandler(relay, RelayId, TimeSpan.FromSeconds(1), TimeSpan.Zero) { InnerHandler = _network });
+		using var request = new HttpRequestMessage(HttpMethod.Get, Placeholder);
+
+		var sending = () => invoker.SendAsync(request, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+		(await sending.Should().ThrowAsync<HttpRequestException>()).WithMessage("*Timed out*dev server HTTP relay*");
+	}
+
 	[TestMethod]
 	public async Task When_TheRequestIsCancelled_Then_TheDevServerIsTold()
 	{
@@ -225,14 +246,7 @@ public class Given_DevServerHttpHandler
 
 		var sending = invoker.SendAsync(request, CancellationToken.None);
 		await _devServer.WaitForRequestAsync();
-
-		// Until the send has returned, a disconnect does not count against the request.
-		using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-		while (!sending.IsCompleted)
-		{
-			_devServer.Client.Disconnected();
-			await Task.Delay(5, limit.Token);
-		}
+		_devServer.Client.Disconnected();
 
 		(await FluentActions.Awaiting(() => sending).Should().ThrowAsync<HttpRequestException>()).WithMessage("*connection*closed*");
 	}

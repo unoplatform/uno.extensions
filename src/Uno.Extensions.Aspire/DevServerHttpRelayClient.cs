@@ -143,8 +143,8 @@ internal sealed class DevServerHttpRelayClient(
 				return false;
 			}
 
-			// Only now: the send that finds the connection closed makes the client reconnect, and a disconnect reported
-			// during a send is about the connection before. See unoplatform/uno.extensions#3348.
+			// Only now: a disconnect reported during a send is taken as the loss of the connection before the one the
+			// request went out on. See unoplatform/uno.extensions#3348.
 			pending.MarkSent();
 			return true;
 		}
@@ -186,7 +186,6 @@ internal sealed class DevServerHttpRelayClient(
 		private bool _isSent;
 		private bool _stopped;
 
-
 		internal Task<HttpRelayResponseFrame> Answer => _answer.Task;
 
 		internal void MarkSent()
@@ -207,13 +206,7 @@ internal sealed class DevServerHttpRelayClient(
 			}
 		}
 
-		internal void Complete(HttpRelayResponseFrame response)
-		{
-			lock (_gate)
-			{
-				_answer.TrySetResult(response);
-			}
-		}
+		internal void Complete(HttpRelayResponseFrame response) => _answer.TrySetResult(response);
 
 		internal void FailIfSent(Exception exception)
 		{

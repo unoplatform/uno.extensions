@@ -37,7 +37,8 @@ public static class DevServerHttpRelay
 	/// </summary>
 	/// <param name="sendRequest">
 	/// Sends the relay id the Aspire AppHost gave the head, the id of the request, its method, the placeholder address it was
-	/// made to, its headers by name and its body, if any. Returns <c>false</c> when the dev server is not connected.
+	/// made to, its headers by name and its body, if any. Returns <c>false</c> when the dev server is not connected, and
+	/// <c>true</c> only once the request is written: from then on <see cref="OnDisconnected"/> fails it.
 	/// </param>
 	/// <param name="sendCancel">Tells the dev server that the request with this id is no longer waited for.</param>
 	[Experimental(ExperimentalId)]
@@ -58,7 +59,8 @@ public static class DevServerHttpRelay
 	public static void OnResponse(string content) => Current?.Receive(content);
 
 	/// <summary>
-	/// Fails the requests that wait for an answer: the dev server connection that carried them is gone.
+	/// Fails the requests that wait for an answer: the dev server connection that carried them is gone. A request whose
+	/// send has not returned yet is not failed: it goes out on the next connection.
 	/// </summary>
 	[Experimental(ExperimentalId)]
 	public static void OnDisconnected() => Current?.Disconnected();
