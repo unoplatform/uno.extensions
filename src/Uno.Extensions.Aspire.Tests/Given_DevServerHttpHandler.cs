@@ -128,6 +128,22 @@ public class Given_DevServerHttpHandler
 		_devServer.Requests.Should().ContainSingle();
 	}
 
+	// The send that finds the connection closed makes the client reconnect, and the client says so before it connects: that
+	// notice is about the connection before, not the one the request goes out on. See unoplatform/uno.extensions#3348.
+	[TestMethod]
+	public async Task When_TheClientReconnectsDuringTheSend_Then_TheRequestIsAnswered()
+	{
+		_devServer.DuringASend = _devServer.Client.Disconnected;
+		_devServer.Answer = _ => FakeRelayConnection.Ok(201);
+		using var invoker = CreateInvoker();
+		using var request = new HttpRequestMessage(HttpMethod.Post, Placeholder + "/items") { Content = new StringContent("x") };
+
+		using var response = await invoker.SendAsync(request, CancellationToken.None);
+
+		response.StatusCode.Should().Be(HttpStatusCode.Created);
+		_devServer.Requests.Should().ContainSingle();
+	}
+
 	[TestMethod]
 	public async Task When_TheRequestIsCancelled_Then_TheDevServerIsTold()
 	{
@@ -209,7 +225,14 @@ public class Given_DevServerHttpHandler
 
 		var sending = invoker.SendAsync(request, CancellationToken.None);
 		await _devServer.WaitForRequestAsync();
-		_devServer.Client.Disconnected();
+
+		// Until the send has returned, a disconnect does not count against the request.
+		using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+		while (!sending.IsCompleted)
+		{
+			_devServer.Client.Disconnected();
+			await Task.Delay(5, limit.Token);
+		}
 
 		(await FluentActions.Awaiting(() => sending).Should().ThrowAsync<HttpRequestException>()).WithMessage("*connection*closed*");
 	}

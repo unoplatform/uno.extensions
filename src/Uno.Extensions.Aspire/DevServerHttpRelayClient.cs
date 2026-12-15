@@ -138,16 +138,15 @@ internal sealed class DevServerHttpRelayClient(
 		{
 			cancellationToken.ThrowIfCancellationRequested();
 			// Keep the gate until the write finishes, even if the caller has stopped waiting.
-			// The answer or disconnect may arrive before the write returns.
-			pending.MarkSent();
-			if (await send().ConfigureAwait(false))
+			if (!await send().ConfigureAwait(false))
 			{
-				return true;
+				return false;
 			}
 
-			// Nothing was sent: a connection that closed during the attempt must not fail the next one.
-			pending.MarkNotSent();
-			return false;
+			// Only now: the send that finds the connection closed makes the client reconnect, and a disconnect reported
+			// during a send is about the connection before. See unoplatform/uno.extensions#3348.
+			pending.MarkSent();
+			return true;
 		}
 		finally
 		{
@@ -183,41 +182,18 @@ internal sealed class DevServerHttpRelayClient(
 	private sealed class Pending
 	{
 		private readonly object _gate = new();
-		private TaskCompletionSource<HttpRelayResponseFrame> _answer = NewAnswer();
+		private readonly TaskCompletionSource<HttpRelayResponseFrame> _answer = NewAnswer();
 		private bool _isSent;
 		private bool _stopped;
 
 
-		internal Task<HttpRelayResponseFrame> Answer
-		{
-			get
-			{
-				lock (_gate)
-				{
-					return _answer.Task;
-				}
-			}
-		}
+		internal Task<HttpRelayResponseFrame> Answer => _answer.Task;
 
 		internal void MarkSent()
 		{
 			lock (_gate)
 			{
 				_isSent = !_stopped;
-			}
-		}
-
-		// An attempt that sent nothing leaves nothing to wait for: whatever ended it is not the answer of the next attempt.
-		internal void MarkNotSent()
-		{
-			lock (_gate)
-			{
-				_isSent = false;
-				if (_answer.Task.IsCompleted)
-				{
-					_ = _answer.Task.Exception; // A disconnect from an unsent attempt is not this request's error.
-					_answer = NewAnswer();
-				}
 			}
 		}
 
