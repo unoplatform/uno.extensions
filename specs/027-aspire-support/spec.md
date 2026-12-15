@@ -1145,7 +1145,7 @@ failed check fails the run.
 | --- | --- |
 | The sample builds against the packed packages | Every package of the folder is restored at the version under test. |
 | The battery of calls | The 34 checks `T00` to `T33` all ran and passed; none may be not applicable. See below. |
-| No call needed another attempt | The first call (`T00`), the report and the heartbeats got through the first time: on a head that calls the API on the same machine, a retry hides what would otherwise fail. |
+| No call needed another attempt | The first call (`T00`), the report and the heartbeats got through the first time: on a head that calls the API on the same machine, a retry hides what would otherwise fail. Read from the head's log once that check passed, and from the heartbeat failures the API recorded. |
 | What the app received | The app's own environment holds the API's two addresses, the three values of the AppHost unchanged, `OTEL_SERVICE_NAME` as the head's name, an OTLP endpoint, `DOTNET_ENVIRONMENT` as the AppHost set it, and no relay id. |
 | What is written into the app | Nothing: the desktop head has a process environment, so `obj/uno-aspire` has no values file. |
 | The head's log | The build's output and the app's console reach the head's log on the dashboard. |
@@ -1201,8 +1201,10 @@ worth what it would add while 17 is the version new apps get.
 **The stage.** `Aspire_E2E` depends on `Determine_Changes` and `Packages`, and downloads the
 `.nupkg` files of the `NuGet_Packages` artifact, so the test runs against the packages that would
 be published and nothing is built twice. It runs on every build that is not a pull request, and on
-a pull request that changes the Aspire, Http or Hosting packages, the sample, the script or the
-Aspire end-to-end stages (`aspireChanges` in `stage-determine-changes.yml`): it starts a real
+a pull request that changes the Aspire, Http or Hosting packages, the package versions
+(`src/Directory.Packages.props`), `global.json`, the sample, the script, the Aspire end-to-end
+stages or the templates their jobs run, or whose diff cannot be read (`aspireChanges` in
+`stage-determine-changes.yml`): it starts a real
 AppHost, which unrelated pull requests do not need. No publishing stage depends on it, so it does
 not gate publishing. The job runs on Linux: it installs the .NET SDK and the Aspire CLI of the
 template's `AspireCliVersion`, unpacks the CLI's bundle with `aspire setup` in the same retried
