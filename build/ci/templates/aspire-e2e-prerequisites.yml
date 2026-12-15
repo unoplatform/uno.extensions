@@ -77,14 +77,14 @@ steps:
     # Which run the packages come from, and whether it built the commit this run tests with: the sample and the script
     # are this checkout's, and a change to both the product and the test lands in the packages only once main's run of
     # that commit published them. Fails when that run finished over 7 days ago: main has then published no packages for
-    # a week, and the nightly would go on testing old ones. A run that cannot be read is a warning, not a failure.
+    # a week, and the nightly would go on testing old ones. A run that cannot be read fails too: the age is then unknown.
     - bash: |
         set -uo pipefail
         # The project's id, not its name, which has a space.
         url="$(System.CollectionUri)$(System.TeamProjectId)/_apis/build/builds/${PACKAGES_RUN}?api-version=7.1"
         if ! run="$(curl -fsS --retry 3 --max-time 60 -H "Authorization: Bearer ${SYSTEM_ACCESSTOKEN}" "${url}")"; then
-          echo "##vso[task.logissue type=warning]Run ${PACKAGES_RUN}, the one the packages come from, could not be read: their age is not checked."
-          exit 0
+          echo "##vso[task.logissue type=error]Run ${PACKAGES_RUN}, the one the packages come from, could not be read: their age cannot be checked."
+          exit 1
         fi
         RUN_JSON="${run}" MAX_DAYS=7 python3 - <<'PY'
         import datetime, json, os, sys
