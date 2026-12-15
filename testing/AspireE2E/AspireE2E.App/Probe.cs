@@ -361,7 +361,8 @@ namespace AspireE2E.App
 					Check((int)get.StatusCode == 503, $"GET status {(int)get.StatusCode}");
 				}
 
-				using (var post = await typed.PostAsync("/e2e/flaky", new StringContent("x")))
+				using var content = new StringContent("x");
+				using (var post = await typed.PostAsync("/e2e/flaky", content))
 				{
 					Check((int)post.StatusCode == 503, $"POST status {(int)post.StatusCode}");
 				}
@@ -546,7 +547,8 @@ namespace AspireE2E.App
 				using var none = await typed.PostAsync("/e2e/echo/empty", null);
 				var first = await EchoAsync(none);
 				Check(first.BodyLength == 0 && first.Method == "POST", "no content");
-				using var empty = await typed.PostAsync("/e2e/echo/empty", new StringContent("", Encoding.UTF8, "text/plain"));
+				using var content = new StringContent("", Encoding.UTF8, "text/plain");
+				using var empty = await typed.PostAsync("/e2e/echo/empty", content);
 				var second = await EchoAsync(empty);
 				Check(second.BodyLength == 0, "empty content");
 				return $"contentType of the empty content at the API: {second.ContentType ?? "(none)"}";
@@ -630,7 +632,8 @@ namespace AspireE2E.App
 				var watch = Stopwatch.StartNew();
 				try
 				{
-					using var response = await typed.PostAsync($"/e2e/delay?ms=16000&id={id}", new StringContent("x"));
+					using var content = new StringContent("x");
+					using var response = await typed.PostAsync($"/e2e/delay?ms=16000&id={id}", content);
 					throw new CheckFailedException($"answered with {(int)response.StatusCode}");
 				}
 				catch (Exception exception) when (exception is not CheckFailedException)
@@ -651,7 +654,8 @@ namespace AspireE2E.App
 				{
 					try
 					{
-						using var response = await typed.PostAsync($"/e2e/delay?ms=4000&id=c40-{runId}-{index}", new StringContent("x"));
+						using var content = new StringContent("x");
+						using var response = await typed.PostAsync($"/e2e/delay?ms=4000&id=c40-{runId}-{index}", content);
 						return response.IsSuccessStatusCode ? "ok" : $"status {(int)response.StatusCode}";
 					}
 					catch (Exception exception)
@@ -731,7 +735,8 @@ namespace AspireE2E.App
 				{
 					try
 					{
-						using var response = await typed.PostAsync("https://nope-https-0.uno-relay.invalid/e2e/echo/unlisted", new StringContent("x"));
+						using var content = new StringContent("x");
+						using var response = await typed.PostAsync("https://nope-https-0.uno-relay.invalid/e2e/echo/unlisted", content);
 						throw new CheckFailedException($"answered with {(int)response.StatusCode}");
 					}
 					catch (HttpRequestException exception) when (exception.Message.Contains("does not list", StringComparison.Ordinal))
@@ -748,7 +753,8 @@ namespace AspireE2E.App
 					var otherScheme = listed.Scheme == "https" ? "http" : "https";
 					try
 					{
-						using var response = await typed.PostAsync($"{otherScheme}://{listed.Host}/e2e/echo/scheme-swap", new StringContent("x"));
+						using var content = new StringContent("x");
+						using var response = await typed.PostAsync($"{otherScheme}://{listed.Host}/e2e/echo/scheme-swap", content);
 						throw new CheckFailedException($"answered with {(int)response.StatusCode}");
 					}
 					catch (HttpRequestException exception) when (exception.Message.Contains("does not list", StringComparison.Ordinal))
@@ -830,7 +836,8 @@ namespace AspireE2E.App
 					try
 					{
 						// No resilience handler and no HttpClient timeout on this client: only the relay's own limits apply.
-						using var response = await slow.PostAsync($"/e2e/delay?ms=130000&id={id}", new StringContent("x"));
+						using var content = new StringContent("x");
+						using var response = await slow.PostAsync($"/e2e/delay?ms=130000&id={id}", content);
 						throw new CheckFailedException($"answered with {(int)response.StatusCode} after {watch.Elapsed.TotalSeconds:F0}s");
 					}
 					catch (HttpRequestException exception)
