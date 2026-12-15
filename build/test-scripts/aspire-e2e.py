@@ -757,6 +757,10 @@ class Run:
         retries = [line.strip() for line in self.head_log().splitlines() if any(marker in line for marker in APP_RETRY_MARKERS)]
         if retries:
             raise Failure(f"{len(retries)} calls of the app needed another attempt: " + " / ".join(retries[:5]))
+        # The log is forwarded with a delay; the API has every heartbeat failure the app reported.
+        beats = ((self.try_state() or {}).get("heartbeats") or {}).get(self.head["report"]) or {}
+        if beats.get("allFailures"):
+            raise Failure(f"{len(beats['allFailures'])} heartbeats of the app failed: {beats['allFailures'][:5]}")
         return "the first call, the report and the heartbeats so far got through the first time"
 
     def dev_server_runs(self):
@@ -902,11 +906,11 @@ class Run:
         self.print_report(report)
         step("Checks")
         self.check("the battery of calls", lambda: self.battery_passed(report))
-        if not self.head["relayed"]:
-            self.check("no call needed another attempt", self.no_retry_on_a_direct_head)
         self.check("what the app received", lambda: self.app_received(report))
         self.check("what is written into the app", self.values_file)
-        self.check("the head's log", self.head_log_shows_the_app)
+        # After the head's log, which waits for the app's lines to be forwarded: an empty log has no retry line.
+        if self.check("the head's log", self.head_log_shows_the_app) and not self.head["relayed"]:
+            self.check("no call needed another attempt", self.no_retry_on_a_direct_head)
         self.check("the dev server", self.dev_server_runs)
         self.check("telemetry on the dashboard", self.telemetry_reached_the_dashboard)
 
@@ -969,7 +973,7 @@ class Run:
                 try:
                     os.kill(pid, wanted)
                 except OSError:
-                    pass
+                    pass  # it ended in the meantime
             time.sleep(2)
 
     def summary(self, problem):
@@ -983,8 +987,8 @@ class Run:
         log("\n".join(lines))
         try:
             (self.output / "summary.txt").write_text("\n".join(lines) + "\n")
-        except OSError:
-            pass
+        except OSError as problem:
+            log(f"summary.txt was not written: {problem}")
         if failed:
             for name in ("apphost.log", f"resources/{self.head['resource']}.log", f"resources/{DEV_SERVER_RESOURCE}.log",
                          f"resources/{API_RESOURCE}.log"):
