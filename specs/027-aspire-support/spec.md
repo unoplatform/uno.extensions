@@ -1301,9 +1301,10 @@ heartbeat through the replacement dev server failed within about 2 s with
 "the dev server connection that carried the request closed before its answer arrived", although
 the API had received it, and the next one went through. The relay's rule above is that a request
 the service ran is never reported failed for a connection that closed before it was sent; this
-request was sent on the new connection, which then closed. Whether that second close is expected is
-not known, and no issue has been filed for it yet. The nightly run counts these beats and warns on them
-rather than failing, until the cause is known.
+request was sent on the new connection, which did not close: the client reports that it reconnects
+from inside the send, and the relay takes that as the loss of a request it had already marked as sent
+([#3348](https://github.com/unoplatform/uno.extensions/issues/3348)). The nightly run counts these
+beats and warns on them rather than failing, until that is fixed.
 
 **`T31` and the relay's slots.** `T31` proves the relay's limit of 32 calls of one app at once
 with a barrier at the API. Its 40 calls go to `POST /e2e/barrier`, under a group the probe makes up

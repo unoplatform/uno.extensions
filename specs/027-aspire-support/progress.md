@@ -280,7 +280,7 @@ Issue [unoplatform/uno.extensions#3342](https://github.com/unoplatform/uno.exten
 | The 100 s wait | Nightly | `T45`. |
 | The app's spans and logs on the dashboard, the API's span as child | In | Through the dev server; read with `aspire otel`. |
 | The lease | Nightly | A removed relay file: refused with the AppHost stopped, and still refused while a second AppHost start has written a new relay id and file. The dev server is started by the script, not by the AppHost. An expired lease is the unit tests'. |
-| Dev server loss | Nightly | Two rounds per run, the replacement dev server started by the script, not by the AppHost's `uno-devserver` resource; every failed beat must be the documented `HttpRequestException` in under 9 s, so the `TimeoutRejectedException` seen on Windows fails the run and is counted. Failed beats the API received are counted apart and warned on: an open anomaly, for which no issue has been filed yet. |
+| Dev server loss | Nightly | Two rounds per run, the replacement dev server started by the script, not by the AppHost's `uno-devserver` resource; every failed beat must be the documented `HttpRequestException` in under 9 s, so the `TimeoutRejectedException` seen on Windows fails the run and is counted. Failed beats the API received are counted apart and warned on: a relay bug, [#3348](https://github.com/unoplatform/uno.extensions/issues/3348). |
 | The battery of the restarted app | Nightly | A second deploy and battery; not asked by the issue. |
 | An iOS build that carries a relay id, the device heads | Deferred | Lot 8: the sample has no device head yet. |
 | Hot Reload over the relay | Deferred | As for the desktop head. |
