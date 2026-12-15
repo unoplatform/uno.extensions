@@ -1346,9 +1346,8 @@ class Run:
                 f"round {loss['round']}: before the replacement listened {failure_kinds(loss['beforeRecovery'])}, after it "
                 f"{failure_kinds(loss['afterRecovery'])}, relayed again after {loss['recoverySeconds']} s")
         if lost:
-            # Observed in every round so far, and no issue has been filed for it yet: the spec says a call the service ran is
-            # never reported failed because a connection closed. Counted, and shown on the run's page, without failing the
-            # run yet.
+            # unoplatform/uno.extensions#3348, in every round so far: the relay fails the call whose send made the client
+            # reconnect. Counted, and shown on the run's page, without failing the run until that is fixed.
             message = (f"{len(lost)} failed beats of the app were received by the API, their answers lost ({', '.join(lost)}): "
                        "see loss.json")
             log(f"WARNING: {message}")
