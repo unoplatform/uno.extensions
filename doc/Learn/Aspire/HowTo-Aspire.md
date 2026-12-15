@@ -281,7 +281,7 @@ What to know:
 * **The build output has no `Uno.Extensions.Aspire: the app's build gets these values from the running Aspire AppHost` line:** the app does not reference `Uno.Extensions.Aspire`; the head's log warns about it too.
 * **The head's log warns that stopping it will leave the app running:** the warning says why. Most often the project sets no `ApplicationId`, for example when the bundle identifier is only in `Info.plist`: set `ApplicationId` in the project.
 * **The app's log says App Transport Security blocked the request:** allow local networking in `Info.plist` with `NSAppTransportSecurity` / `NSAllowsLocalNetworking`.
-* **The app freezes while the head still shows as running:** a log entry over 8 KB blocked the app's output. Update `Uno.Extensions.Aspire.Hosting`. If it still freezes, the iOS workload no longer reads the `_Mlaunch` properties: pass `WithArgs("-p:StandardOutputPath=/dev/stdout", "-p:StandardErrorPath=/dev/stderr")` and report it.
+* **The app freezes while the head still shows as running:** a log entry over 8 KB blocked the app's output. Update `Uno.Extensions.Aspire.Hosting`. If it still freezes, [report it](https://github.com/unoplatform/uno.extensions/issues): the iOS workload may no longer read the `_Mlaunch` properties.
 
 ## Physical Android and iOS devices
 
