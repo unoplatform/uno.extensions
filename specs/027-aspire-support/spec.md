@@ -824,7 +824,8 @@ simulator launcher with the iOS 27.1 workload pack only; the 26.0 pack ignored i
     26.x packs read only the internal names.
   - Should a later SDK stop reading the internal names, the head would be back on
     `simctl launch --console`, and an entry over 8 KB would freeze the app again: the 10,000 and
-    20,000-character check below is what catches it.
+    20,000-character check below is what catches it. That check is run by hand on a Mac: no test
+    lane starts a simulator, and the unit tests only assert the arguments.
   - The app's `stderr`, where its log entries and its `Console` output arrive, stays the head's
     `stderr`, as it was through `--console`, so the dashboard marks every app line as an error. The
     pty ends lines with `\r\n`; the head's log shows them without the `\r`. A stream sent to a file
