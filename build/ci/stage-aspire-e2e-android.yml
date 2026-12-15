@@ -69,6 +69,7 @@ jobs:
           set -euo pipefail
           dotnet="${DOTNET_ROOT}/dotnet"
           if ! { mkdir -p "${DOTNET_ROOT}/metadata" && touch "${DOTNET_ROOT}/metadata/.aspire-e2e-write-test"; } 2>/dev/null; then
+            echo "${DOTNET_ROOT} is not writable by $(id -un): taking ownership"
             sudo chown -R "$(id -un)" "${DOTNET_ROOT}"
             chmod -R u+w "${DOTNET_ROOT}"
           fi
