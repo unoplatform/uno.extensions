@@ -1,8 +1,7 @@
 #!/bin/bash
 # Runs the Aspire end-to-end test (build/test-scripts/aspire-e2e.py) with the Android emulator head on a Linux CI agent:
 # provisions an emulator, boots it, runs the test against it, and stops it. See build/ci/stage-aspire-e2e-android.yml.
-# Not run on CI yet: its emulator part is android-emulator.sh, which the runtime-test lanes run; the rest was tried on
-# macOS with stand-ins for the emulator's tools and the test.
+# Its emulator part is android-emulator.sh, which the runtime-test lanes run too.
 #
 # The app is built during the test, by the sample and by the AppHost, so ANDROID_HOME stays the agent's SDK, which has
 # the platforms and build tools the build needs. The emulator and its system image go into an SDK of their own, which
