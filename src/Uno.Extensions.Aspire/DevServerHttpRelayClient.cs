@@ -138,7 +138,7 @@ internal sealed class DevServerHttpRelayClient(
 		{
 			cancellationToken.ThrowIfCancellationRequested();
 			// Keep the gate until the write finishes, even if the caller has stopped waiting.
-			if (!await send().ConfigureAwait(false))
+			if (!await OffTheCallersContext(send).ConfigureAwait(false))
 			{
 				return false;
 			}
@@ -151,6 +151,22 @@ internal sealed class DevServerHttpRelayClient(
 		finally
 		{
 			_sending.Release();
+		}
+	}
+
+	// Until the send returns a disconnect does not fail the request: its continuations must not queue behind the caller's
+	// context, such as a busy UI thread.
+	private static Task<bool> OffTheCallersContext(Func<Task<bool>> send)
+	{
+		var callersContext = SynchronizationContext.Current;
+		SynchronizationContext.SetSynchronizationContext(null);
+		try
+		{
+			return send();
+		}
+		finally
+		{
+			SynchronizationContext.SetSynchronizationContext(callersContext);
 		}
 	}
 
