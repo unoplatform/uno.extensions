@@ -41,6 +41,9 @@ internal sealed class FakeRelayConnection
 	/// <summary>What happens during a send that finds the dev server not connected.</summary>
 	internal Action? DuringADisconnectedSend { get; set; }
 
+	/// <summary>What happens during a send that goes out, before its frame does.</summary>
+	internal Action? DuringASend { get; set; }
+
 	/// <summary>The answer to a request, sent before the send returns; <c>null</c> leaves it unanswered.</summary>
 	internal Func<Sent, object?>? Answer { get; set; } = _ => Ok();
 
@@ -114,6 +117,7 @@ internal sealed class FakeRelayConnection
 		}
 
 		await TakeTheConnectionAsync();
+		DuringASend?.Invoke();
 		var sent = new Sent(relayId, requestId, method, url, headers, body);
 		lock (_requests)
 		{

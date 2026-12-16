@@ -128,6 +128,104 @@ public class Given_DevServerHttpHandler
 		_devServer.Requests.Should().ContainSingle();
 	}
 
+	// The send that finds the connection closed makes the client reconnect, and the client says so before it connects: that
+	// notice is about the connection before, not the one the request goes out on. See unoplatform/uno.extensions#3348.
+	[TestMethod]
+	public async Task When_TheClientReconnectsDuringTheSend_Then_TheRequestIsAnswered()
+	{
+		_devServer.DuringASend = _devServer.Client.Disconnected;
+		_devServer.Answer = _ => FakeRelayConnection.Ok(201);
+		using var invoker = CreateInvoker();
+		using var request = new HttpRequestMessage(HttpMethod.Post, Placeholder + "/items") { Content = new StringContent("x") };
+
+		using var response = await invoker.SendAsync(request, CancellationToken.None);
+
+		response.StatusCode.Should().Be(HttpStatusCode.Created);
+		_devServer.Requests.Should().ContainSingle();
+	}
+
+	[TestMethod]
+	public async Task When_TheClientReconnectsDuringTheSend_Then_AnAnswerThatComesLaterIsTaken()
+	{
+		_devServer.DuringASend = _devServer.Client.Disconnected;
+		_devServer.Answer = null;
+		using var invoker = CreateInvoker();
+		using var request = new HttpRequestMessage(HttpMethod.Post, Placeholder + "/items") { Content = new StringContent("x") };
+
+		var sending = invoker.SendAsync(request, CancellationToken.None);
+		var sent = await _devServer.WaitForRequestAsync();
+		_devServer.Respond(sent.RequestId, FakeRelayConnection.Ok(201));
+
+		using var response = await sending;
+		response.StatusCode.Should().Be(HttpStatusCode.Created);
+	}
+
+	[TestMethod]
+	public async Task When_TheClientReconnectsDuringTheSend_Then_TheRequestsSentBeforeFail()
+	{
+		_devServer.Answer = null;
+		using var invoker = CreateInvoker();
+		using var before = new HttpRequestMessage(HttpMethod.Post, Placeholder + "/before") { Content = new StringContent("x") };
+		var sentBefore = invoker.SendAsync(before, CancellationToken.None);
+		await _devServer.WaitForRequestAsync();
+		_devServer.DuringASend = _devServer.Client.Disconnected;
+		_devServer.Answer = _ => FakeRelayConnection.Ok(201);
+		using var request = new HttpRequestMessage(HttpMethod.Post, Placeholder + "/items") { Content = new StringContent("x") };
+
+		using var response = await invoker.SendAsync(request, CancellationToken.None);
+
+		response.StatusCode.Should().Be(HttpStatusCode.Created);
+		var waiting = () => sentBefore;
+		(await waiting.Should().ThrowAsync<HttpRequestException>()).WithMessage("*connection*closed*");
+	}
+
+	// A continuation of the send queued behind a busy UI thread would delay the point from which a disconnect fails the request.
+	[TestMethod]
+	public async Task When_TheCallerHasASynchronizationContext_Then_TheSendDoesNotRunOnIt()
+	{
+		var callersContext = new SynchronizationContext();
+		SynchronizationContext? duringTheSend = callersContext;
+		_devServer.DuringASend = () => duringTheSend = SynchronizationContext.Current;
+		using var invoker = CreateInvoker();
+		using var request = new HttpRequestMessage(HttpMethod.Get, Placeholder);
+		var before = SynchronizationContext.Current;
+		SynchronizationContext.SetSynchronizationContext(callersContext);
+		Task<HttpResponseMessage> sending;
+		try
+		{
+			sending = invoker.SendAsync(request, CancellationToken.None);
+			SynchronizationContext.Current.Should().BeSameAs(callersContext);
+		}
+		finally
+		{
+			SynchronizationContext.SetSynchronizationContext(before);
+		}
+
+		using var response = await sending;
+		duringTheSend.Should().BeNull();
+	}
+
+	// The price of the rule above: a connection really lost during the send is not seen, and the request ends on a timeout.
+	[TestMethod]
+	public async Task When_TheConnectionIsLostDuringTheSend_Then_TheRequestEndsOnTheDeadline()
+	{
+		DevServerHttpRelayClient? relay = null;
+		relay = new DevServerHttpRelayClient(
+			(_, _, _, _, _, _) =>
+			{
+				relay!.Disconnected();
+				return Task.FromResult(true);
+			},
+			_ => Task.CompletedTask,
+			requestTimeout: TimeSpan.FromMilliseconds(50));
+		using var invoker = new HttpMessageInvoker(new DevServerHttpHandler(relay, RelayId, TimeSpan.FromSeconds(1), TimeSpan.Zero) { InnerHandler = _network });
+		using var request = new HttpRequestMessage(HttpMethod.Get, Placeholder);
+
+		var sending = () => invoker.SendAsync(request, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+		(await sending.Should().ThrowAsync<HttpRequestException>()).WithMessage("*Timed out*dev server HTTP relay*");
+	}
+
 	[TestMethod]
 	public async Task When_TheRequestIsCancelled_Then_TheDevServerIsTold()
 	{
