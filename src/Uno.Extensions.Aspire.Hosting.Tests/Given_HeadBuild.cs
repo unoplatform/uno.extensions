@@ -108,6 +108,109 @@ public class Given_HeadBuild
 		State(app, head).Should().Be("Building");
 	}
 
+	private const string RecordsTheBuild = """
+		<Target Name="Build">
+			<WriteLinesToFile File="built.txt" Lines="built" Overwrite="true" />
+		</Target>
+		<Target Name="Restore" />
+		""";
+
+	private bool IsBuilt => File.Exists(Path.Join(_solution!.AppFolder, "built.txt"));
+
+	// The start of a head that waits for "api", up to the point where it waits.
+	private async Task<(DistributedApplication App, T Head, IResource Api, Task Start)> StartWaitingAsync<T>(
+		Func<IDistributedApplicationBuilder, IResourceBuilder<T>> addHead,
+		Func<IResourceBuilder<T>, IResourceBuilder<ContainerResource>, IResourceBuilder<T>> wait,
+		bool withDevServer = false)
+		where T : UnoHeadResource
+	{
+		_solution = new TestSolution(RecordsTheBuild);
+		var builder = _solution.CreateBuilder(withDevServer);
+		builder.Configuration["DcpPublisher:CliPath"] = "dcp";
+		builder.Configuration["DcpPublisher:DashboardPath"] = "dashboard";
+		var api = builder.AddContainer("api", "image");
+		var head = wait(addHead(builder), api).Resource;
+		var app = builder.Build();
+		var start = StartAsync(app, head);
+		using var timeout = new CancellationTokenSource(WaitTimeout);
+		await app.Services.GetRequiredService<ResourceNotificationService>().WaitForResourceAsync(head.Name, KnownResourceStates.Waiting, timeout.Token);
+		return (app, head, api.Resource, start);
+	}
+
+	private IResourceBuilder<UnoDesktopResource> AddDesktop(IDistributedApplicationBuilder builder) =>
+		builder.AddUnoProject("app", _solution!.ProjectPath).AddDesktop();
+
+	private static Task PublishStateAsync(DistributedApplication app, IResource resource, string state) =>
+		app.Services.GetRequiredService<ResourceNotificationService>().PublishUpdateAsync(resource, snapshot => snapshot with { State = state });
+
+	// Aspire builds the head's dependencies itself, and they can share a project with the app.
+	[TestMethod]
+	public async Task When_HeadWaitsForAResource_Then_ItBuildsOnlyOnceThatResourceRuns()
+	{
+		var (app, head, api, start) = await StartWaitingAsync(AddDesktop, (head, api) => head.WaitForStart(api));
+		await using var _ = app;
+
+		start.IsCompleted.Should().BeFalse();
+		IsBuilt.Should().BeFalse();
+		await PublishStateAsync(app, api, KnownResourceStates.Running);
+		await start.WaitAsync(WaitTimeout);
+		State(app, head).Should().Be("Building");
+		IsBuilt.Should().BeTrue();
+	}
+
+	// The dev server restores the app when it starts, which writes into the projects the app references.
+	[TestMethod]
+	public async Task When_HeadWaitsForAResource_Then_TheDevServerIsNotStartedYet()
+	{
+		var (app, head, _, _) = await StartWaitingAsync(AddDesktop, (head, api) => head.WaitForStart(api), withDevServer: true);
+		await using var _ = app;
+
+		// True for the first to start it: this also keeps the head from starting the real one.
+		head.Project.DevServer!.MarkStarted().Should().BeTrue();
+	}
+
+	[TestMethod]
+	public async Task When_HeadWaitsForAResource_Then_ItsEnvironmentIsReadOnlyOnceThatResourceRuns()
+	{
+		var read = 0;
+		var (app, _, api, start) = await StartWaitingAsync(
+			builder => _solution!.AddWebAssembly(builder).WithEnvironment(_ => read++),
+			(head, api) => head.WaitForStart(api));
+		await using var _ = app;
+
+		read.Should().Be(0);
+		await PublishStateAsync(app, api, KnownResourceStates.Running);
+		await start.WaitAsync(WaitTimeout);
+		read.Should().BeGreaterThan(0);
+	}
+
+	[TestMethod]
+	public async Task When_TheResourceAHeadWaitsForFailsToStart_Then_TheStartFailsWithoutABuild()
+	{
+		var (app, head, api, start) = await StartWaitingAsync(AddDesktop, (head, api) => head.WaitFor(api, WaitBehavior.StopOnResourceUnavailable));
+		await using var _ = app;
+
+		await PublishStateAsync(app, api, KnownResourceStates.FailedToStart);
+
+		var waiting = () => start.WaitAsync(WaitTimeout);
+		await waiting.Should().ThrowAsync<DistributedApplicationException>();
+		IsBuilt.Should().BeFalse();
+		head.Project.BuildLock.CurrentCount.Should().Be(1);
+	}
+
+	// The Start command of the dashboard, on a head that waits.
+	[TestMethod]
+	public async Task When_AWaitingHeadIsStarted_Then_ItBuildsWithoutItsDependencies()
+	{
+		var (app, head, _, start) = await StartWaitingAsync(AddDesktop, (head, api) => head.WaitForStart(api));
+		await using var _ = app;
+
+		await PublishStateAsync(app, head, KnownResourceStates.Starting);
+
+		await start.WaitAsync(WaitTimeout);
+		IsBuilt.Should().BeTrue();
+	}
+
 	[TestMethod]
 	public async Task When_BuildFails_Then_TheStartFailsAndTheLockIsFree()
 	{

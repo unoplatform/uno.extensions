@@ -464,6 +464,10 @@ public static class UnoProjectBuilderExtensions
 				}
 			}
 
+			// Before the dev server restores the app and before the build: Aspire's own wait runs after this, and its build
+			// of a dependency can share a project with the app.
+			await WaitForDependenciesAsync(head, notifications, cancellationToken).ConfigureAwait(false);
+
 			if (head.Project.DevServer is { } devServer)
 			{
 				UnoDevServer.EnsureStarted(devServer, @event.Services);
@@ -496,6 +500,42 @@ public static class UnoProjectBuilderExtensions
 		});
 
 		return resource;
+	}
+
+	// As Aspire's own wait does: it ends when the dependencies are ready, or when the Start command takes the head out of
+	// Waiting.
+	private static async Task WaitForDependenciesAsync(UnoHeadResource head, ResourceNotificationService notifications, CancellationToken cancellationToken)
+	{
+		if (!head.TryGetAnnotationsOfType<WaitAnnotation>(out _))
+		{
+			return;
+		}
+
+		using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+		var wasWaiting = false;
+		// Watched from before the wait, which can end without yielding.
+		var leftWaiting = notifications.WaitForResourceAsync(
+			head.Name,
+			update =>
+			{
+				if (update.Snapshot.State?.Text == KnownResourceStates.Waiting)
+				{
+					wasWaiting = true;
+					return false;
+				}
+
+				return wasWaiting;
+			},
+			stop.Token);
+		try
+		{
+			var ready = notifications.WaitForDependenciesAsync(head, stop.Token);
+			await (await Task.WhenAny(ready, leftWaiting).ConfigureAwait(false)).ConfigureAwait(false);
+		}
+		finally
+		{
+			await stop.CancelAsync().ConfigureAwait(false);
+		}
 	}
 
 	private static Task<string> SelectSimulatorAsync(UnoiOSSimulatorResource head, IInteractionService interactions, CancellationToken cancellationToken)
