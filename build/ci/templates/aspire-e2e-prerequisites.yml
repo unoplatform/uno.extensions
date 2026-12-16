@@ -1,0 +1,123 @@
+# The steps both Aspire end-to-end jobs run before their test (stage-aspire-e2e.yml, stage-aspire-e2e-android.yml): the
+# output folder, the .NET SDK, the canary update, the packages under test and the Aspire CLI. See
+# specs/027-aspire-support/spec.md, "End-to-end test with a real AppHost".
+parameters:
+  # The folder the job publishes its logs from.
+  - name: OutputFolder
+    type: string
+  # What installs the .NET SDK: `sdk`, the SDK alone (dotnet-install.yml); `uno-check-android`, the SDK, the Android
+  # workload and the agent's Android SDK the app builds with (dotnet-install-uno-check.yml).
+  - name: DotnetInstall
+    type: string
+    values:
+      - sdk
+      - uno-check-android
+  # Where the packages under test come from: `current`, the Packages stage of this run; `main`, those of the latest run of
+  # the uno.extensions pipeline on main that published its packages (the nightly pipeline, which builds none of its own).
+  - name: PackageSource
+    type: string
+    default: current
+    values:
+      - current
+      - main
+  # Keep in step with the AppHost's Aspire.AppHost.Sdk version (testing/AspireE2E/AspireE2E.AppHost): Aspire 17 takes its
+  # orchestrator and dashboard from the CLI, and the script fails when the two differ.
+  - name: AspireCliVersion
+    type: string
+    default: '17.0.0'
+
+steps:
+  # Before anything can fail: a step that fails before the script still leaves a folder to publish, not a second error.
+  - bash: mkdir -p "${{ parameters.OutputFolder }}"
+    displayName: 'Create the output folder'
+
+  # The .NET 10 SDK, which has `dnx`: the AppHost starts the dev server through it.
+  - ${{ if eq(parameters.DotnetInstall, 'sdk') }}:
+    - template: dotnet-install.yml
+
+  - ${{ if eq(parameters.DotnetInstall, 'uno-check-android') }}:
+    - template: dotnet-install-uno-check.yml
+      parameters:
+        InstallAndroidSdk: true
+
+  # As in every stage that builds: a canary build updates the files the solutions share. The sample is not listed in
+  # canary-updater.yml: its Uno.Extensions versions are the packed ones, which the script sets.
+  - template: canary-updater.yml
+
+  # The packages the test runs against: the bits that ship, never built twice. Only the .nupkg files of the artifact.
+  - ${{ if eq(parameters.PackageSource, 'current') }}:
+    - task: DownloadPipelineArtifact@2
+      displayName: 'Download the packages'
+      inputs:
+        artifactName: 'NuGet_Packages'
+        itemPattern: '**/*.nupkg'
+        targetPath: '$(Pipeline.Workspace)/NuGet_Packages'
+
+  - ${{ if eq(parameters.PackageSource, 'main') }}:
+    # Definition 112 is the uno.extensions pipeline (build/ci/.azure-pipelines.yml) of this project. The latest run on main
+    # tagged nuget-packages-published: its Packages job tags it once it has built, tested and published the packages
+    # (stage-build-packages.yml), so a red stage elsewhere in that run does not matter, hence failed and partially
+    # succeeded runs too; a run that built no packages (documentation only) has no tag.
+    - task: DownloadPipelineArtifact@2
+      name: MainPackages
+      displayName: 'Download the packages of main'
+      inputs:
+        buildType: 'specific'
+        project: '$(System.TeamProjectId)'
+        definition: '112'
+        buildVersionToDownload: 'latestFromBranch'
+        branchName: 'refs/heads/main'
+        tags: 'nuget-packages-published'
+        allowPartiallySucceededBuilds: true
+        allowFailedBuilds: true
+        artifactName: 'NuGet_Packages'
+        itemPattern: '**/*.nupkg'
+        targetPath: '$(Pipeline.Workspace)/NuGet_Packages'
+
+    # Which run the packages come from, and whether it built the commit this run tests with: the sample and the script
+    # are this checkout's, and a change to both the product and the test lands in the packages only once main's run of
+    # that commit published them. Fails when that run finished over 7 days ago: main has then published no packages for
+    # a week, and the nightly would go on testing old ones. A run that cannot be read fails too: the age is then unknown.
+    - bash: |
+        set -uo pipefail
+        # The project's id, not its name, which has a space.
+        url="$(System.CollectionUri)$(System.TeamProjectId)/_apis/build/builds/${PACKAGES_RUN}?api-version=7.1"
+        if ! run="$(curl -fsS --retry 3 --retry-all-errors --max-time 60 -H "Authorization: Bearer ${SYSTEM_ACCESSTOKEN}" "${url}")"; then
+          echo "##vso[task.logissue type=error]Run ${PACKAGES_RUN}, the one the packages come from, could not be read: their age cannot be checked."
+          exit 1
+        fi
+        RUN_JSON="${run}" MAX_DAYS=7 python3 - <<'PY'
+        import datetime, json, os, sys
+        run_id, checked_out, max_days = os.environ["PACKAGES_RUN"], os.environ["BUILD_SOURCEVERSION"], int(os.environ["MAX_DAYS"])
+        try:
+            run = json.loads(os.environ["RUN_JSON"])
+            commit = run["sourceVersion"]
+            # Seven decimals of a second, which strptime does not read: to the second is enough.
+            finished = datetime.datetime.strptime(run["finishTime"][:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc)
+        except (ValueError, KeyError, TypeError) as problem:
+            print(f"##vso[task.logissue type=error]Run {run_id}, the one the packages come from, could not be read ({problem!r}): their age cannot be checked.")
+            sys.exit(1)
+        age = datetime.datetime.now(datetime.timezone.utc) - finished
+        print(f"Packages of run {run_id} on main, which built {commit} and finished {finished:%Y-%m-%d %H:%M}Z, {age.days} days ago; this run checked out {checked_out}.")
+        if commit != checked_out:
+            print("The packages are not from the checked-out commit: a change to both the product and the test is tested half-way until main publishes the packages of that commit.")
+        if age > datetime.timedelta(days=max_days):
+            print(f"##vso[task.logissue type=error]The newest packages of main are from run {run_id}, which built {commit} and finished on {finished:%Y-%m-%d}, over {max_days} days ago: main has published no packages since (its Packages job tags the runs that did, nuget-packages-published).")
+            sys.exit(1)
+        PY
+      displayName: 'Show the run the packages come from'
+      env:
+        PACKAGES_RUN: $(MainPackages.BuildNumber)
+        SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+        BUILD_SOURCEVERSION: $(Build.SourceVersion)
+
+  # `aspire setup` unpacks the CLI's bundle (the orchestrator and the dashboard the AppHost runs with) here, where a
+  # failure is retried, rather than in the sample's first build.
+  - bash: |
+      set -euo pipefail
+      dotnet tool update --global Aspire.Cli --version ${{ parameters.AspireCliVersion }} --add-source https://api.nuget.org/v3/index.json
+      export PATH="${HOME}/.dotnet/tools:${PATH}"
+      aspire setup
+      echo "##vso[task.prependpath]${HOME}/.dotnet/tools"
+    displayName: 'Install the Aspire CLI'
+    retryCountOnTaskFailure: 3

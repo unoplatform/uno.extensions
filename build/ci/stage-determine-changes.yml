@@ -48,6 +48,16 @@ jobs:
           }
       }
 
+      # The Aspire end-to-end stages: on a change to the Aspire packages, the Http and Hosting packages the sample uses
+      # (Http.Kiota, Http.Refit and Hosting.UI too, hence the prefixes), the package versions, the SDK version, the sample,
+      # scripts (with the emulator helper they share with the runtime-test lanes), stages or the templates and script their
+      # jobs run, and on every build that is not a pull request. They start a real AppHost, so not for unrelated pull
+      # requests. A pull request with no readable diff runs them.
+      $aspirePattern = '^(src/Uno\.Extensions\.(Aspire|Http|Hosting)|src/Directory\.Packages\.props$|global\.json$|testing/AspireE2E/|build/test-scripts/aspire-e2e|build/test-scripts/android-emulator\.sh$|build/ci/stage-aspire-e2e|build/ci/aspire-e2e|build/ci/templates/(aspire-e2e-|host-cleanup-linux|dotnet-install\.yml|dotnet-install-uno-check|jdk-setup|canary-updat)|build/ci/scripts/host-cleanup-linux\.sh$)'
+      $aspireChanges = (-not $isPR) -or (-not $changedFiles) -or [bool]($changedFiles -split "`n" | Where-Object { $_ -match $aspirePattern })
+      Write-Host "Aspire end-to-end: $aspireChanges"
+      Write-Host "##vso[task.setvariable variable=aspireChanges;isOutput=true]$aspireChanges"
+
       Write-Host "Documentation files changed: $docFiles"
       Write-Host "Non-documentation files changed: $nonDocFiles"
 

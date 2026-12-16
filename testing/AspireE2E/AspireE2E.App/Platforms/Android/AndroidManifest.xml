@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+	<!-- No networkSecurityConfig and no usesCleartextTraffic: the app calls the API through the dev server relay, which needs neither. -->
+	<application android:allowBackup="false" android:supportsRtl="true">
+	</application>
+</manifest>

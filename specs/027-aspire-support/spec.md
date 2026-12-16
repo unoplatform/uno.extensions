@@ -1031,6 +1031,390 @@ the host's loopback, so it needs no relay. Its bundler hook is what a physical i
   a connection, overlapping requests, and the span.
 - `Given_AppBuildLogic`, in the same project, runs the client package's build logic with MSBuild in
   a process, on a project that stands in for the app, against the file the AppHost wrote.
+- The end-to-end test, below, is the only one that starts an AppHost: the packed packages, a dev
+  server, an API and the app's desktop head, as a developer runs them.
+
+### End-to-end test with a real AppHost
+
+The projects above work on the application model or on stand-ins. What they cannot see is the
+packages as they ship, started together: the AppHost package finding a dev server, building and
+starting a head, the client package finding the API in the environment it was given, and the
+telemetry reaching the dashboard. `testing/AspireE2E` and `build/test-scripts/aspire-e2e.py` cover
+that, in the `Aspire_E2E` stage of the pipeline.
+
+**The sample.** `testing/AspireE2E/AspireE2E.sln` holds an AppHost, an API and a probe app.
+
+- `AspireE2E.AppHost` adds the API on fixed ports, the app with `AddUnoProject`, and one head per
+  entry of `E2E_HEADS` (the desktop head so far), each with a reference to the API and three
+  values of its own: a loopback address that is not a service, an external address, and an alias
+  of the API's endpoint. It also writes each resource's log and every state change to files, so a
+  run leaves them behind, up to the last lines a resource writes as the AppHost stops. The API's
+  ports are set in code and the dashboard's addresses come from the script, since
+  `launchSettings.json` files are not checked in.
+- `AspireE2E.Api` records what it saw of every request and serves it at `/e2e/state`.
+- `AspireE2E.App` runs a battery of calls at start, posts the result to the API (`/e2e/report`)
+  and writes it to its console, then sends a heartbeat every three seconds. The records the app
+  and the API exchange, the bodies the probe sends and the key of the API's hit counts are in
+  `Shared/Contracts.cs`, compiled into both.
+- The app's `appsettings.development.json` gives the API an address on port 1, where nothing
+  listens. The app loads it in the Development environment the AppHost sets, so every call that
+  gets through proves that the addresses the AppHost passes win over the app's own configuration.
+- The sample has its own solution file because the AppHost takes the dev server of the nearest
+  solution above the app: without one it would be the repository's.
+
+The probe is a superset of what the desktop head runs: it also has the checks `T40` to `T46`, which
+only a head whose calls go through the dev server relay runs, the client without resilience handler
+that `T45` uses, and the API's `/e2e/reset`, which the test script of a relayed head calls before
+the battery of a restarted app. The Android emulator head of
+[unoplatform/uno.extensions#3342](https://github.com/unoplatform/uno.extensions/issues/3342) is the
+only one that runs them. The app's Debug build sets the Development environment itself on Android
+only, as the Uno template does: the AppHost does not write `DOTNET_ENVIRONMENT` into an app.
+
+**Packed packages only.** The sample has no project reference into `src/`. Its
+`Directory.Build.props` reads `PackedPackages.props`, which the script writes and which is not
+checked in: the run's inputs, that is the version under test, the folder of the packages and the
+heads under test (`AspireE2EHeads`). The version goes to `UnoExtensionsVersion`, from which the
+Uno SDK takes every implicit `Uno.Extensions` package, and to the two Aspire packages. The app adds
+the target framework of a head that needs a workload of its own (Android) only when
+`AspireE2EHeads` names it. The script also writes the sample's `NuGet.config`, not checked in
+either: the repository's feeds, and the folder of the packages as the only source, through package
+source mapping, of each package it holds, so a feed that has a package of the same id and version
+is never used for it. Files and not command-line properties, because the AppHost builds the head
+itself and the dev server loads the app's project. A build without them fails with a message that
+names the script. The script checks in each project's restored assets that every package the folder
+holds was taken at that version, and refuses a version the NuGet cache holds with other content:
+NuGet takes a version it has already extracted, whatever the sources say.
+
+The sample is in no solution filter, so the package build does not compile it, and none of its
+assemblies is named `*.Tests.dll` or `*.AotTests.dll`, so the package stage's test run does not
+pick it up. A new advisory of one of its packages is a warning, not an error, so it does not fail
+the run.
+
+**The script** is the same on the build agent and on a developer machine (Linux and macOS):
+
+```bash
+# The packages of the Packages stage, or any folder of packed packages
+python3 build/test-scripts/aspire-e2e.py --packages <folder> --trust-dev-certificate
+
+# Pack this checkout first, under a version never used before
+python3 build/test-scripts/aspire-e2e.py --pack 255.255.255.255-e2e.1 --packages <new folder>
+```
+
+It needs the .NET 10 SDK with `dnx`, the Aspire CLI of the AppHost's Aspire version, a trusted
+development certificate and, on Linux, a display (`xvfb-run`). The five ports come from
+`ASPIRE_E2E_DASHBOARD_PORT`, `ASPIRE_E2E_OTLP_PORT`, `ASPIRE_E2E_RESOURCE_PORT`,
+`ASPIRE_E2E_API_HTTP_PORT` and `ASPIRE_E2E_API_HTTPS_PORT`; one that is not given is a free port.
+The script:
+
+1. finds the packages (or packs them, refusing a version or a folder already used), writes
+   `PackedPackages.props` and `NuGet.config`, and builds the sample;
+2. downloads the dev server's CLI, so that the two minutes the AppHost gives the dev server to
+   register are not spent on it;
+3. starts the AppHost's assembly, so the process it started is the AppHost itself, without
+   `DOTNET_ENVIRONMENT`, which the head would inherit, and waits for the head's report at the API.
+   It stops waiting as soon as the AppHost exits, the API or the dev server ends, the head ends, or
+   the app writes that it cannot go on (`E2E|STARTUP|FAIL`, `E2E|PROBE|FAIL`, `E2E|REPORT|FAIL`),
+   which it quotes with the 20 lines after it. At a timeout it gives the last state of each
+   resource and the check that began and did not end;
+4. runs the checks below, each recorded on its own, so one failure, or a bug of one check, does
+   not hide the others;
+5. stops everything, in every case: a failed check, an exception, the time limit (`--timeout`,
+   30 minutes by default) and a signal all end in the same clean-up, which stops the AppHost and
+   then ends, by process id, whatever the run started and is still there. Should the run not end 3
+   minutes after its time limit, a watchdog cleans up, writes the summary and exits with 124.
+
+Only processes of the run are ended: the AppHost, the processes that name it as the one they watch
+(the orchestrator, the dev server), and their children. The API takes the process ids the app
+reports from a request header, unauthenticated, so the script adopts a reported id only when it is
+in that tree or its command line holds the project folder of this checkout's API or app (not the
+AppHost's, nor the sample of another checkout), and never its own process, one of its ancestors or
+the first process. A head whose app runs elsewhere (an emulator) is marked `host_process: False`
+and its id never reaches the process checks.
+
+Logs go to `--output`: each step's log (the build's log and binary log, the dev server CLI's, the
+Aspire CLI's calls), the AppHost's log, one log per resource, the resource states, the report, the
+API's state, the traces and logs read from the dashboard, and a summary. The report carries only
+the variables the checks compare, by name. The exit code is 0 when every check passed, 1 when one
+failed, 2 when the run could not start, 124 at the time limit, and 128 plus the signal's number
+when a signal ended the run. `--fail-check T05` makes the probe fail that check, which proves that a
+failed check fails the run.
+
+**The checks**, for the desktop head:
+
+| Check | What it proves |
+| --- | --- |
+| The sample builds against the packed packages | Every package of the folder is restored at the version under test. |
+| The battery of calls | The 34 checks `T00` to `T33` all ran and passed; none may be not applicable. See below. |
+| No call needed another attempt | The first call (`T00`), the report and the heartbeats got through the first time: on a head that calls the API on the same machine, a retry hides what would otherwise fail. Read from the head's log once that check passed, and from the heartbeat failures the API recorded. |
+| What the app received | The app's own environment holds the API's two addresses, the three values of the AppHost unchanged, `OTEL_SERVICE_NAME` as the head's name, an OTLP endpoint, `DOTNET_ENVIRONMENT` as the AppHost set it, and no relay id. |
+| What is written into the app | Nothing: the desktop head has a process environment, so `obj/uno-aspire` has no values file. |
+| The head's log | The build's output and the app's console reach the head's log on the dashboard. |
+| The dev server | The `uno-devserver` resource is `Running`; the process and port the AppHost reports using are a process of the run listening on that port, and the port the head was started with. |
+| Telemetry on the dashboard | The app's traces are on the dashboard with the API's span as the child of the app's, and the app's logs are there. Read with `aspire otel`. |
+| Stopping the head closes the app | After `aspire resource app-desktop stop`, the app's process, which the report must name, is gone and its heartbeat has stopped. |
+| The head starts again | After `aspire resource app-desktop start`, a new process of the app calls the API. |
+| Stopping the AppHost stops everything | After `aspire stop`, the AppHost has exited with 0 and so has every process of the run: the orchestrator, the dev server, the API and the app. |
+| Nothing is left in the app | No `.proj` file in `obj/uno-aspire`. For the desktop head this cannot fail; it is in place for the heads that write one. |
+
+The battery covers the typed, Kiota, Refit and plain `IHttpClientFactory` clients, the
+`https+http` and `http` logical addresses, methods, headers, status codes, retries (a GET that gets
+503 is sent four times, a POST once), redirects, bodies up to 17 MB, chunked and streamed bodies,
+cookies, 20 and 40 calls at once, cancellation, the 10 s attempt timeout, and the trace context.
+Each check asserts on the desktop head what it can see there, which is at times what the platform
+handler does rather than the relay:
+
+| Check | On the desktop head |
+| --- | --- |
+| `T04` HEAD | The `Content-Length` the API states, 4321, reaches the app. |
+| `T09`, `T10` redirects | The handler follows them to the path asked for. A foreign `Location` is left to the relayed heads, which pass it on as it is. |
+| `T22` gzip | The API compresses without being asked and the handler leaves the body as it came: decompressed in the app, it is the API's text. |
+| `T27` cookies | Both `Set-Cookie` headers reach the app, a `Cookie` header set by the app reaches the API, and the handler sends the API's cookies back. |
+
+The content of the values file and the relayed checks `T40` to `T46` need a head without a process
+environment whose calls go through the dev server: see *The Android emulator head* below. Not
+covered yet: Hot Reload, which needs an edit of the app's source during the run and a way to tell
+a late update from a lost one; and whether the app connects to the dev server, which its log does
+not show at the level the sample runs it.
+
+**The circuit breaker.** The typed client's standard resilience handler opens its circuit when a
+tenth of at least 100 calls fail within 30 seconds, and a call refused by an open circuit would
+fail a check that has nothing to do with it. On a head that calls the API directly the battery
+provokes seven handled failures (`T07` one 500, `T08` five 503, `T30` one timeout). Before `T31`
+the battery has made about 70 calls, under the 100 the circuit needs; with the 40 calls of `T31`
+it has made about 110, of which the seven are under a tenth. On a slower machine fewer calls fall
+within one 30-second window, which keeps it further from opening. The 31-second pause before `T40`
+stays in the relayed part of the battery, where the provoked failures are over a tenth.
+
+The report is the one call the run depends on, so the app sends it again, up to five times six
+seconds apart, which is longer than the five seconds a circuit stays open. On the desktop head that
+retry fails the run (see above); it is there for the relayed heads.
+
+**Aspire versions.** The sample's AppHost is on Aspire 17.0.0, so the test covers the AppHost
+package, which is built against Aspire 13.6.5, running on 17.0.0. Aspire 17 takes its orchestrator
+and its dashboard from the Aspire CLI's bundle, so the CLI of the same version must be installed;
+the script fails when the two differ, or when the AppHost's `Aspire.Hosting.AppHost` reference is
+of another version than its SDK. There is no second run on 13.6.5: the version is part of the
+AppHost project's SDK reference, which cannot be a property, and a second AppHost project is not
+worth what it would add while 17 is the version new apps get.
+
+**The stage.** `Aspire_E2E` depends on `Determine_Changes` and `Packages`, and downloads the
+`.nupkg` files of the `NuGet_Packages` artifact, so the test runs against the packages that would
+be published and nothing is built twice. It runs on every build that is not a pull request, and on
+a pull request that changes the Aspire, Http or Hosting packages, the package versions
+(`src/Directory.Packages.props`), `global.json`, the sample, the script, the Aspire end-to-end
+stages or the templates their jobs run, or whose diff cannot be read (`aspireChanges` in
+`stage-determine-changes.yml`): it starts a real
+AppHost, which unrelated pull requests do not need. No publishing stage depends on it, so it does
+not gate publishing. The job runs on Linux: it installs the .NET SDK and the Aspire CLI of the
+template's `AspireCliVersion`, unpacks the CLI's bundle with `aspire setup` in the same retried
+step, runs the script under `xvfb-run` with `--trust-dev-certificate` and `--timeout 1800`, and
+publishes the output folder in every case, one artifact per attempt. Its timeout, 60 minutes, is
+above the script's own, which is the one that cleans up.
+
+**Another head** is four changes:
+
+1. an entry in the script's `HEADS` table: the resource's name, the name the probe reports under,
+   whether its calls are relayed, the checks expected, the checks that may be not applicable, the
+   values file expected, whether it starts with the AppHost, whether its app is a process of
+   this machine (`host_process`), where the app runs and how the script reaches it (`device`:
+   `None` on this machine, `android-adb` on an emulator through adb, whose system log is the
+   app's log), whether stopping the head ends the app (`stop_closes_app`), and how long a start
+   of the head may take (`start_timeout`, `None` for the default). A device kind other than these
+   needs a driver of its own in the script (finding the device, the app's processes, the app's
+   log); only a head with an app log runs the nightly checks that read it, dev server loss and the
+   lease;
+2. a case in the AppHost's `Program.cs`;
+3. its target framework in the app's project, added when `AspireE2EHeads` names the head if its
+   build needs a workload of its own;
+4. its platform files under the app's `Platforms` folder, and its name in the probe's
+   `Probe.Head`.
+
+The API, and the checks of the report, the telemetry, the stops and the clean-up do not depend on
+the head.
+
+#### The Android emulator head
+
+Issue [unoplatform/uno.extensions#3342](https://github.com/unoplatform/uno.extensions/issues/3342).
+The same sample, script and probe, with `--head android`: the AppHost adds
+`AddAndroidEmulator()`, so the app's calls to the API and its telemetry go through the dev server
+relay. It is the only head that relays today: the iOS simulator calls the host directly, and the
+device heads of lot 8 are not in the sample.
+
+```bash
+python3 build/test-scripts/aspire-e2e.py --packages <folder> --head android \
+  --android-emulator emulator-5554 [--nightly]
+```
+
+- **The emulator is not the run's.** The script needs a running emulator and takes it from
+  `--android-emulator`, from `ASPIRE_E2E_ANDROID_EMULATOR`, or as the only `emulator-<port>` that
+  `adb devices` lists; it never lists a phone. The AppHost pins the head to it (`WithDevice`), so
+  the head never asks which target to use. The run leaves the emulator running and the app
+  installed, closed. Booting and stopping the emulator are the CI wrapper's.
+- **The app's Android build only where it is tested.** The app adds `net10.0-android` when
+  `PackedPackages.props` names the head (`AspireE2EHeads`), so the desktop run needs no Android
+  workload. The manifest has no cleartext or network security setting: the app opens no connection
+  to the API.
+- **No display.** On Linux the desktop head needs `xvfb-run`; the emulator head does not, since the
+  app draws on the emulator, and the script does not ask for one.
+- **Processes.** The head is `host_process: False`: the app's process id is the emulator's, must be
+  a valid id, and is checked with `adb shell pidof`, never against the machine's process table nor
+  adopted as a process of the run. adb's server serves every device of the machine and outlives
+  whoever started it, so it is never counted as a process of the run either.
+- **Clean-up.** Besides the desktop head's, and even when the run ends before the AppHost starts:
+  the app is closed on the emulator (it stays installed), the dev servers the script started are
+  stopped by their process, and so is its reader of the emulator's log.
+- **Logs.** The emulator's system log from the start of the run (`logcat.log`), beside the files of a
+  desktop run.
+
+**What it checks, besides the desktop head's checks.**
+
+| Check | What it proves |
+| --- | --- |
+| The battery of calls | `T00` to `T33` and the relayed checks `T40` to `T46`, all through the relay: a placeholder the AppHost did not list is refused (`T40`), so is a listed host under the other scheme (`T41`), a `Host` header the app sets is not forwarded (`T42`), a synchronous `Send` (`T43`), a client outside the factory cannot resolve a placeholder (`T44`), bodies of exactly 16 MB pass and one byte more does not, both ways (`T46`). `T31` sends 40 calls at once to a barrier at the API, which holds them until 32 are held at once: exactly 32 are answered, all of them held at the barrier, and the other 8 are refused with the relay's message (see below). `T45`, a call the dev server gives up on after 100 s, runs nightly only. |
+| What the app received | The API's addresses are placeholders under `.uno-relay.invalid`, the alias keeps its path and query on the placeholder, the loopback value that is not a service does not reach the app, no value holds `localhost`, `127.0.0.1`, `[::1]`, `10.0.2.2` or the machine's own address, no URL names a host that is neither a placeholder nor the expected external one (`example.com`), the app has a relay id for its calls and one for its telemetry, and no OTLP endpoint. Two reported names that differ only by case fail the check, since one would hide the other. The probe reports these variables whatever the case of their names, which the AppHost writes in upper case for Android. `DOTNET_ENVIRONMENT` is not compared: the AppHost writes no such variable into the app, whose Debug build runs in Development by itself (`App.xaml.cs`), which the report's environment shows. |
+| What is written into the app | `net10.0-android.v1.values.proj` in `obj/uno-aspire`, read item by item: no name but those the AppHost is expected to write (any other fails, an `OTEL_EXPORTER_OTLP*` name or a value holding `x-otlp-api-key` first), no two names that differ only by case, no address of the host or of no placeholder, and a relay id that is a bare GUID. An expected name the file lacks is reported by the check of what the app received; a name the list lacks, such as a new variable from an Aspire upgrade, fails the run until it is added to the list, since a value baked into the app that nothing checks is what this check is for. |
+| The relay file | The AppHost's file for that id maps each placeholder to the API's own address on the host, nothing else, and only its owner can read it. |
+| Telemetry on the dashboard | As for the desktop head; the app's spans and logs reach the dashboard through the dev server. |
+| Stopping the head | `dotnet run` deploys and stays attached; stopping the head ends it and leaves the app running on the emulator. The script records which, and does not fail on it. |
+| The head starts again | A new process of the app calls the API, deployed again. |
+| Stopping the AppHost stops everything | As for the desktop head, and the head's relay file is removed. |
+| Nothing is left in the app | No `.proj` file in `obj/uno-aspire`: here the head did write one. |
+
+**Nightly only** (`--nightly`), for the checks that take minutes:
+
+| Check | What it proves |
+| --- | --- |
+| `T45` | The dev server gives up on a call after 100 s, the app gets an `HttpRequestException` after 98 to 106 s, and the API sees the request aborted. |
+| The battery of the restarted app | The app started again runs the whole battery again and passes. The script resets the API's records (`POST /e2e/reset`) before the start, since checks such as `T08` and `T12` count the API's hits, which would otherwise add up across both launches. |
+| Dev server loss | Two rounds, while the AppHost runs: the script kills the dev server this AppHost started (checked by its `--ppid`), waits for three failed heartbeats in the app's log, and starts a dev server on the same port itself, as a developer would: the AppHost's `uno-devserver` resource does not start one again. Once the replacement listens, the script writes a line into the emulator's log, on the emulator's clock, which splits the round's failed beats into those that failed before it listened and those that failed after (by when they failed, since a beat waits up to 5 s for a connection and the first one through the replacement may have started before it listened). A round ends at the app's first heartbeat answered again, as its log says, and not at the first one the API sees: the API can get a beat whose answer the app then loses. Every failed beat must be an `HttpRequestException` saying the dev server is not connected or that its connection closed before the answer arrived, in under 9 s; the relay's time limit and the dev server's refusals fail the round, and the app must relay again within 5 minutes of the replacement listening. For each failed beat, `loss.json` records whether the API received it (by the app's process id and the beat's number); a failed beat the API received is reported as a warning on the run, and does not fail it yet (see below). `loss.json` is written after every round, and also when a round ends half-way (`recovered: false`). A manual run on Windows saw a `TimeoutRejectedException` after 10 s instead on 2 kills of 4; each nightly run counts it again. No wait of a round watches the run's dependencies, which fail as soon as `uno-devserver` ends: here it ends on purpose. |
+| The lease | After the AppHost stops and removes its relay file, the app (relaunched if it ended) is refused for want of a lease by a dev server on the port it knows, which the script starts. The AppHost then starts again and starts the head for an emulator that does not run: the start writes a new relay id into the values file and a relay file for it, whose build then fails to deploy, while the app of the first start keeps running with its old id. The new id must differ from the old one, its relay file must exist and pass the relay file's checks, the old id's file must stay removed, and the old app's calls must still be refused for want of a lease, with no call of the app at the API of the second start and no call failing otherwise. What this covers is a removed relay file; a lease that expires because an AppHost stopped renewing it is the unit tests'. The AppHost's second start is then stopped like the first, and its values file and relay file must be gone. |
+
+**Per pull request or nightly.** On a developer machine with the emulator already booted, the
+per-PR run takes 3 to 4.5 minutes, of which the battery takes 70 to 90 s; the nightly run takes
+9 to 10 minutes: `T45`'s 100 s in each battery, a second deploy and battery, two loss rounds and
+the lease. The CI job also provisions and boots an emulator. Dev server loss and the lease are also
+the checks most likely to vary between runs, which a nightly schedule shows over time without
+failing a pull request that did not cause it.
+
+**A failed beat the API received.** In every dev server loss round of the manual runs, the first
+heartbeat through the replacement dev server failed within about 2 s with
+"the dev server connection that carried the request closed before its answer arrived", although
+the API had received it, and the next one went through. The relay's rule above is that a request
+the service ran is never reported failed for a connection that closed before it was sent; this
+request was sent on the new connection, which did not close: the client reports that it reconnects
+from inside the send, and the relay takes that as the loss of a request it had already marked as sent
+([#3348](https://github.com/unoplatform/uno.extensions/issues/3348)). The nightly run counts these
+beats and warns on them rather than failing, until that is fixed.
+
+**`T31` and the relay's slots.** `T31` proves the relay's limit of 32 calls of one app at once
+with a barrier at the API. Its 40 calls go to `POST /e2e/barrier`, under a group the probe makes up
+for each run of the check. The API holds each call of the group until 32 are held at once, keeps
+them held 1 s longer, then releases them together; a call that arrives past the 32nd goes straight
+through. When fewer than 32 arrive, it releases them 5 s after the first, and `T31` fails, saying
+how many were held at once. Each answer says whether that call was held, whether the barrier was
+full when it released, and how long the API held it.
+
+- On the relayed head, the relay's 32 slots are all taken by calls held at the barrier, so the
+  other 8 are refused at once with the relay's message ("already relays 32"). The check asks for
+  exactly that: 32 answered, all of them held at a full barrier, none past it, 8 refused, no other
+  failure. A relay with fewer slots never fills the barrier and fails it; a relay with more answers
+  more than 32 and refuses fewer than 8.
+- On the desktop head, with no relay, the barrier fills with 32 calls and the other 8 pass straight
+  through: all 40 answered, none refused.
+- What no longer depends on timing: when each call reaches the API, up to the 5 s hold, and how
+  many are answered, which an exact count of an earlier version (32 answered, 8 refused, with a 4 s
+  delay) and a peak of calls at once after it both did. A run on a loaded machine had got 31
+  answers and 9 refusals; another, at a load average of 95 to 211, got answers 13 to 26 s late.
+- What is still assumed: the 32 calls reach the API within 5 s of the first; the 8 others reach the
+  dev server within 1 s of the 32nd reaching the API, which they were sent with; each call's answer
+  comes back within the client's 10 s attempt timeout, which the 5 s hold leaves room for; and no
+  slot of the relay is still taken when `T31` starts. `T30`'s abandoned call frees its slot as its
+  call to the service is cancelled (`HttpRelayForwarder.Cancel`, then the `finally` of
+  `ForwardAsync`), and `T30` ends only once the API saw that abort; a slot freed later than that
+  would fill the barrier with 31 and fail the check. The 31 answers of the loaded run above fit
+  that case, which the check now reports as such rather than as a count. A pause before `T31` was
+  tried and is not kept.
+
+**Watching the app on the emulator.** Every wait while the app should run also checks, through
+adb, that the emulator still answers (`adb get-state`), and that the app's process, once its start
+line is in the log, still runs: a crash fails the run at once with the app's and the runtime's lines
+from `logcat.log`, instead of when the wait times out. The start line counted is the first after a
+line the script writes into the emulator's log when the wait begins, so a line of an earlier start
+or run is never taken. An `AndroidRuntime` or tombstone line naming the app's package fails it even
+before its start line. One `pidof` that does not answer is not enough: the process must be missing
+twice in a row. When the reader of the emulator's log (`adb logcat`) ends, the waits that read the
+app's log fail rather than wait on a file that no longer grows. A failed run's summary adds the
+emulator's `adb get-state` and the last 80 lines of `logcat.log` about the app or a crash, and the
+logs of the AppHost's second start and of the last dev server the script started.
+
+**Settings come from the arguments.** `E2E_SLOW_CHECKS`, `E2E_FAIL_CHECK` and the AppHost's other
+settings are removed from the environment the script passes on and set only from its arguments, so
+a value left in a developer's shell does not reach the AppHost. The probe runs `T45` only for `1`
+or `true`.
+
+**What the run had.** `summary.txt` ends with the machine's cores, load average and memory, and the
+emulator's cores and memory, as the battery starts; a call of `T31` whose time beyond the API's
+hold, or a transfer of `T46`, took over half the client's 10 s attempt timeout is reported as a
+warning, which shows a loaded agent before the checks fail.
+
+**The CI job.** `build/ci/stage-aspire-e2e-android.yml`, on `ubuntu-24.04` with KVM, through
+`build/test-scripts/aspire-e2e-android.sh`: the app builds with the agent's Android SDK, installed
+by `uno-check`, and the Android workload 36.1.135, to which the job moves the `36.0.0-rc.2` that
+`uno-check` 1.34.1 installs for the other lanes: an older workload than 36.1.118 builds the app
+without the AppHost's values (`UNOASPIRE102`), which the script reports at once. The emulator and its system image (API 34, x86_64, 2 cores and 2048 MB) go into
+an SDK of their own. Provisioning, creating the AVD (checked with `emulator -list-avds`), booting
+and stopping the emulator are `build/test-scripts/android-emulator.sh`'s, which the runtime-test
+lanes source too: a failure there exits with 3 and an error on the run, saying whether the emulator
+died or did not boot in time, with the last 200 lines of its log. The helper's process id is the
+emulator's own (the shell it starts in execs it), and the Aspire wrapper starts it in a session of its own
+(`setsid`, which execs it in turn), so an emulator that acknowledges `emu kill` but does not exit
+is killed after 30 s, with its process group. The helper sets no limit on `sdkmanager` by default,
+which the runtime-test lanes keep; the wrapper gives it 20 minutes, and the download of the
+command-line tools 3 attempts of 3 minutes. The emulator refuses an SDK folder without `platform-tools`
+and runs the `adb` it finds there, so the wrapper links the agent's `platform-tools` into the
+emulator's SDK rather than installing a second `adb`. The boot's own `logcat` is saved
+before the test clears the log. The steps both Aspire jobs run before their test (the output folder
+created first, the .NET SDK, the canary update, the packages, the Aspire CLI with `aspire setup` in
+the retried install step) are `build/ci/templates/aspire-e2e-prerequisites.yml`'s, which holds the
+Aspire CLI version. The output folder is published red or green as one artifact per attempt, with
+the emulator's system log (`logcat.log`) and the emulator's own log. The builds of the run reuse no
+MSBuild node or compiler server (`MSBUILDDISABLENODEREUSE`, `UseSharedCompilation`).
+
+- The step runs the wrapper under `exec`, and the wrapper runs the script in the background and
+  passes TERM and INT on to it, so a cancelled job still stops the AppHost and writes the summary,
+  and the wrapper's exit trap still stops the emulator. The script writes `summary.txt` as soon as
+  it is interrupted, before its clean-up. The job gives the step 4 minutes before the agent's
+  second signal and 1 more before it kills it (`PROCESS_SIGINT_TIMEOUT`, `PROCESS_SIGTERM_TIMEOUT`,
+  pipeline variables the agent reads as knobs), which covers the script's clean-up (up to about 3
+  minutes) and the emulator's stop (up to about 1), and 8 before it ends the job
+  (`cancelTimeoutInMinutes`), which leaves about 3 for publishing the logs.
+- The budget at each limit: the command-line tools' download about 9.5 minutes, `sdkmanager` 20, the
+  boot 10, the script's time limit 45 (60 nightly) and its watchdog's 3, the emulator's stop 1:
+  88.5 minutes (103.5), which leaves 31.5 (46.5) of the job's 120 (150) for the steps before the
+  wrapper, `uno-check` with the Android SDK first, and the logs.
+- In `.azure-pipelines.yml`, the stage `Aspire_E2E_Android` runs on the same changes as the
+  desktop stage (`aspireChanges`) and on every build that is not a pull request. An emulator is half an hour of an
+  agent, which pull requests that do not touch Aspire do not pay. On `main` it overlaps the nightly
+  run on purpose: the run of each merge names the commit that broke the test.
+- `build/ci/aspire-e2e-nightly.yml` is a pipeline of its own, scheduled daily on `main` even with no
+  new commit. It builds and signs no package: it runs the same job with `--nightly` against the
+  `NuGet_Packages` artifact of the latest run of the `uno.extensions` pipeline on `main`
+  (definition 112) tagged `nuget-packages-published`. The Packages job of that pipeline adds the
+  tag as its last step, on a build that is not a pull request, once its packages were built,
+  tested and published (`stage-build-packages.yml`); the download takes failed and partially
+  succeeded runs too, so a red stage elsewhere in a run does not decide which packages the nightly
+  tests, and a run that built no packages (documentation only) has no tag. The nightly fails when
+  that run finished over 7 days ago, naming the run, its date and its commit: `main` has then
+  published no packages for a week. A run that cannot be read fails it too; packages built from
+  another commit than the one checked out are an information line, since that is most nights. It
+  runs only once it is registered in Azure DevOps, and finds packages only once a run of `main` has
+  added the tag.
+
+**Aspire versions.** As for the desktop head: Aspire 17.0.0 for the AppHost and the CLI, with the
+AppHost package built against 13.6.5. No run covers an AppHost on 13.6.5.
+
+**Not covered.** An iOS build that carries a relay id, and the device heads, wait for lot 8 in the
+sample. Hot Reload over the relay, as for the desktop head.
 
 ### Mobile target picker (all four mobile heads)
 

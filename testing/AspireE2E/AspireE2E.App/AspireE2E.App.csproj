@@ -1,0 +1,43 @@
+<Project Sdk="Uno.Sdk.Private">
+  <PropertyGroup>
+    <!-- One target framework per head the AppHost can start. -->
+    <TargetFrameworks>net10.0-desktop</TargetFrameworks>
+    <!--
+      The Android emulator head, only in a run that tests it: its build needs the Android workload and SDK, which an agent
+      that tests the desktop head does not have. AspireE2EHeads comes from PackedPackages.props, which the AppHost's build
+      of the head and the dev server read too.
+    -->
+    <TargetFrameworks Condition="$([System.String]::Copy(',$(AspireE2EHeads),').Contains(',android,'))">$(TargetFrameworks);net10.0-android</TargetFrameworks>
+
+    <OutputType>Exe</OutputType>
+    <!-- EXTEXP0001: RemoveAllResilienceHandlers, for the client that measures the relay's own limits. -->
+    <NoWarn>$(NoWarn);EXTEXP0001</NoWarn>
+    <UnoSingleProject>true</UnoSingleProject>
+
+    <ApplicationTitle>AspireE2E</ApplicationTitle>
+    <ApplicationId>uno.extensions.aspiree2e</ApplicationId>
+    <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationPublisher>Uno Platform</ApplicationPublisher>
+    <Description>Probe app of the Uno.Extensions.Aspire end-to-end test.</Description>
+
+    <UnoFeatures>
+      Hosting;
+      Logging;
+      Configuration;
+      HttpKiota;
+      HttpRefit;
+      Serialization;
+    </UnoFeatures>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The JSON the app and the API exchange: one source for both. -->
+    <Compile Include="..\Shared\Contracts.cs" Link="Shared\Contracts.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Uno.Extensions.Aspire" />
+  </ItemGroup>
+
+</Project>

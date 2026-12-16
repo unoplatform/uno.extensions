@@ -1,0 +1,128 @@
+# The Aspire end-to-end test with the Android emulator head: a real AppHost, a real dev server and the probe app on an
+# emulator, whose calls to the API go through the dev server relay, against packed packages (artifact NuGet_Packages): the
+# dev server add-in and the build logic exist in the package only. See specs/027-aspire-support/spec.md, "End-to-end
+# test", for what each run checks and why the slow checks run nightly only.
+parameters:
+  # true: the nightly run (aspire-e2e-nightly.yml), which adds the 100 s wait, dev server loss and the lease.
+  - name: Nightly
+    type: boolean
+    default: false
+  # Where the packages come from: `current`, the Packages stage of this run; `main`, those of the latest run of the
+  # uno.extensions pipeline on main that published its packages (templates/aspire-e2e-prerequisites.yml).
+  - name: PackageSource
+    type: string
+    default: current
+    values:
+      - current
+      - main
+
+jobs:
+  - job: Aspire_E2E_Android${{ iif(parameters.Nightly, '_Nightly', '') }}
+    displayName: "Aspire End-to-End - Android Emulator${{ iif(parameters.Nightly, ' (nightly)', '') }}"
+    # The budget, at each limit (aspire-e2e-android.sh sets the emulator's): the cmdline-tools' download, 3 attempts of
+    # 3 minutes and 20 s between them, about 9.5 minutes; sdkmanager, 20; the boot, 10; the script's own time limit, 45
+    # (60 nightly), and its watchdog's 3; the emulator's stop, about 1. That is 88.5 minutes (103.5), which leaves 31.5
+    # (46.5) of the job's for the steps before the wrapper (uno-check with the Android SDK, the longest, has no limit of
+    # its own) and the logs' publication, so the script, not the job's timeout, stops the AppHost and keeps the logs.
+    timeoutInMinutes: ${{ iif(parameters.Nightly, 150, 120) }}
+    # On a cancel: up to 5 minutes for the step (PROCESS_SIGINT_TIMEOUT plus PROCESS_SIGTERM_TIMEOUT, below), then about 3
+    # for the publication of the logs, which runs on a cancel too (always()).
+    cancelTimeoutInMinutes: 8
+
+    pool:
+      vmImage: 'ubuntu-24.04'
+
+    variables:
+      # Read by host-cleanup-linux.sh: the app is built with the agent's Android SDK.
+      KEEP_ANDROID_SDK: 1
+      AspireE2EOutput: '$(Build.ArtifactStagingDirectory)/aspire-e2e-android'
+      # On a cancel the agent sends the step's process SIGINT, then SIGTERM after the first of these many milliseconds,
+      # then kills it after the second: the agent reads these variables as its knobs ProccessSigintTimeout and
+      # ProccessSigtermTimeout (AgentKnobs.cs; defaults 7.5 s and 2.5 s), and the Bash task passes the signals on to its
+      # script (bash.ts). The wrapper passes them on to the test, which writes its summary at once, then stops the AppHost
+      # and the app (up to about 3 minutes, its watchdog's margin); the wrapper then stops the emulator (up to about 1).
+      PROCESS_SIGINT_TIMEOUT: 240000
+      PROCESS_SIGTERM_TIMEOUT: 60000
+
+    steps:
+      - checkout: self
+        clean: true
+
+      - template: templates/host-cleanup-linux.yml
+
+      # The output folder, the .NET SDK, the canary update, the packages under test and the Aspire CLI.
+      - template: templates/aspire-e2e-prerequisites.yml
+        parameters:
+          OutputFolder: '$(AspireE2EOutput)'
+          PackageSource: ${{ parameters.PackageSource }}
+          # The .NET 10 SDK, the Android workload and the agent's Android SDK the app builds with.
+          DotnetInstall: uno-check-android
+
+      # An Android app gets the AppHost's values only from the Android workload 36.1.118 or later; an older one builds the app
+      # without them and warns UNOASPIRE102 (doc/Learn/Aspire/HowTo-Aspire.md). uno-check 1.34.1, which the other lanes pin
+      # (templates/dotnet-install-uno-check.yml), installs 36.0.0-rc.2 for the SDK 10.0.101, so this job alone moves the
+      # Android manifest to the version of the runs on developer machines. Loose manifests: uno-check installs that way.
+      # The SDK installs a workload only if it can create a file in its metadata folder; runs 253762 and 253764 could not
+      # ("Inadequate permissions"), with the job's own SDK first on the PATH. The step makes the job's own SDK folder the
+      # agent user's, and writable, before it updates.
+      - bash: |
+          set -euo pipefail
+          dotnet="${DOTNET_ROOT}/dotnet"
+          if ! { mkdir -p "${DOTNET_ROOT}/metadata" && touch "${DOTNET_ROOT}/metadata/.aspire-e2e-write-test"; } 2>/dev/null; then
+            echo "${DOTNET_ROOT} is not writable by $(id -un): taking ownership"
+            sudo chown -R "$(id -un)" "${DOTNET_ROOT}"
+            chmod -R u+w "${DOTNET_ROOT}"
+          fi
+          rm -f "${DOTNET_ROOT}/metadata/.aspire-e2e-write-test"
+          rollback="$(Agent.TempDirectory)/aspire-e2e-android-workload.json"
+          printf '{ "microsoft.net.sdk.android": "%s" }\n' "${ANDROID_WORKLOAD_MANIFEST}" > "${rollback}"
+          "${dotnet}" workload config --update-mode manifests
+          "${dotnet}" workload update --from-rollback-file "${rollback}" --source https://api.nuget.org/v3/index.json
+          "${dotnet}" workload list
+        displayName: 'Update the Android workload'
+        retryCountOnTaskFailure: 2
+        env:
+          ANDROID_WORKLOAD_MANIFEST: 36.1.135/10.0.100
+
+      # See stage-runtime-tests-android.yml: without it the emulator falls back to a software CPU, ten times slower.
+      - bash: |
+          if [ -e /dev/kvm ]; then
+            sudo chown "${USER}" /dev/kvm || true
+            sudo chmod 666 /dev/kvm || true
+            ls -l /dev/kvm
+          else
+            echo "ERROR: /dev/kvm is not exposed on this agent." >&2
+            exit 1
+          fi
+        displayName: 'Ensure KVM access'
+
+      # The wrapper boots the emulator, runs the script against it and stops it. exec: the agent's signals reach the
+      # wrapper directly, which passes them on to the script.
+      - bash: |
+          exec build/test-scripts/aspire-e2e-android.sh ${{ iif(parameters.Nightly, '--nightly --timeout 3600', '--timeout 2700') }}
+        displayName: 'Run the end-to-end test'
+        workingDirectory: $(Build.SourcesDirectory)
+        env:
+          BUILD_SOURCESDIRECTORY: $(Build.SourcesDirectory)
+          ASPIRE_E2E_PACKAGES: $(Pipeline.Workspace)/NuGet_Packages
+          ASPIRE_E2E_OUTPUT: $(AspireE2EOutput)
+          # The ports of the runs on developer machines, so the logs of both read alike; the agent is fresh, so they are free.
+          ASPIRE_E2E_DASHBOARD_PORT: 15680
+          ASPIRE_E2E_OTLP_PORT: 19680
+          ASPIRE_E2E_RESOURCE_PORT: 20680
+          ASPIRE_E2E_API_HTTP_PORT: 5501
+          ASPIRE_E2E_API_HTTPS_PORT: 5502
+          # The builds the run starts (the sample, the AppHost's head) leave no MSBuild node or compiler server running
+          # beside the emulator on a 4-core agent, and none outlives the run.
+          MSBUILDDISABLENODEREUSE: 1
+          UseSharedCompilation: false
+
+      # The log of every resource, the emulator's logcat, the report, the build's binary log: all a red run leaves. One
+      # artifact per attempt, so a re-run does not fail on the name of the first.
+      - task: PublishPipelineArtifact@1
+        displayName: 'Publish the logs'
+        condition: always()
+        inputs:
+          targetPath: '$(AspireE2EOutput)'
+          artifact: "aspire-e2e-android${{ iif(parameters.Nightly, '-nightly', '') }}-logs-$(System.JobAttempt)"
+          publishLocation: 'pipeline'

@@ -94,7 +94,7 @@ public class Given_DevServerHttpHandler
 
 		var sending = () => invoker.SendAsync(request, CancellationToken.None);
 
-		(await sending.Should().ThrowAsync<HttpRequestException>()).WithMessage("*dev server*not connected*");
+		(await sending.Should().ThrowAsync<HttpRequestException>()).WithMessage("*dev server*is not connected*");
 		_network.Attempts.Should().Be(0);
 	}
 
@@ -211,7 +211,7 @@ public class Given_DevServerHttpHandler
 		await _devServer.WaitForRequestAsync();
 		_devServer.Client.Disconnected();
 
-		(await FluentActions.Awaiting(() => sending).Should().ThrowAsync<HttpRequestException>()).WithMessage("*connection*closed*");
+		(await FluentActions.Awaiting(() => sending).Should().ThrowAsync<HttpRequestException>()).WithMessage("*connection*closed before its answer arrived*");
 	}
 
 	// The answer of one request must never complete another, and the connection takes one frame at a time.

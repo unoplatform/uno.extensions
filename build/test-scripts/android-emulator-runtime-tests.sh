@@ -53,58 +53,23 @@ echo "Using APK: ${apk_path}"
 
 # Provision a writable SDK under the build dir. The hosted ubuntu image ships an SDK with only
 # versioned cmdline-tools/<ver>/bin, not cmdline-tools/latest/bin, so a generic PATH export finds
-# nothing. Owning our own location keeps this self-contained.
+# nothing. Owning our own location keeps this self-contained. The emulator, its SDK and AVD are
+# android-emulator.sh's, shared with the Aspire end-to-end lane.
 export ANDROID_HOME="${build_root}/android-sdk"
 export ANDROID_SDK_ROOT="${ANDROID_HOME}"
-# Pin where AVDs live. avdmanager and emulator each fall back through their own list of
-# default locations ($ANDROID_AVD_HOME, $ANDROID_SDK_HOME/avd, $HOME/.android/avd) and in
-# build 228835 they disagreed: create reported success, then the emulator exited immediately
-# with "Unknown AVD name [uno-extensions-rt-avd]". Both honour ANDROID_AVD_HOME, so setting it
-# removes the guesswork.
 export ANDROID_AVD_HOME="${build_root}/android-avd"
-mkdir -p "${ANDROID_AVD_HOME}"
-
-if [[ ! -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]]; then
-  echo "Provisioning Android cmdline-tools under ${ANDROID_HOME}..."
-  mkdir -p "${ANDROID_HOME}/cmdline-tools"
-  cmdline_tools_zip="commandlinetools-linux-11076708_latest.zip"
-  tmp_zip="$(mktemp -d)/${cmdline_tools_zip}"
-  curl -fsSL "https://dl.google.com/android/repository/${cmdline_tools_zip}" -o "${tmp_zip}"
-  unzip -q "${tmp_zip}" -d "${ANDROID_HOME}/cmdline-tools"
-  rm -f "${tmp_zip}"
-  # The zip extracts to cmdline-tools/cmdline-tools/...; sdkmanager expects cmdline-tools/latest/.
-  mv "${ANDROID_HOME}/cmdline-tools/cmdline-tools" "${ANDROID_HOME}/cmdline-tools/latest"
-fi
-
-SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
-AVDMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/avdmanager"
 export PATH="${ANDROID_HOME}/platform-tools:${ANDROID_HOME}/emulator:${ANDROID_HOME}/cmdline-tools/latest/bin:${PATH}"
 
-yes | "${SDKMANAGER}" --sdk_root="${ANDROID_HOME}" --licenses >/dev/null 2>&1 || true
+EMULATOR_SDK="${ANDROID_HOME}"
+EMULATOR_AVD_HOME="${ANDROID_AVD_HOME}"
+EMULATOR_ADB="${ANDROID_HOME}/platform-tools/adb"
+EMULATOR_LOG="${emulator_log}"
+EMULATOR_PORT=5554
+source "${BUILD_SOURCESDIRECTORY}/build/test-scripts/android-emulator.sh"
 
-# Not silenced: this step downloads the system image, platform-tools and build-tools on a clean
-# agent and dominates the job's wall clock. When the job hit its timeout in build 227603 the log
-# showed nothing between "Provisioning" and "Emulator starting", which made a slow download look
-# indistinguishable from a hang.
-echo "Installing Android SDK packages (this is the slow step on a clean agent)..."
-date -u +"  start: %H:%M:%SZ"
-"${SDKMANAGER}" --sdk_root="${ANDROID_HOME}" --install "${AVD_IMAGE}" "platform-tools" "emulator" "build-tools;34.0.0"
-date -u +"  done:  %H:%M:%SZ"
-
-# Output is not discarded: avdmanager reports "success" on stdout but also reports several
-# real problems there while still exiting 0, which is how the location mismatch above stayed
-# invisible for two builds.
-echo "no" | "${AVDMANAGER}" create avd -n "${AVD_NAME}" -k "${AVD_IMAGE}" --device "${AVD_DEVICE}" --force
-
-if ! emulator -list-avds | grep -qx "${AVD_NAME}"; then
-  echo "ERROR: ${AVD_NAME} was created but the emulator cannot see it." >&2
-  echo "ANDROID_AVD_HOME=${ANDROID_AVD_HOME}" >&2
-  echo "emulator -list-avds:" >&2
-  emulator -list-avds >&2 || true
-  find "${ANDROID_AVD_HOME}" "${HOME}/.android/avd" -maxdepth 1 2>/dev/null >&2 || true
-  exit 1
-fi
-echo "AVD ${AVD_NAME} ready in ${ANDROID_AVD_HOME}."
+# build-tools: aapt, which reads the package name and launcher activity from the APK below.
+emulator_provision "${AVD_IMAGE}" "platform-tools" "emulator" "build-tools;34.0.0"
+emulator_create_avd "${AVD_NAME}" "${AVD_IMAGE}" "${AVD_DEVICE}"
 
 # Read package name + launcher activity from the APK so the script stays in sync with whatever
 # ApplicationId the csproj produced.
@@ -132,7 +97,6 @@ device_result_base="/storage/emulated/0/Android/data/${PACKAGE_NAME}/files/uno-e
 
 adb start-server
 
-EMULATOR_PID=""
 LOGCAT_PID=""
 
 cleanup() {
@@ -141,68 +105,15 @@ cleanup() {
     wait "${LOGCAT_PID}" 2>/dev/null || true
   fi
   if [[ -n "${EMULATOR_PID}" ]]; then
-    adb -s emulator-5554 emu kill 2>/dev/null || true
-    # Bounded: in build 239767 the emulator acknowledged `emu kill` but never exited, and an
-    # unbounded `wait` held a green 2-minute run for 98 minutes. Force it (qemu is a child of the
-    # `emulator` launcher, so kill it by name too).
-    for _ in $(seq 1 30); do
-      kill -0 "${EMULATOR_PID}" 2>/dev/null || break
-      sleep 1
-    done
-    if kill -0 "${EMULATOR_PID}" 2>/dev/null; then
-      echo "Emulator still running 30s after 'emu kill'; killing it."
-      kill -9 "${EMULATOR_PID}" 2>/dev/null || true
-    fi
+    emulator_stop
+    # qemu is a child of the `emulator` launcher: kill it by name too.
     pkill -9 -f "qemu-system.*${AVD_NAME}" 2>/dev/null || true
-    wait "${EMULATOR_PID}" 2>/dev/null || true
   fi
 }
 trap cleanup EXIT
 
-emulator -avd "${AVD_NAME}" \
-  -no-window -no-audio -no-boot-anim \
-  -no-snapshot -wipe-data \
-  -no-metrics \
-  -gpu swiftshader_indirect \
-  -accel on \
-  -port 5554 \
-  >"${emulator_log}" 2>&1 &
-EMULATOR_PID=$!
-echo "Emulator starting (pid=${EMULATOR_PID}, log=${emulator_log})"
-
-# `adb wait-for-device` blocks forever when the emulator never registers. In build 228812 that
-# turned a dead emulator into the full 120-minute job timeout, and a canceled job skips even the
-# `condition: always()` artifact step - so the emulator log, the only place the reason appears,
-# was never published. The wait below is bounded, notices the emulator process dying, and prints
-# that log inline.
-emulator_died() {
-  echo "ERROR: $1" >&2
-  echo "----- ${emulator_log} (last 200 lines) -----" >&2
-  tail -n 200 "${emulator_log}" >&2 || true
-  echo "----- end emulator log -----" >&2
-  exit 1
-}
-
-echo "Waiting for emulator boot (timeout=${EMULATOR_BOOT_TIMEOUT}s)..."
-SECONDS=0
-while true; do
-  if ! kill -0 "${EMULATOR_PID}" 2>/dev/null; then
-    emulator_died "emulator process exited after ${SECONDS}s without booting"
-  fi
-  if [[ ${SECONDS} -ge ${EMULATOR_BOOT_TIMEOUT} ]]; then
-    emulator_died "emulator did not boot within ${EMULATOR_BOOT_TIMEOUT}s"
-  fi
-  if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == "1" ]]; then
-    break
-  fi
-  sleep 2
-done
-echo "Emulator booted in ${SECONDS}s."
-
-# Stop animations racing the tests.
-adb shell settings put global window_animation_scale 0 || true
-adb shell settings put global transition_animation_scale 0 || true
-adb shell settings put global animator_duration_scale 0 || true
+emulator_start "${AVD_NAME}"
+emulator_wait_for_boot
 
 adb logcat -c || true
 adb logcat >"${logcat_log}" 2>&1 &
