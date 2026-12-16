@@ -487,11 +487,12 @@ dev server: HttpRelayProcessor ─► allow-list of the head's relay file ─►
     the connection closed makes the client reconnect, and the client reports the loss from inside
     that send, before it connects. So a request the service ran is never reported as failed for a
     connection that closed before it was sent. The price: a connection really lost while a send is
-    under way, from the reconnect to the write, is not seen. That request ends on the caller's
-    timeout: the resilience handler's 10-second attempt by default, which retries a safe method
-    and fails the others with its own timeout error; without it, `HttpClient`'s 100 seconds or
-    the relay's 105. Telling the two losses apart would take the connection each notice is about,
-    which the send function does not carry.
+    under way, until the send returns, is not seen, with or without a reconnect. The send runs off
+    the caller's context so that a busy UI thread does not lengthen that window. That request ends
+    on the caller's timeout: the resilience handler's 10-second attempt by default, which retries a
+    safe method and fails the others with its own timeout error; without it, `HttpClient`'s 100
+    seconds or the relay's 105. Telling the two losses apart would take the connection each notice
+    is about, which the send function does not carry.
   - A synchronous `Send` to a placeholder throws `NotSupportedException`.
 - **Dev server.** `HttpRelayProcessor`, in the same add-in, takes the connection's
   `IRemoteControlServer` in its constructor. For each request frame it:
