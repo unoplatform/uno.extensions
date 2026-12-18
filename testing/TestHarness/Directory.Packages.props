@@ -23,8 +23,9 @@
     <!--<PackageVersion Include="Microsoft.Toolkit.Uwp.UI" Version="7.1.2" />
 		<PackageVersion Include="Microsoft.UI.Xaml" Version="2.8.5" />-->
     <!--<PackageVersion Include="Microsoft.Web.WebView2" Version="1.0.2365.46" />-->
-    <PackageVersion Include="Refit" Version="7.2.22" />
-    <PackageVersion Include="Refit.HttpClientFactory" Version="7.2.22" />
+    <PackageVersion Include="Refit" Version="17.1.0" />
+    <PackageVersion Include="Refit.HttpClientFactory" Version="17.1.0" />
+    <PackageVersion Include="Refit.HttpClientFactory.Reflection" Version="17.1.0" />
     <PackageVersion Include="Swashbuckle.AspNetCore" Version="6.2.3" />
     <PackageVersion Include="System.ComponentModel.Annotations" Version="5.0.0" />
     <PackageVersion Include="System.IdentityModel.Tokens.Jwt" Version="7.1.2" />
