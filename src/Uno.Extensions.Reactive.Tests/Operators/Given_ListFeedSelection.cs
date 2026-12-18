@@ -1,6 +1,8 @@
 ﻿using System;
 using System.Collections.Immutable;
+using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -918,5 +920,85 @@ public partial class Given_ListFeedSelection : FeedTests
 		await selection.Should().BeAsync(r => r
 			.Message(Data.None, Error.No, Progress.Final)
 			.Message(5, Error.No, Progress.Final));
+	}
+
+	[TestMethod]
+	public async Task When_SelectedFromList_And_SourceRefreshedBeforeSelectionReachesState_Then_SelectionKept()
+	{
+		var selection = State<int>.Empty(this).Record();
+		var heldSelection = new HeldUpdatesState<int>(selection.Feed);
+		var list = ListFeed.Async(async _ => Enumerable.Range(0, 10).ToImmutableList());
+		var sut = new ListFeedSelection<int, int>(list, heldSelection, InfoToItem, ItemToInfo, "sut");
+		var result = sut.Record();
+
+		await result.WaitForMessages(1);
+		(await sut.TrySelectAsync(5, CT)).Should().BeTrue();
+
+		(await sut.TryRefreshAsync(CT)).Should().BeTrue();
+		await result.WaitForMessages(3);
+
+		result.Last().Current.GetSelectionInfo().Should().Be(SelectionInfo.Single(5));
+
+		heldSelection.Release();
+		await selection.Should().BeAsync(r => r
+			.Message(Data.None, Error.No, Progress.Final)
+			.Message(5, Error.No, Progress.Final));
+	}
+
+	[TestMethod]
+	public async Task When_SelectedFromList_And_NextPageLoadedBeforeSelectionReachesState_Then_SelectionKept()
+	{
+		var selection = State<int>.Empty(this).Record();
+		var heldSelection = new HeldUpdatesState<int>(selection.Feed);
+		var list = ListFeed.PaginatedAsync<int>(async (page, _) => Enumerable.Range((int)page.CurrentCount, 20).ToImmutableList());
+		var sut = new ListFeedSelection<int, int>(list, heldSelection, InfoToItem, ItemToInfo, "sut");
+		var result = sut.Record();
+
+		await result.WaitForMessages(1);
+		(await sut.TrySelectAsync(5, CT)).Should().BeTrue();
+
+		sut.Requests.RequestMoreItems(20);
+		await result.WaitForMessages(3);
+
+		result.Last().Current.Data.SomeOrDefault().Should().HaveCount(40);
+		result.Last().Current.GetSelectionInfo().Should().Be(SelectionInfo.Single(5));
+
+		heldSelection.Release();
+		await selection.Should().BeAsync(r => r
+			.Message(Data.None, Error.No, Progress.Final)
+			.Message(5, Error.No, Progress.Final));
+	}
+
+	private static Option<int> InfoToItem(IImmutableList<int> items, SelectionInfo selection, Option<int> _)
+		=> selection.TryGetSelectedItem(items, out var item) ? Option.Some(item) : Option.None<int>();
+
+	private static SelectionInfo ItemToInfo(IImmutableList<int> items, Option<int> selectedItem)
+		=> selectedItem.IsSome(out var item) && items.IndexOf(item) is >= 0 and var index
+			? SelectionInfo.Single((uint)index)
+			: SelectionInfo.Empty;
+
+	/// <summary>
+	/// A state which holds the updates pushed to it until <see cref="Release"/>, so a test decides when a selection made on the list reaches the selection state.
+	/// </summary>
+	private sealed class HeldUpdatesState<T>(IState<T> inner) : IState<T>, IStateImpl
+	{
+		private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+		public SourceContext Context => ((IStateImpl)inner).Context;
+
+		public IRequestSource Requests => inner.Requests;
+
+		public void Release() => _released.TrySetResult();
+
+		public IAsyncEnumerable<Message<T>> GetSource(SourceContext context, CancellationToken ct = default)
+			=> inner.GetSource(context, ct);
+
+		public async ValueTask UpdateMessageAsync(Action<MessageBuilder<T>> updater, CancellationToken ct = default)
+		{
+			await _released.Task.WaitAsync(ct);
+			await inner.UpdateMessageAsync(updater, ct);
+		}
+
+		public ValueTask DisposeAsync() => inner.DisposeAsync();
 	}
 }

@@ -28,6 +28,7 @@ internal sealed class ListFeedSelection<TSource, TOther> : IListState<TSource>, 
 
 	private int _state = State.New;
 	private IState<IImmutableList<TSource>>? _impl;
+	private volatile SelectionFeedUpdate? _selectionFromState;
 
 	private static class State
 	{
@@ -104,6 +105,12 @@ internal sealed class ListFeedSelection<TSource, TOther> : IListState<TSource>, 
 					{
 						// This is an explicit selection change from the caller
 						u.Set(SelectionUpdateSource, this);
+
+						// It reaches the selection state asynchronously, while the source can publish a new list before that,
+						// so it is tracked now to be re-applied on that list. https://github.com/unoplatform/uno.extensions/issues/3258
+						_selectionFromState?.TrackSelectionFromList(
+							updatedData.SomeOrDefault(ImmutableList<TSource>.Empty),
+							u.GetSelectionInfo() ?? SelectionInfo.Empty);
 					}
 				},
 				ct)
@@ -126,8 +133,6 @@ internal sealed class ListFeedSelection<TSource, TOther> : IListState<TSource>, 
 		var impl = new StateImpl<IImmutableList<TSource>>(Context, _source.AsFeed(), SubscriptionMode.Eager);
 		_impl = impl;
 
-		SelectionFeedUpdate? currentSelectionFromState = null;
-
 		Context
 			.GetOrCreateSource(_selectionState)
 			.Where(msg => msg.Changes.Contains(MessageAxis.Data))
@@ -146,6 +151,7 @@ internal sealed class ListFeedSelection<TSource, TOther> : IListState<TSource>, 
 		{
 			// Note: We sync only the SelectedItem. Error, Transient and any other axis are **not** expected to flow between the 2 sources.
 
+			var currentSelectionFromState = _selectionFromState;
 			if (otherMsg.Current.Get(SelectionUpdateSource) == this && currentSelectionFromState is not null)
 			{
 				// The selection has been made on the list, which is already selected accordingly, so we don't re-apply it now.
@@ -167,7 +173,7 @@ internal sealed class ListFeedSelection<TSource, TOther> : IListState<TSource>, 
 				impl.Inner.Add(updatedSelectionFromState);
 			}
 
-			currentSelectionFromState = updatedSelectionFromState;
+			_selectionFromState = updatedSelectionFromState;
 		}
 
 		async ValueTask SyncFromListToState(Message<IImmutableList<TSource>> implMsg, CancellationToken ct)
@@ -215,6 +221,24 @@ internal sealed class ListFeedSelection<TSource, TOther> : IListState<TSource>, 
 		{
 			get { lock (_gate) { return _other; } }
 			set { lock (_gate) { _other = value; } }
+		}
+
+		/// <summary>
+		/// Tracks a selection made on the list, before the selection state has been updated with it.
+		/// </summary>
+		public void TrackSelectionFromList(IImmutableList<TSource> items, SelectionInfo selection)
+		{
+			lock (_gate)
+			{
+				try
+				{
+					_other = _owner._selectionToOther(items, selection, _other);
+				}
+				catch (Exception)
+				{
+					// Not tracked. The same failure is logged when the selection is pushed to the state.
+				}
+			}
 		}
 
 		public bool IsActive(Message<IImmutableList<TSource>>? parent, bool parentChanged, IMessageEntry<IImmutableList<TSource>> msg)
