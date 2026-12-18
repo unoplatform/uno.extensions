@@ -928,7 +928,7 @@ public partial class Given_ListFeedSelection : FeedTests
 		var selection = State<int>.Empty(this).Record();
 		var heldSelection = new HeldUpdatesState<int>(selection.Feed);
 		var list = ListFeed.Async(async _ => Enumerable.Range(0, 10).ToImmutableList());
-		var sut = new ListFeedSelection<int, int>(list, heldSelection, InfoToItem, ItemToInfo, "sut");
+		var sut = ListFeedSelection<int>.Create(list, heldSelection, "sut");
 		var result = sut.Record();
 
 		await result.WaitForMessages(1);
@@ -951,7 +951,7 @@ public partial class Given_ListFeedSelection : FeedTests
 		var selection = State<int>.Empty(this).Record();
 		var heldSelection = new HeldUpdatesState<int>(selection.Feed);
 		var list = ListFeed.PaginatedAsync<int>(async (page, _) => Enumerable.Range((int)page.CurrentCount, 20).ToImmutableList());
-		var sut = new ListFeedSelection<int, int>(list, heldSelection, InfoToItem, ItemToInfo, "sut");
+		var sut = ListFeedSelection<int>.Create(list, heldSelection, "sut");
 		var result = sut.Record();
 
 		await result.WaitForMessages(1);
@@ -969,13 +969,24 @@ public partial class Given_ListFeedSelection : FeedTests
 			.Message(5, Error.No, Progress.Final));
 	}
 
-	private static Option<int> InfoToItem(IImmutableList<int> items, SelectionInfo selection, Option<int> _)
-		=> selection.TryGetSelectedItem(items, out var item) ? Option.Some(item) : Option.None<int>();
+	[TestMethod]
+	public async Task When_SelectedFromList_Then_SelectedFromState_Then_StateSelectionApplied()
+	{
+		var selection = State<int>.Empty(this).Record();
+		var list = ListFeed.Async(async _ => Enumerable.Range(0, 10).ToImmutableList());
+		var sut = ListFeedSelection<int>.Create(list, selection.Feed, "sut");
+		var result = sut.Record();
 
-	private static SelectionInfo ItemToInfo(IImmutableList<int> items, Option<int> selectedItem)
-		=> selectedItem.IsSome(out var item) && items.IndexOf(item) is >= 0 and var index
-			? SelectionInfo.Single((uint)index)
-			: SelectionInfo.Empty;
+		await result.WaitForMessages(1);
+		(await sut.TrySelectAsync(5, CT)).Should().BeTrue();
+		await selection.WaitForMessages(2);
+
+		// The list selection is a volatile update, re-applied when the state's selection replaces the previous one.
+		await selection.Feed.UpdateMessageAsync(m => m.Data(Option.Some(7)), CT);
+		await result.WaitForMessages(3);
+
+		result.Last().Current.GetSelectionInfo().Should().Be(SelectionInfo.Single(7));
+	}
 
 	/// <summary>
 	/// A state which holds the updates pushed to it until <see cref="Release"/>, so a test decides when a selection made on the list reaches the selection state.

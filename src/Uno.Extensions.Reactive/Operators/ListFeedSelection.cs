@@ -75,7 +75,9 @@ internal sealed class ListFeedSelection<TSource, TOther> : IListState<TSource>, 
 
 	/// <inheritdoc />
 	public async ValueTask UpdateMessageAsync(Action<MessageBuilder<IImmutableList<TSource>>> updater, CancellationToken ct)
-		=> await Enable()
+	{
+		var isTracked = false; // The updater is re-applied on each rebuild of the message, the selection is tracked only once.
+		await Enable()
 			.UpdateMessageAsync(
 				u =>
 				{
@@ -108,13 +110,18 @@ internal sealed class ListFeedSelection<TSource, TOther> : IListState<TSource>, 
 
 						// It reaches the selection state asynchronously, while the source can publish a new list before that,
 						// so it is tracked now to be re-applied on that list. https://github.com/unoplatform/uno.extensions/issues/3258
-						_selectionFromState?.TrackSelectionFromList(
-							updatedData.SomeOrDefault(ImmutableList<TSource>.Empty),
-							u.GetSelectionInfo() ?? SelectionInfo.Empty);
+						if (!isTracked)
+						{
+							isTracked = true;
+							_selectionFromState?.TrackSelectionFromList(
+								updatedData.SomeOrDefault(ImmutableList<TSource>.Empty),
+								u.GetSelectionInfo() ?? SelectionInfo.Empty);
+						}
 					}
 				},
 				ct)
 			.ConfigureAwait(false);
+	}
 
 	private IState<IImmutableList<TSource>> Enable()
 	{
@@ -163,6 +170,7 @@ internal sealed class ListFeedSelection<TSource, TOther> : IListState<TSource>, 
 			}
 
 			var updatedSelectionFromState = new SelectionFeedUpdate(this, otherMsg.Current.Data);
+			_selectionFromState = updatedSelectionFromState;
 
 			if (currentSelectionFromState is not null)
 			{
@@ -172,8 +180,6 @@ internal sealed class ListFeedSelection<TSource, TOther> : IListState<TSource>, 
 			{
 				impl.Inner.Add(updatedSelectionFromState);
 			}
-
-			_selectionFromState = updatedSelectionFromState;
 		}
 
 		async ValueTask SyncFromListToState(Message<IImmutableList<TSource>> implMsg, CancellationToken ct)
