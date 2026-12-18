@@ -28,6 +28,7 @@ On a collection `Reset`, `Selector.ResetIndexIfNeeded()` sets `SelectedIndex = -
 - The Windows path where the `ListView` reads selection through `ISelectionInfo`: not verified. `SelectionFacet.DeselectRange` is not guarded during a reset.
 - Grouped lists: the reset flag is in the shared raise wrapper, but no test covers them.
 - If the source publishes a new list before the state's first value reaches the list, a selection made on the list in between is not tracked.
+- With two quick selections on the list, the state's late echo of the first one can be re-applied once if the source publishes a new list before the echo of the second.
 - #2946 (a selection set by a command on a `ListState` not reaching the UI) was not investigated.
 
 ## Review
@@ -61,3 +62,4 @@ On a collection `Reset`, `Selector.ResetIndexIfNeeded()` sets `SelectedIndex = -
 - A selection made on the list reaches the selection state asynchronously, and the operator only recorded it once the state came back with it. A refresh or a page published in between re-applied the previous state value, so the list lost the selection while the state kept the item. `Given_ListFeedSelection.When_SelectedFromList_And_SourceRefreshed_Then_SelectionKept` and `..._NextPageLoaded_...` failed that way on a cold test host.
 - [x] `ListFeedSelection.UpdateMessageAsync` records the selection in the operator's update as part of the list update itself.
 - [x] Unit tests `..._SourceRefreshedBeforeSelectionReachesState_...` and `..._NextPageLoadedBeforeSelectionReachesState_...`, which hold the push to the state: both fail without the fix.
+- [x] The list's updater is re-applied on each rebuild of the message, so the selection is recorded only the first time it runs; a replay could otherwise overwrite a newer value from the state. Guarded by `..._Then_SelectedFromState_Then_StateSelectionApplied`.
