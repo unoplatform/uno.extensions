@@ -70,6 +70,8 @@
 						Content="Visual States" />
 				<Button uen:Navigation.Request="SkeletonFeed"
 						Content="Skeleton FeedView" />
+				<Button uen:Navigation.Request="FeedViewReload"
+						Content="FeedView reload (cached page)" />
 				<Button uen:Navigation.Request="PanelVisibility"
 						Content="Visibility" />
 				<Button uen:Navigation.Request="AdHoc"
