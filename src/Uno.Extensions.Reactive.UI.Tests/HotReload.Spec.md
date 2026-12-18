@@ -78,9 +78,7 @@ Each scenario should:
   `"updated"`.
 - **Assertion**: Original ViewModel's bound TextBlock updates to `"updated"`;
   new ViewModel instance also shows `"updated"`.
-- **Status**: Failing — MVUX feeds don't re-evaluate when a called method's
-  body changes via HR. The Feed lambda itself is unchanged so the pipeline has
-  no signal to refresh.
+- **Status**: Passing (since #3095).
 
 ### 4.2 Feed property remove/re-add (implemented)
 
@@ -164,8 +162,7 @@ Each scenario should:
 - **Model**: `MvuxHotReloadStateRemoveModel` (reuses State remove model).
 - **HR change**: Single delta — change lambda return value.
 - **Assertion**: Original VM and new VM both show `"updated"`.
-- **Status**: Failing — lambda body value changes do not trigger Feed/State
-  re-evaluation (same limitation as 4.1).
+- **Status**: Passing.
 
 ### 4.9 AsyncEnumerable Feed remove/re-add (implemented)
 
@@ -205,8 +202,7 @@ Each scenario should:
   cross-type dependency path with a captured ctor arg.
 - **Assertion**: A second ViewModel constructed with the same prefix
   after HR shows the post-HR value (`"hello-updated"`).
-- **Status**: Failing on this branch — requires the public-ctor
-  `TryHotPatch` placement from `dev/mara/fix-mvux-hr`.
+- **Status**: Passing.
 
 ### 4.12 Inheritance parent-only HR (implemented)
 
@@ -222,8 +218,7 @@ Each scenario should:
   the `ParentValue` lambda literal.
 - **Assertion**: The live child VM's `ParentValue` updates to the new
   value; `ChildValue` stays at its original value (not blanked).
-- **Status**: Failing on this branch — requires inheritance support
-  from `dev/mara/fix-mvux-hr` (base-type walk + base-only-patch).
+- **Status**: Passing.
 
 ### 4.13 Add derived feed next to a live state and command (implemented)
 
