@@ -652,6 +652,11 @@ public class FrameNavigator : ControlNavigator<Frame>, IStackNavigator
 			lastRoute = lastRoute.Next();
 		}
 		Route = lastRoute;
+
+		if (Region.Parent?.Navigator() is PanelVisiblityNavigator pvn)
+		{
+			pvn.UpdateCurrentRoute(lastRoute);
+		}
 	}
 
 	// Replaced by a fresh source, then cancelled, when the frame content is swapped outside navigation
