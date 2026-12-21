@@ -2,8 +2,9 @@
 	<Import Project="$(MSBuildThisFileDirectory)..\Directory.Packages.props" />
 	<ItemGroup>
 		<PackageVersion Include="Microsoft.Net.Compilers.Toolset" Version="4.2.0" />
-		<PackageVersion Include="Refit" Version="7.2.22" />
-		<PackageVersion Include="Refit.HttpClientFactory" Version="7.2.22" />
+		<PackageVersion Include="Refit" Version="17.1.0" />
+		<PackageVersion Include="Refit.HttpClientFactory" Version="17.1.0" />
+		<PackageVersion Include="Refit.HttpClientFactory.Reflection" Version="17.1.0" />
 		<PackageVersion Include="System.Text.Json" Version="8.0.5" />
 	</ItemGroup>
 </Project>

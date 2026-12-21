@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Refit;
@@ -60,7 +61,7 @@ public static class ServiceCollectionExtensions
 			context,
 			options,
 			name: name,
-			httpClientFactory: (s, c) => Refit.HttpClientFactoryExtensions.AddRefitClient<TInterface>(s, settingsAction: serviceProvider =>
+			httpClientFactory: (s, c) => s.AddRefitClient<TInterface>(serviceProvider =>
 			{
 				var serializer = serviceProvider.GetService<IHttpContentSerializer>();
 				var settings = serializer is not null ? new RefitSettings() { ContentSerializer = serializer } : new RefitSettings();
@@ -68,7 +69,7 @@ public static class ServiceCollectionExtensions
 				var auth = serviceProvider.GetService<IAuthenticationTokenProvider>();
 				if (auth is not null)
 				{
-					settings.AuthorizationHeaderValueGetter = (requestMessage, ct) => auth.GetAccessToken();
+					settings.AuthorizationHeaderValueGetter = (requestMessage, ct) => new ValueTask<string>(auth.GetAccessToken());
 				}
 
 				settingsBuilder?.Invoke(serviceProvider, settings);
