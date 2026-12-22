@@ -20,6 +20,9 @@ For how the pieces fit together and what differs per platform, see the [Aspire o
 
 The steps cover the **desktop** target. For the browser, the Android emulator and the iOS simulator, see [WebAssembly](#webassembly), [Android emulator](#android-emulator) and [iOS simulator](#ios-simulator).
 
+> [!TIP]
+> For a new solution, the `-aspire` option of `dotnet new unoapp`, offered as **Aspire** in the template wizard, creates the AppHost project and does steps 1 to 4 for you. Add `-server` for an API that the AppHost starts. The steps below add Aspire to an existing solution.
+
 ### 1. Installation
 
 * Add the `Aspire` feature to the `UnoFeatures` of the app project:
