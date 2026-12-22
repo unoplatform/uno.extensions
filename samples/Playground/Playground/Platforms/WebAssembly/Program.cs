@@ -1,13 +1,18 @@
+using Uno.UI.Hosting;
+
 namespace Playground;
 
 public class Program
 {
-    private static App? _app;
-
-    public static int Main(string[] args)
+    public static async Task Main(string[] args)
     {
-        Microsoft.UI.Xaml.Application.Start(_ => _app = new App());
+        // The host loads the JavaScript exports before the application starts. Calling
+        // Application.Start directly skips that step and the app fails at start-up.
+        var host = UnoPlatformHostBuilder.Create()
+            .App(() => new App())
+            .UseWebAssembly()
+            .Build();
 
-        return 0;
+        await host.RunAsync();
     }
 }
