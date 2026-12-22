@@ -1,17 +1,17 @@
 ﻿<Project ToolsVersion="15.0">
 	<PropertyGroup>
-		<SkiaSharpVersion>4.151.1</SkiaSharpVersion>
+		<SkiaSharpVersion>4.158.1</SkiaSharpVersion>
 		<SvgSkiaVersion>3.0.6</SvgSkiaVersion>
-		<WinAppSdkVersion>2.4.0</WinAppSdkVersion>
-		<!-- Matches what Uno.Sdk.Private 7.0.29 supplies; Uno.Extensions.Hosting.WinUI now requires it. -->
-		<WinAppSdkBuildToolsVersion>10.0.28000.2705</WinAppSdkBuildToolsVersion>
-		<MicrosoftLoggingVersion>10.0.12</MicrosoftLoggingVersion>
+		<WinAppSdkVersion>2.5.1</WinAppSdkVersion>
+		<!-- Matches what the pinned Uno.Sdk.Private supplies; Uno.Extensions.Hosting.WinUI now requires it. -->
+		<WinAppSdkBuildToolsVersion>10.0.28000.2957</WinAppSdkBuildToolsVersion>
+		<MicrosoftLoggingVersion>10.0.14</MicrosoftLoggingVersion>
 		<WindowsCompatibilityVersion>8.0.15</WindowsCompatibilityVersion>
-		<MicrosoftIdentityClientVersion>4.87.0</MicrosoftIdentityClientVersion>
+		<MicrosoftIdentityClientVersion>4.92.0</MicrosoftIdentityClientVersion>
 		<CommunityToolkitMvvmVersion>8.4.2</CommunityToolkitMvvmVersion>
 		<PrismVersion>9.0.537</PrismVersion>
 		<!-- Browser, Navigation, SwipeRefreshLayout and Material are floors Microsoft.Maui.Core
-		     10.0.90 requires; below them the MauiEmbedding android head fails NU1605. -->
+		     requires; below them the MauiEmbedding android head fails NU1605. -->
 		<AndroidMaterialVersion>1.14.0.6</AndroidMaterialVersion>
 		<AndroidXLegacySupportV4Version>1.0.0.33</AndroidXLegacySupportV4Version>
 		<AndroidXSplashScreenVersion>1.2.0.3</AndroidXSplashScreenVersion>
@@ -22,10 +22,10 @@
 		<AndroidXSwipeRefreshLayoutVersion>1.2.0.3</AndroidXSwipeRefreshLayoutVersion>
 		<AndroidXNavigationVersion>2.9.8.1</AndroidXNavigationVersion>
 		<AndroidXCollectionVersion>1.6.0.1</AndroidXCollectionVersion>
-		<MauiVersion>10.0.90</MauiVersion>
+		<MauiVersion>10.0.120</MauiVersion>
 		<!-- Same as src/Directory.Packages.props, which says why the SDK defaults cannot be used. -->
-		<UnoToolkitVersion>11.0.1</UnoToolkitVersion>
-		<UnoThemesVersion>9.0.1</UnoThemesVersion>
+		<UnoToolkitVersion>11.1.1</UnoToolkitVersion>
+		<UnoThemesVersion>9.1.1</UnoThemesVersion>
 	</PropertyGroup>
 
 	<ItemGroup>
