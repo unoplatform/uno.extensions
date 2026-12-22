@@ -15,6 +15,8 @@
 		     is off here, so the fixed version is referenced directly. NU1510: an SDK that prunes the package says the
 		     reference is not needed; an SDK that does not prune it (CI's) restores 10.0.14 without it. -->
 		<PackageReference Include="System.Text.Json" NoWarn="NU1510" />
+		<!-- Same reason for YamlDotNet: Aspire.Hosting asks for 18.1.0, which GHSA-r5w3-c3gf-w53h covers. -->
+		<PackageReference Include="YamlDotNet" />
 	</ItemGroup>
 
 	<ItemGroup>
