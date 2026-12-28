@@ -125,7 +125,8 @@ Rejected:
   generation.
 - The arguments of an attribute other than `MetadataUpdateOriginalTypeAttribute` are never
   decoded by `GetOriginalType`.
-- A type whose original type cannot be loaded throws and warns at most once.
+- A type whose original type cannot be loaded throws and warns once (twice at most if two threads
+  hit it for the first time together).
 - Other exceptions from `GetOriginalType` are not caught.
 - `MetadataUpdateOriginalTypeAttribute` is not inherited, so reading only the type's own
   attributes finds the same attribute as before.
@@ -151,8 +152,8 @@ Reflection.Emit, and the class resets the hot-reload service before and after ea
   type in an assembly that does not exist (`FileNotFoundException`).
 - `When_AnotherAttributeCannotBeLoaded_Then_ModelUpdateIsTracked` — goes through
   `UpdateApplication` with a new model generation that carries an unrelated attribute whose `Type`
-  argument cannot be loaded, listed before the original-type attribute so the walk passes it. It
-  must be recorded as a shadow.
+  argument cannot be loaded, listed before the original-type attribute (asserted) so the walk passes
+  it. It must be recorded as a shadow.
 - `When_UnreadableModelTypePrecedesModelUpdate_Then_ModelUpdateIsTrackedAndFeedsAreNotified` — goes
   through `UpdateApplication` with a model type whose original cannot be loaded, then a new
   generation of another model. The second must be recorded as a shadow, and `ApplicationUpdated`

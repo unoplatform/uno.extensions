@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
@@ -33,7 +34,7 @@ public partial class Given_HotReloadService
 		var originalOnSecondCall = HotReloadService.GetOriginalType(unreadable);
 
 		original.Should().BeNull("a type whose original type cannot be loaded has no original type");
-		originalOnSecondCall.Should().BeNull("the type is remembered, not read again");
+		originalOnSecondCall.Should().BeNull("a type that failed keeps having no original type");
 	}
 
 	[TestMethod]
@@ -56,6 +57,8 @@ public partial class Given_HotReloadService
 		builder.SetCustomAttribute(new CustomAttributeBuilder(_originalTypeAttributeConstructor, new object[] { typeof(OriginalModelStub) }));
 		var modelGeneration = builder.CreateType()!;
 		AssertAttributesCannotBeRead<TypeLoadException>(modelGeneration);
+		AttributeIndex<TypeTagAttribute>(modelGeneration).Should().BeLessThan(AttributeIndex<MetadataUpdateOriginalTypeAttribute>(modelGeneration),
+			"the walk must pass the unreadable attribute before it reaches the original type");
 
 		HotReloadService.UpdateApplication(new[] { modelGeneration });
 
@@ -119,6 +122,9 @@ public partial class Given_HotReloadService
 		where TException : Exception
 		=> FluentActions.Invoking(() => type.GetCustomAttributes(inherit: false))
 			.Should().Throw<TException>("the test needs a type whose attributes cannot all be read");
+
+	private static int AttributeIndex<TAttribute>(Type type)
+		=> type.GetCustomAttributesData().ToList().FindIndex(attribute => attribute.AttributeType == typeof(TAttribute));
 
 	private static CustomAttributeBuilder ModelAttributeBuilder()
 		=> new(typeof(ModelAttribute).GetConstructor(new[] { typeof(Type) })!, new object[] { typeof(BindableStub) });
