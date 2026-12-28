@@ -2,13 +2,17 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Uno.Extensions.Hosting;
+using Uno.Extensions.Navigation.UI.Controls;
 using Uno.Extensions.Navigation.UI.Tests.Pages;
+using Uno.Extensions.Navigation.UI.Tests.ViewModels;
 using Uno.UI.RuntimeTests;
 
 namespace Uno.Extensions.Navigation.UI.Tests;
@@ -140,6 +144,95 @@ public class Given_NestedNavReloadRecovery
 			{
 				await host.StopAsync();
 			}
+		}
+	}
+
+	/// <summary>
+	/// Same re-graft, on the shape an app gets from <c>NavigateAsync&lt;Shell&gt;()</c> with a
+	/// view-model-only shell route: the root shows a FrameView and forwards an <b>empty</b> route,
+	/// which the child Frame only gets after <c>DefaultRouteRequest</c> resolves the IsDefault page.
+	/// With the children detached, that lookup sees an empty child list (#3364).
+	/// </summary>
+	[TestMethod]
+	public async Task When_ContentDetachedWhileDefaultRouteIsForwarded_Then_DefaultPageShownOnReattach()
+	{
+		var window = UnitTestsUIContentHelper.CurrentTestWindow!;
+		var root = new ContentControl
+		{
+			HorizontalAlignment = HorizontalAlignment.Stretch,
+			VerticalAlignment = VerticalAlignment.Stretch,
+			HorizontalContentAlignment = HorizontalAlignment.Stretch,
+			VerticalContentAlignment = VerticalAlignment.Stretch,
+		};
+
+		UnitTestsUIContentHelper.SaveOriginalContent();
+		window.Content = root;
+
+		// Detach inside the gap between the root navigator's "Region has N children" check and its
+		// dispatched read of those children: the trace line is written synchronously between the two.
+		var detachAfterChildCheck = new LogMessageHookProvider(
+			"CoreNavigateAsync - Region has ",
+			() => window.Content = new Border());
+
+		IHost? host = null;
+		try
+		{
+			var initTask = window.InitializeNavigationAsync(
+				buildHost: () => Task.FromResult(UnoHost
+					.CreateDefaultBuilder(typeof(Given_NestedNavReloadRecovery).Assembly)
+					.ConfigureServices(services => services.AddLogging(logging =>
+					{
+						logging.SetMinimumLevel(LogLevel.Trace);
+						logging.AddProvider(detachAfterChildCheck);
+					}))
+					.UseNavigation(
+						viewRouteBuilder: (views, routes) =>
+						{
+							views.Register(
+								new ViewMap(ViewModel: typeof(StartupShellModel)),
+								new ViewMap<TestPageOne>());
+
+							routes.Register(
+								new RouteMap("", View: views.FindByViewModel<StartupShellModel>(), Nested: new RouteMap[]
+								{
+									new RouteMap("TestPageOne", View: views.FindByView<TestPageOne>(), IsDefault: true),
+								}));
+						})
+					.Build()),
+				navigationRoot: root);
+
+			using (var initCts = new CancellationTokenSource(TestTimeout))
+			{
+				var completed = await Task.WhenAny(initTask, Task.Delay(Timeout.Infinite, initCts.Token));
+				completed.Should().Be(initTask, "initial navigation should complete (not hang) while the content is detached");
+			}
+
+			host = await initTask;
+
+			detachAfterChildCheck.HasFired.Should().BeTrue("the content must be detached after the child check (scenario precondition)");
+			var frame = (root.Content as FrameView)?.Content as Frame;
+			frame.Should().NotBeNull("the root shows the shell's FrameView (scenario precondition)");
+			frame!.Content.Should().BeNull("the default route must not have reached the frame before the re-attach (scenario precondition)");
+
+			window.Content = root;
+
+			using (var cts = new CancellationTokenSource(TestTimeout))
+			{
+				await UIHelper.WaitFor(() => frame.Content is TestPageOne, cts.Token);
+			}
+
+			(frame.Content is TestPageOne).Should().BeTrue(
+				"the default route must reach the frame once its region re-attaches — " +
+				"dropping it leaves the shell's frame permanently empty (#3364)");
+		}
+		finally
+		{
+			if (host is not null)
+			{
+				await host.StopAsync();
+			}
+
+			UnitTestsUIContentHelper.RestoreOriginalContent();
 		}
 	}
 
