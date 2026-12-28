@@ -201,9 +201,9 @@ public class Given_NestedNavReloadRecovery
 			host = await initTask;
 
 			detachAfterChildCheck.HasFired.Should().BeTrue("the content must be detached after the child check (scenario precondition)");
-			var frame = (root.Content as FrameView)?.Content as Frame;
-			frame.Should().NotBeNull("the root shows the shell's FrameView (scenario precondition)");
-			frame!.Content.Should().BeNull("the default route must not have reached the frame before the re-attach (scenario precondition)");
+			var frameView = root.Content.Should().BeOfType<FrameView>("the root shows the shell's FrameView (scenario precondition)").Subject;
+			var frame = frameView.Content.Should().BeOfType<Frame>("the FrameView hosts the shell's Frame (scenario precondition)").Subject;
+			frame.Content.Should().BeNull("the default route must not have reached the frame before the re-attach (scenario precondition)");
 
 			window.Content = root;
 
@@ -216,8 +216,8 @@ public class Given_NestedNavReloadRecovery
 				"the default route must reach the frame once its region re-attaches — " +
 				"dropping it leaves the shell's frame permanently empty (#3364)");
 			logs.Entries.Should().Contain(
-				e => e.Message.Contains("Parking navigation"),
-				"the forward must be parked while the children are detached");
+				e => e.Message.Contains("Parking navigation") && e.Message.Contains("child regions detached while the request was forwarded"),
+				"the forward must be parked by the empty child read, not by an earlier or later check");
 			logs.Entries.Should().NotContain(
 				e => e.Message.Contains("Route is still empty after applying defaults"),
 				"the empty-route forward must not reach the default-route lookup with no children");

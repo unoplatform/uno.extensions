@@ -828,7 +828,7 @@ public class Navigator : INavigator, IInstance<IServiceProvider>
 					Logger.LogWarningMessage($"Region '{Region.Name}' has no children to forward request to (route: '{request.Route.Base}', view loaded: {Region.View?.IsLoaded})");
 				}
 
-				ParkPendingChildRequest(request);
+				ParkPendingChildRequest(request, ParkReasonNoChildren);
 				return default;
 			}
 			if (Logger.IsEnabled(LogLevel.Trace)) Logger.LogTraceMessage($"Region has {Region.Children.Count} children");
@@ -853,7 +853,7 @@ public class Navigator : INavigator, IInstance<IServiceProvider>
 			// Every child region detached across the dispatcher hop (tree re-graft, spec 006).
 			// Park before resolving defaults: DefaultRouteRequest would read an empty child set
 			// as "every child already has a route" and drop an empty-route request (#3364).
-			ParkPendingChildRequest(request);
+			ParkPendingChildRequest(request, ParkReasonChildrenDetachedDuringForward);
 			if (Region.Children.Count > 0)
 			{
 				// A child re-attached before the park, so its HandleLoaded had nothing to resume.
@@ -896,7 +896,7 @@ public class Navigator : INavigator, IInstance<IServiceProvider>
 		{
 			// No attached child matches the route (e.g. a partial detach during a re-graft):
 			// park for the same re-attach resume as above (spec 006).
-			ParkPendingChildRequest(request);
+			ParkPendingChildRequest(request, ParkReasonNoMatchingChild);
 			return default;
 		}
 
@@ -914,7 +914,11 @@ public class Navigator : INavigator, IInstance<IServiceProvider>
 	// ControlNavigator. Only accessed on the UI dispatcher thread.
 	private NavigationRequest? _pendingChildRequest;
 
-	private void ParkPendingChildRequest(NavigationRequest request)
+	private const string ParkReasonNoChildren = "no child regions attached";
+	private const string ParkReasonChildrenDetachedDuringForward = "child regions detached while the request was forwarded";
+	private const string ParkReasonNoMatchingChild = "no attached child region matches the route";
+
+	private void ParkPendingChildRequest(NavigationRequest request, string reason)
 	{
 		if (request.Route.IsBackOrCloseNavigation())
 		{
@@ -925,7 +929,7 @@ public class Navigator : INavigator, IInstance<IServiceProvider>
 		if (Logger.IsEnabled(LogLevel.Information))
 		{
 			// Route.Base only — the full Route renders Query()/Data which can carry PII.
-			Logger.LogInformationMessage($"Parking navigation '{request.Route.Base}' for region '{Region.Name}' — no child regions attached; will resume when a child region attaches");
+			Logger.LogInformationMessage($"Parking navigation '{request.Route.Base}' for region '{Region.Name}' — {reason}; will resume when a child region attaches");
 		}
 	}
 
