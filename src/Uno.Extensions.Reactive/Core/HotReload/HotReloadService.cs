@@ -5,7 +5,6 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
-using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
@@ -25,6 +24,8 @@ namespace Uno.Extensions.Reactive.Core.HotReload;
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class HotReloadService
 {
+	private const string OriginalTypeAttributeName = "System.Runtime.CompilerServices.MetadataUpdateOriginalTypeAttribute";
+
 	private static readonly ILogger _log = typeof(HotReloadService).CreateLog();
 	private static readonly bool _trace = _log.IsEnabled(LogLevel.Trace);
 
@@ -45,6 +46,9 @@ public static class HotReloadService
 
 	// Collectible ALCs we have already subscribed to, so a single unload handler is attached per ALC.
 	private static readonly ConcurrentDictionary<AssemblyLoadContext, byte> _watchedContexts = new();
+
+	// Types whose original type could not be loaded, so each throws and warns once. Weak keys: never pins an ALC.
+	private static readonly ConditionalWeakTable<Type, object> _typesWithUnloadableOriginal = new();
 
 	/// <summary>
 	/// Removes every tracked shadow mapping. Intended to be called when the host that owns the
@@ -236,26 +240,36 @@ public static class HotReloadService
 	[RequiresUnreferencedCode("`MetadataUpdateOriginalTypeAttribute` may be a per-assembly type, so it cannot be statically known.")]
 	internal static Type? GetOriginalType(Type type)
 	{
+		if (_typesWithUnloadableOriginal.TryGetValue(type, out _))
+		{
+			return null;
+		}
+
 		try
 		{
-			foreach (var attribute in type.GetCustomAttributesData())
-			{
-				if (attribute.AttributeType.FullName == OriginalTypeAttributeName)
-				{
-					return attribute.ConstructorArguments is [{ Value: Type originalType }] ? originalType : null;
-				}
-			}
-
-			return null;
+			return ReadOriginalTypeAttribute(type);
 		}
 		catch (Exception error) when (IsUnloadableTypeError(error))
 		{
-			if (_log.IsEnabled(LogLevel.Warning)) _log.Warn($"Cannot load the original type of hot-reloaded type '{type.FullName}', so it is not hot-patched: {error.GetType().Name}: {error.Message}");
+			_typesWithUnloadableOriginal.AddOrUpdate(type, _typesWithUnloadableOriginal);
+			if (_log.IsEnabled(LogLevel.Warning)) _log.Warn($"Cannot load the original type of hot-reloaded type '{type.FullName}'; it is treated as having none: {error.GetType().Name}: {error.Message}");
 			return null;
 		}
 	}
 
-	private const string OriginalTypeAttributeName = "System.Runtime.CompilerServices.MetadataUpdateOriginalTypeAttribute";
+	[RequiresUnreferencedCode("`MetadataUpdateOriginalTypeAttribute` may be a per-assembly type, so it cannot be statically known.")]
+	private static Type? ReadOriginalTypeAttribute(Type type)
+	{
+		foreach (var attribute in type.GetCustomAttributesData())
+		{
+			if (attribute.AttributeType.FullName == OriginalTypeAttributeName)
+			{
+				return attribute.ConstructorArguments is [{ Value: Type originalType }] ? originalType : null;
+			}
+		}
+
+		return null;
+	}
 
 	private static bool IsUnloadableTypeError(Exception error)
 		=> error is TypeLoadException or FileNotFoundException or FileLoadException or BadImageFormatException;

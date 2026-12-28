@@ -21,6 +21,9 @@ namespace Uno.Extensions.Reactive.Tests.Core.HotReload;
 [TestClass]
 public partial class Given_HotReloadService
 {
+	[TestInitialize]
+	public void Initialize() => HotReloadService.Reset();
+
 	[TestCleanup]
 	public void Cleanup() => HotReloadService.Reset();
 

@@ -8,7 +8,7 @@ names a type that cannot be loaded, it throws `TypeLoadException`.
 
 The hot-reload toolchain does produce such types: the generated builder of a XAML template that was
 added during the session. Navigation hit the same throw in `FrameNavigator.OriginalType` (#3352,
-fixed by #3360). No MVUX caller was seen to reach such a type in the reproduction below (see
+fixed by #3360, in review). No MVUX caller was seen to reach such a type in the reproduction below (see
 *Root cause*), so this is hardening: a new caller, or a model type in that state, would throw out
 of MVUX's hot-reload handler.
 
@@ -43,7 +43,7 @@ Scenario: The unreadable type comes before a model update in the same delta
   When a delta holds a model type whose original type cannot be loaded, then a new generation of another model
   Then the new generation of the other model is still applied
   And feeds are still told about the delta
-  And a warning names the model type that could not be applied
+  And a warning names the model type that could not be applied, once
 
 Scenario: Another attribute on the type cannot be loaded
   Given an app with an MVUX model
@@ -53,7 +53,7 @@ Scenario: Another attribute on the type cannot be loaded
 
 The second scenario drives the hot-reload entry point with a model type in that state. No such
 model type was seen; the scenario shows that one type whose original cannot be loaded does not stop
-the pass.
+the pass. Its warning step is checked by hand (see *Tests*).
 
 ## Root cause (code-verified)
 
@@ -82,16 +82,22 @@ the pass.
 names cannot be loaded.**
 
 - It walks `GetCustomAttributesData()`, matches the attribute by full name as before, and reads its
-  one constructor argument. No attribute is built, so an unrelated attribute that cannot be loaded
-  is never decoded.
+  one constructor argument. No attribute is built, and no other attribute's arguments are decoded,
+  so an unrelated attribute whose `Type` argument cannot be loaded does not matter.
 - It catches `TypeLoadException`, and `FileNotFoundException`, `FileLoadException` or
   `BadImageFormatException` when the named assembly cannot be loaded — the same family as
-  navigation's fix in #3360. The `try` covers the whole walk, for a runtime that decodes the
-  arguments when it lists the attributes rather than when they are read.
+  navigation's fix in #3360. The `try` covers the whole walk: listing the attributes loads each
+  attribute's class, and a runtime may decode the arguments then rather than when they are read.
+  CoreCLR decodes them when read (tested); Mono too (live run, *Verification*).
 - `null` already means "no original type" to every caller: `UpdateApplication` skips the type, and
   the others fall back to the type itself (`?? type`).
-- The catch logs a **warning** on the `Uno.Extensions.Reactive.Core.HotReload.HotReloadService`
-  category: the type's full name, and the exception's type and message, not the stack trace. No
+- A type that failed is remembered in a `ConditionalWeakTable`, so later calls return `null` without
+  reading it again. The feed paths call `GetOriginalType` once per live feed for every type of a
+  delta, and once per type a feed depends on when it subscribes; without this, each call would throw
+  and warn again. The table holds its keys weakly, so it never keeps a type's load context alive.
+- The first failure logs a **warning** on the
+  `Uno.Extensions.Reactive.Core.HotReload.HotReloadService` category: the type's full name, that it
+  is treated as having no original type, and the exception's type and message, not the stack trace. No
   known producer reaches this catch, so a hit is unexpected, and in `UpdateApplication` it means a
   model update was dropped: the developer must be able to see it. The message is built only when
   warnings are on.
@@ -109,16 +115,17 @@ Rejected:
   `Uno.Extensions.Core`, so one is possible, but it would need a new public API there (or
   `InternalsVisibleTo` to both) for one `try`/`catch`, and the two sites match the attribute
   differently (by name here, by type in navigation). A third call site would justify it.
-- **Remembering types that failed.** A `Type` set would pin collectible load contexts, and the
-  catch is not expected to fire.
+- **Remembering failed types in a dictionary.** A strong `Type` key would pin collectible load
+  contexts; the `ConditionalWeakTable` does not.
 
 ## Invariants
 
 - `GetOriginalType` never throws for a type whose original type, or its assembly, cannot be loaded.
 - Such a type is never mapped to an original type, so it is never recorded as a model's new
   generation.
-- An attribute other than `MetadataUpdateOriginalTypeAttribute` is never decoded by
-  `GetOriginalType`.
+- The arguments of an attribute other than `MetadataUpdateOriginalTypeAttribute` are never
+  decoded by `GetOriginalType`.
+- A type whose original type cannot be loaded throws and warns at most once.
 - Other exceptions from `GetOriginalType` are not caught.
 - `MetadataUpdateOriginalTypeAttribute` is not inherited, so reading only the type's own
   attributes finds the same attribute as before.
@@ -128,6 +135,8 @@ Rejected:
 - The toolchain emitting an original type that cannot be loaded is outside this repository.
 - `UpdateApplication` reads `ModelAttribute` before `GetOriginalType`. A `ModelAttribute` whose
   bindable type cannot be loaded would still throw out of the pass. Not seen.
+- An unrelated attribute whose own class cannot be loaded still makes listing the attributes
+  throw, so the type is treated as having no original type. Not seen.
 - An `ApplicationUpdated` subscriber that throws stops the subscribers after it. Unrelated to
   this fix.
 
@@ -137,25 +146,28 @@ Rejected:
 Reflection.Emit, and the class resets the hot-reload service before and after each test.
 
 - `When_OriginalTypeCannotBeLoaded_Then_GetOriginalTypeReturnsNull` — the attribute names a type
-  missing from an assembly that loads.
+  missing from an assembly that loads. A second call also returns `null`.
 - `When_OriginalTypeAssemblyCannotBeLoaded_Then_GetOriginalTypeReturnsNull` — the attribute names a
   type in an assembly that does not exist (`FileNotFoundException`).
-- `When_AnotherAttributeCannotBeLoaded_Then_GetOriginalTypeStillFindsTheOriginal` — a readable
-  original type plus an unrelated attribute whose `Type` argument cannot be loaded.
+- `When_AnotherAttributeCannotBeLoaded_Then_ModelUpdateIsTracked` — goes through
+  `UpdateApplication` with a new model generation that carries an unrelated attribute whose `Type`
+  argument cannot be loaded, listed before the original-type attribute so the walk passes it. It
+  must be recorded as a shadow.
 - `When_UnreadableModelTypePrecedesModelUpdate_Then_ModelUpdateIsTrackedAndFeedsAreNotified` — goes
   through `UpdateApplication` with a model type whose original cannot be loaded, then a new
   generation of another model. The second must be recorded as a shadow, and `ApplicationUpdated`
   must fire with the delta.
 
 Each first asserts that building the emitted type's attributes throws, so a runtime that resolves
-the name cannot pass them for the wrong reason. The last also asserts that reading `ModelAttribute`
+the name cannot pass them for the wrong reason. The last one also asserts that reading `ModelAttribute`
 works, so the type reaches `GetOriginalType`.
 
 Not tested:
 
 - the warning: the hot-reload service logs through a logger created once, when the class first
-  loads, so a test cannot swap in a capturing provider;
-- Mono: the tests run on CoreCLR; the live run on WebAssembly (Mono) covers it.
+  loads, so a test cannot swap in a capturing provider. The live run checks it by hand;
+- Mono: the tests run on CoreCLR. The live run on WebAssembly (Mono) covers the unreadable
+  original type, and checks that listing the attributes does not decode their arguments.
 
 ## Verification
 

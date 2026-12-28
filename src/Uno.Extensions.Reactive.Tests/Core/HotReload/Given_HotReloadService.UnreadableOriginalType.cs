@@ -23,10 +23,6 @@ public partial class Given_HotReloadService
 	private static readonly string _missingTypeInLoadedAssembly
 		= $"MissingPage+MissingTemplate, {typeof(Given_HotReloadService).Assembly.GetName().Name}";
 
-	[TestInitialize]
-	public void Initialize()
-		=> HotReloadService.Reset();
-
 	[TestMethod]
 	public void When_OriginalTypeCannotBeLoaded_Then_GetOriginalTypeReturnsNull()
 	{
@@ -34,8 +30,10 @@ public partial class Given_HotReloadService
 		AssertAttributesCannotBeRead<TypeLoadException>(unreadable);
 
 		var original = HotReloadService.GetOriginalType(unreadable);
+		var originalOnSecondCall = HotReloadService.GetOriginalType(unreadable);
 
 		original.Should().BeNull("a type whose original type cannot be loaded has no original type");
+		originalOnSecondCall.Should().BeNull("the type is remembered, not read again");
 	}
 
 	[TestMethod]
@@ -50,17 +48,19 @@ public partial class Given_HotReloadService
 	}
 
 	[TestMethod]
-	public void When_AnotherAttributeCannotBeLoaded_Then_GetOriginalTypeStillFindsTheOriginal()
+	public void When_AnotherAttributeCannotBeLoaded_Then_ModelUpdateIsTracked()
 	{
 		var builder = DefineEmittedType();
-		builder.SetCustomAttribute(new CustomAttributeBuilder(_originalTypeAttributeConstructor, new object[] { typeof(OriginalModelStub) }));
 		builder.SetCustomAttribute(typeof(TypeTagAttribute).GetConstructor(new[] { typeof(Type) })!, SingleTypeArgumentBlob(_missingTypeInLoadedAssembly));
-		var type = builder.CreateType()!;
-		AssertAttributesCannotBeRead<TypeLoadException>(type);
+		builder.SetCustomAttribute(ModelAttributeBuilder());
+		builder.SetCustomAttribute(new CustomAttributeBuilder(_originalTypeAttributeConstructor, new object[] { typeof(OriginalModelStub) }));
+		var modelGeneration = builder.CreateType()!;
+		AssertAttributesCannotBeRead<TypeLoadException>(modelGeneration);
 
-		var original = HotReloadService.GetOriginalType(type);
+		HotReloadService.UpdateApplication(new[] { modelGeneration });
 
-		original.Should().Be(typeof(OriginalModelStub), "an unrelated attribute that cannot be read must not hide the original type");
+		HotReloadService.TrackedShadowCount.Should().Be(1,
+			"an unrelated attribute listed before the original type, that cannot be read, must not hide it");
 	}
 
 	[TestMethod]
