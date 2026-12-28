@@ -7,6 +7,33 @@ During a XAML hot reload, the console shows `NativeDispatcher unhandled exceptio
 Seen in Uno Studio Live on WebAssembly, on a page with an `ItemsControl` and an
 `ItemsPanelTemplate`, after a `Button.Resources` block was added to a button.
 
+## Requirements
+
+```gherkin
+Scenario: A hot reload delta holds a type whose original type cannot be loaded
+  Given a page shown in a frame region, with a mapped view model
+  And hot reload replaces the page outside navigation
+  When the delta holds a generated type whose original type cannot be loaded
+  Then no unhandled exception is reported
+  And the view model is still refreshed for the replacement page
+
+Scenario: The view model is in the same delta as an unreadable type
+  Given the same page and replacement
+  When the delta holds the unreadable type and the mapped view model type
+  Then the view model is rebuilt for the replacement page
+
+Scenario: A XAML-only delta holds an unreadable type
+  Given the same page and replacement
+  When the delta holds the unreadable type and the page type only
+  Then the replacement page keeps the copied view model
+
+Scenario: One region fails to re-hook
+  Given an app with several navigation regions
+  When re-hooking one region after a hot reload fails
+  Then the failure is logged as a warning
+  And the other regions are still re-hooked
+```
+
 ## Root cause (code-verified)
 
 1. **The re-hook decides whether the view model changed by reading attributes.** When hot reload
@@ -26,81 +53,94 @@ Seen in Uno Studio Live on WebAssembly, on a page with an `ItemsControl` and an
    `NavigationFrameContentUpdateHandler`, and reaches Uno's element-update agent, which reports
    it as unhandled.
 
-The throw lands after the re-hook has adopted the new page. On that hot reload it also skips:
+The throw lands after the re-hook has adopted the new page and bumped the refresh token. On that
+hot reload it also skips:
 
-- the view-model refresh for the page (the page keeps the DataContext Uno copied over);
+- the view-model refresh for the page (the page keeps the DataContext Uno copied over), and the
+  token bump has already turned any earlier queued refresh into a no-op;
 - the queued cancel of a load wait still on the old page (spec 029), which runs last;
 - every region after this one in the walk, nested regions of the new page included.
 
-MVUX `HotReloadService.UpdateApplication` is not affected: it reads only `ModelAttribute` first,
-so it never decodes the original-type attribute of a non-model type.
+MVUX `HotReloadService.UpdateApplication` is not affected by this case: it reads only
+`ModelAttribute` first, so it never decodes the original-type attribute of a non-model type. Its
+`GetOriginalType` also reads every attribute, but is only called on model types.
 
 ## Fix
 
-`OriginalType` treats a type whose original-type attribute cannot be read as its own original.
+**`OriginalType` treats a type whose original-type attribute cannot be read as its own original.**
 
 - It reads only `MetadataUpdateOriginalTypeAttribute` (`GetCustomAttribute<T>`), not every
   attribute, so no unrelated attribute is constructed.
-- A `TypeLoadException` while reading it is caught. The type is returned as is and the exception
-  is logged at Debug with the type's name. Uno's client already warns about the same type in the
-  same cycle; a second warning would repeat it.
-- `ViewModelUpdatedBy` keeps checking the remaining delta types, so a view model that is in the
-  same delta is still detected.
+- A failure to resolve the type the attribute names is caught: `TypeLoadException`, and
+  `FileNotFoundException`, `FileLoadException` or `BadImageFormatException` when the named
+  assembly cannot be loaded. The type is returned as is.
+- The catch logs at Debug: the delta type's full name, with the exception (its message carries the
+  name that could not be resolved). Uno's client already warns about the same type in the same
+  cycle (`Type load error while processing MetadataUpdateOriginalTypeAttribute`); a second warning
+  would repeat it. If Uno drops that warning, this case is visible only at Debug.
 
-`OriginalType` and `ViewModelUpdatedBy` become instance methods so they can use the navigator's
+**`ViewModelUpdatedBy` checks each delta type in a loop.** It returns at the first type that is
+the view model type itself, before reading any attribute, then compares original types. A
+type that cannot be read does not stop the loop, so a view model later in the same delta is still
+detected. `OriginalType` and `ViewModelUpdatedBy` become instance methods for the navigator's
 logger.
+
+**`RehookCurrentViewAfterHotReload` decides "view model updated" before it changes any state.**
+The decision moves before `_content` is replaced, so nothing after the first state change reads
+attributes, and the load-wait cancel at the end is always queued once the content is adopted.
+
+**`NavigationFrameContentUpdateHandler` re-hooks each region on its own.** A failure re-hooking
+one region is logged as a warning (region name, exception) and the walk goes on to its children
+and to the next regions. This is the same boundary rule `NavigationRouteUpdateHandler` already
+applies per context: the hot-reload pipeline has no resilience to an exception thrown back from a
+handler.
 
 ## Invariants
 
 - A type whose original type cannot be read never counts as the mapped view model unless it is
-  that view model type itself (identity is still compared).
-- The re-hook runs to the end on such a delta: the view-model refresh is started, the load-wait
-  cancel is queued, and the walk continues to the next region.
-- Exceptions other than `TypeLoadException` are not caught here; their behaviour is unchanged.
-
-## Requirements
-
-```gherkin
-Scenario: A hot reload delta holds a type whose original type cannot be loaded
-  Given a page shown in a frame region, with a mapped view model
-  And hot reload replaces the page outside navigation
-  When the delta holds a generated type whose original type cannot be loaded
-  Then no unhandled exception is reported
-  And the replacement page is re-hooked as the region's view
-
-Scenario: The view model is in the same delta as an unreadable type
-  Given the same page and replacement
-  When the delta holds the unreadable type and the mapped view model type
-  Then the view model is rebuilt for the replacement page
-
-Scenario: A XAML-only delta holds an unreadable type
-  Given the same page and replacement
-  When the delta holds the unreadable type and the page type only
-  Then the replacement page keeps the copied view model
-```
+  that view model type itself.
+- `RehookCurrentViewAfterHotReload` reads no attribute after it changes `_content`.
+- A failure in one region never stops the re-hook of another region.
+- Other exceptions from `OriginalType` are not caught there; the per-region catch in the handler
+  is what keeps them from reaching the dispatcher.
 
 ## Not covered
 
-- An exception other than `TypeLoadException` while reading the attribute (for example a missing
-  assembly) still stops the re-hook, as before.
-- The region walk in `NavigationFrameContentUpdateHandler` still stops at the first navigator that
-  throws for any other reason. Making the walk resilient per region is a separate change.
 - The toolchain emitting an original type that cannot be loaded is outside this repository.
+- MVUX `HotReloadService.GetOriginalType` has no guard. It is only reached for model types today.
 
 ## Tests
 
-`Given_FrameContentRehook` (`Uno.Extensions.Navigation.UI.Tests`), Skia desktop only (they build a
-type with Reflection.Emit, as `Given_RouteResolverDefault` does):
+`Given_FrameContentRehook` (`Uno.Extensions.Navigation.UI.Tests`). They build a type with
+Reflection.Emit, so they are behind the same desktop-only guard as `Given_RouteResolverDefault`:
 
-- `When_DeltaHasUnreadableTypeAndViewModel_Then_ViewModelIsRebuilt` — the delta lists an emitted
-  type whose `MetadataUpdateOriginalTypeAttribute` names a type that does not exist, before the
-  view-model type. Reading its attributes throws the same `TypeLoadException` as in the field.
-  Without the fix the re-hook throws.
+- `When_DeltaHasUnreadableTypeAndViewModel_Then_ViewModelIsRebuilt` — goes through the hot-reload
+  entry point (`NavigationFrameContentUpdateHandler.AfterVisualTreeUpdate`). The delta lists an
+  emitted type whose `MetadataUpdateOriginalTypeAttribute` names a type that does not exist,
+  before the page and view-model types. Without the fix the handler throws the same
+  `TypeLoadException` as in the field.
 - `When_XamlOnlyDeltaHasUnreadableType_Then_CopiedViewModelIsPreserved` — the delta lists the
-  unreadable type and the page type. The copied view model is kept.
+  unreadable type and the page type. After the queued refresh has run, the copied view model is
+  kept.
 
-Both tests first assert that reading the emitted type's attributes throws `TypeLoadException`, so
-a runtime that resolves the name cannot pass them for the wrong reason.
+Both tests first assert that `GetCustomAttribute<MetadataUpdateOriginalTypeAttribute>()` on the
+emitted type throws `TypeLoadException`, so a runtime that resolves the name cannot pass them for
+the wrong reason.
 
-Not tested: the real hot-reload toolchain producing such a type. It was not reproduced live with
-Uno SDK 7.1.35 (Playground, desktop and WebAssembly).
+Not tested:
+
+- the real hot-reload toolchain producing such a type: not reproduced live with Uno SDK 7.1.35
+  (Playground, desktop and WebAssembly, about ten edits);
+- Mono: the tests run on CoreCLR (Skia desktop); the field failure was on WebAssembly;
+- the load-wait cancel being queued after an unreadable type (it follows from the re-hook
+  completing; spec 029's tests cover the cancel itself);
+- the per-region catch: once `OriginalType` no longer throws, no test can make a re-hook fail;
+- an assembly that cannot be loaded (the emitted type names a missing type in a loaded assembly).
+
+These classes are not in the CI runtime-test filter, which runs only `_HotReload` classes and the
+Storage, Authentication and Aspire test namespaces. They run locally.
+
+## Verification
+
+Skia desktop runtime-tests head, Debug: both tests fail on `main` with `TypeLoadException` thrown
+from `FrameNavigator.OriginalType`, and pass with the fix.

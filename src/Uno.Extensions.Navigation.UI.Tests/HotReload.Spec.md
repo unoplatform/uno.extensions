@@ -253,7 +253,7 @@ Each child `Region.Name` is a selectable target. See docs:
   (re-hooks `FrameNavigator` onto the replaced instance from `AfterVisualTreeUpdate`).
   Goes green in CI once the Uno fix ships in the pinned Uno version.
 
-- **ID**: `Given_FrameContentRehook` (4 tests)
+- **ID**: `Given_FrameContentRehook` (6 tests)
 - **Goal**: Pin `FrameNavigator.RehookCurrentViewAfterHotReload`'s view-model refresh
   decision without the HR harness: the external content swap is simulated by assigning
   `Frame.Content` directly (which, like Uno's frame element-update handler, raises no
@@ -266,6 +266,10 @@ Each child `Region.Name` is a selectable target. See docs:
 - **Notes**: runs in the primary test app (no `[RunsInSecondaryApp]`), because no real
   HR delta is applied. The refresh itself is deferred onto the dispatcher and guarded by
   a token + content-identity check so a navigation that lands first wins.
+  Two of the tests (desktop only, Reflection.Emit) put a type whose original type cannot be
+  loaded into the delta (uno.extensions#3352): the re-hook still refreshes the view model and
+  does not throw out of the hot-reload walk. Design notes:
+  `specs/030-frame-rehook-unreadable-delta-type/spec.md`.
 
 - **ID**: `Given_TabContentSwappedBeforeLoad` (2 tests)
 - **Goal**: Regression guard for uno.extensions#3332 — a tab's page replaced by hot reload

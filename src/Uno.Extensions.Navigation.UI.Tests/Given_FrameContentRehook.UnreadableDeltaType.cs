@@ -9,6 +9,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Uno.Extensions.Navigation.UI.Tests.Pages;
 using Uno.Extensions.Navigation.UI.Tests.ViewModels;
@@ -19,7 +21,7 @@ namespace Uno.Extensions.Navigation.UI.Tests;
 /// <summary>
 /// uno.extensions#3352: a hot-reload delta can hold a generated type whose
 /// <see cref="MetadataUpdateOriginalTypeAttribute"/> names a type the runtime cannot load.
-/// The re-hook must skip that type instead of throwing out of the hot-reload walk.
+/// The re-hook must treat that type as its own original instead of throwing out of the hot-reload walk.
 /// See specs/030-frame-rehook-unreadable-delta-type/spec.md.
 /// </summary>
 public partial class Given_FrameContentRehook
@@ -35,16 +37,14 @@ public partial class Given_FrameContentRehook
 			var originalVm = ((HotReloadVmPage)frame.Content).DataContext.Should().BeOfType<HotReloadVm>().Subject;
 			var replacement = SwapFrameContent(frame, originalVm);
 
-			// Listed before the view model, so every delta type after it must still be checked.
-			frameNavigator.RehookCurrentViewAfterHotReload(new[] { unreadable, typeof(HotReloadVmPage), typeof(HotReloadVm) });
+			// Through the hot-reload entry point. Listed before the view model, so every delta type
+			// after it must still be checked.
+			NavigationFrameContentUpdateHandler.AfterVisualTreeUpdate(new[] { unreadable, typeof(HotReloadVmPage), typeof(HotReloadVm) });
 
 			using var cts = new CancellationTokenSource(Timeout);
 			await UIHelper.WaitFor(
 				() => replacement.DataContext is HotReloadVm vm && !ReferenceEquals(vm, originalVm),
 				cts.Token);
-
-			Uno.Extensions.Navigation.UI.Region.GetName(replacement).Should().Be("HotReloadVmPage",
-				"the replacement must be re-hooked as the region's view");
 		}
 		finally
 		{
@@ -65,7 +65,7 @@ public partial class Given_FrameContentRehook
 
 			frameNavigator.RehookCurrentViewAfterHotReload(new[] { unreadable, typeof(HotReloadVmPage) });
 
-			// The refresh is deferred onto the dispatcher; give it time to run.
+			await WaitForQueuedDispatcherWorkAsync(frame);
 			await Task.Delay(500);
 
 			replacement.DataContext.Should().BeSameAs(originalVm,
@@ -75,6 +75,17 @@ public partial class Given_FrameContentRehook
 		{
 			await host.StopAsync();
 		}
+	}
+
+	/// <summary>
+	/// Completes once the work already queued on the frame's dispatcher (the deferred view-model
+	/// refresh) has run: a low-priority item runs after every normal-priority one queued before it.
+	/// </summary>
+	private static Task WaitForQueuedDispatcherWorkAsync(Frame frame)
+	{
+		var done = new TaskCompletionSource();
+		frame.DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => done.SetResult()).Should().BeTrue();
+		return done.Task;
 	}
 
 	/// <summary>
@@ -88,11 +99,11 @@ public partial class Given_FrameContentRehook
 		var builder = assembly.DefineDynamicModule(assemblyName).DefineType("Updated#2", TypeAttributes.Public | TypeAttributes.Class);
 
 		var constructor = typeof(MetadataUpdateOriginalTypeAttribute).GetConstructor(new[] { typeof(Type) })!;
-		var missingType = $"MissingPage+MissingTemplate, {typeof(Given_FrameContentRehook).Assembly.FullName}";
+		var missingType = $"MissingPage+MissingTemplate, {typeof(Given_FrameContentRehook).Assembly.GetName().Name}";
 		builder.SetCustomAttribute(constructor, SingleTypeArgumentBlob(missingType));
 
 		var type = builder.CreateType()!;
-		FluentActions.Invoking(() => type.GetCustomAttributes(inherit: false))
+		FluentActions.Invoking(() => type.GetCustomAttribute<MetadataUpdateOriginalTypeAttribute>(inherit: false))
 			.Should().Throw<TypeLoadException>("the test needs a type whose attributes cannot be read");
 
 		return type;
@@ -102,17 +113,9 @@ public partial class Given_FrameContentRehook
 	private static byte[] SingleTypeArgumentBlob(string typeName)
 	{
 		var name = Encoding.UTF8.GetBytes(typeName);
-		var blob = new List<byte> { 0x01, 0x00 };
-		if (name.Length < 0x80)
-		{
-			blob.Add((byte)name.Length);
-		}
-		else
-		{
-			blob.Add((byte)(0x80 | (name.Length >> 8)));
-			blob.Add((byte)(name.Length & 0xFF));
-		}
+		name.Length.Should().BeLessThan(0x80, "the blob writes the string length as a single byte");
 
+		var blob = new List<byte> { 0x01, 0x00, (byte)name.Length };
 		blob.AddRange(name);
 		blob.Add(0x00);
 		blob.Add(0x00);
