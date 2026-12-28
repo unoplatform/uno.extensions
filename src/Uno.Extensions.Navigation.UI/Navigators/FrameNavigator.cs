@@ -836,7 +836,7 @@ public class FrameNavigator : ControlNavigator<Frame>, IStackNavigator
 		}
 		catch (Exception ex) when (ex is TypeLoadException or FileNotFoundException or FileLoadException or BadImageFormatException)
 		{
-			// Uno's hot-reload client already logs a warning for the same type in the same cycle.
+			// Debug, not Warning: see specs/030-frame-rehook-unreadable-delta-type/spec.md (Fix).
 			if (Logger.IsEnabled(LogLevel.Debug))
 			{
 				Logger.LogDebugMessage($"Cannot read the original type of hot-reload type '{type.FullName}', treating it as its own original: {ex.GetType().Name}: {ex.Message}");

@@ -7,6 +7,26 @@ During a XAML hot reload, the console shows `NativeDispatcher unhandled exceptio
 Seen in Uno Studio Live on WebAssembly, on a page with an `ItemsControl` and an
 `ItemsPanelTemplate`, after a `Button.Resources` block was added to a button.
 
+With Uno SDK 7.1.35 the same throw happens but is silent: Uno's element-update agent catches it
+and logs it at Trace only. The re-hook still stops half-way (see *Root cause*).
+
+### Live reproduction
+
+Playground sample, WebAssembly, Uno SDK 7.1.35, Hot Reload on. On `HomePage.xaml`, first add an
+`ItemsControl` whose `ItemsPanelTemplate` holds a `StackPanel`, before the *Code behind samples*
+button, and restart the app. Then, one save each:
+
+1. Add a `Button.Resources` block to the *Code behind samples* button.
+2. In the same save, add `Spacing="8"` to that template's `StackPanel`, and add a second
+   `ItemsControl` with an `ItemsPanelTemplate` (`StackPanel Spacing="20"`) before the
+   *View Model samples* button.
+3. Change `Spacing="20"` to `Spacing="28"`.
+
+The delta of step 3 lists
+`HomePage+__HomePage_<hash>#2+…_ItePanTem#3`, whose `MetadataUpdateOriginalTypeAttribute` names a
+type that does not exist (`…+__HomePage_<hash>+…_ItePanTem`, without the generation suffix).
+Reading its attributes throws `TypeLoadException` with the field's message.
+
 ## Requirements
 
 ```gherkin
@@ -48,13 +68,15 @@ unreadable type is handled, so no test drives it.
    types (template builders). In the reported case one of them carries a
    `MetadataUpdateOriginalTypeAttribute` that names an original type the runtime cannot resolve,
    so decoding the attribute throws `TypeLoadException`. Why the toolchain emits that type is
-   outside this repository. Uno's own hot-reload client reads the same attribute on the same types
-   inside `catch (TypeLoadException)`, logs `Type load error while processing
-   MetadataUpdateOriginalTypeAttribute` as a warning, and carries on.
+   outside this repository. In the field build (7.1.0-dev.668), Uno's own hot-reload client read
+   the same attribute inside `catch (TypeLoadException)` and logged `Type load error while
+   processing MetadataUpdateOriginalTypeAttribute` as a warning. That warning did not appear in
+   the 7.1.35 runs.
 3. **Nothing catches it on the navigation side.** The exception leaves `OriginalType`,
    `ViewModelUpdatedBy`, `RehookCurrentViewAfterHotReload`, and the recursive region walk in
-   `NavigationFrameContentUpdateHandler`, and reaches Uno's element-update agent, which reports
-   it as unhandled.
+   `NavigationFrameContentUpdateHandler`, and reaches Uno's element-update agent. In the field
+   build that agent reported it as unhandled on the dispatcher; in 7.1.35 it reports it to the
+   hot-reload operation and logs it at Trace.
 
 The throw lands after the re-hook has adopted the new page and bumped the refresh token. On that
 hot reload it also skips:
@@ -80,9 +102,10 @@ MVUX `HotReloadService.UpdateApplication` is not affected by this case: it reads
   `FileNotFoundException`, `FileLoadException` or `BadImageFormatException` when the named
   assembly cannot be loaded. The type is returned as is.
 - The catch logs at Debug: the delta type's full name, and the exception's type and message (the
-  message carries the name that could not be resolved). Uno's client already warns about the same type in the same
-  cycle (`Type load error while processing MetadataUpdateOriginalTypeAttribute`); a second warning
-  would repeat it. If Uno drops that warning, this case is visible only at Debug.
+  message carries the name that could not be resolved). Not a warning: such a type is a template
+  builder, never the view model, so treating it as its own original loses nothing, and the app
+  developer can do nothing about it. Uno 7.1.0-dev.668 also warned about the same type; 7.1.35
+  does not, so with 7.1.35 this case is visible only at Debug.
 
 **`ViewModelUpdatedBy` checks each delta type in a loop.** It returns at the first type that is
 the view model type itself, before reading any attribute, then compares original types. A
@@ -137,8 +160,8 @@ the wrong reason.
 
 Not tested:
 
-- the real hot-reload toolchain producing such a type: not reproduced live with Uno SDK 7.1.35
-  (Playground, desktop and WebAssembly, about ten edits);
+- the real hot-reload toolchain producing such a type: reproduced by hand only (*Live
+  reproduction*), not by an automated test;
 - Mono: the tests run on CoreCLR (Skia desktop); the field failure was on WebAssembly. Mono reported
   `TypeLoadException` in the field, so the catch covers it; another exception type from Mono for
   a different unresolvable name would still be caught per region by the handler;
@@ -154,3 +177,9 @@ Storage, Authentication and Aspire test namespaces. They run locally.
 
 Skia desktop runtime-tests head, Debug: both tests fail on `main` with `TypeLoadException` thrown
 from `FrameNavigator.OriginalType`, and pass with the fix.
+
+Live, with the *Live reproduction* steps: on `main`, the attribute read on the step-3 type throws
+`TypeLoadException` inside the re-hook (seen through a temporary log line) and FrameNavigator logs
+nothing more. With the fix, FrameNavigator logs `Cannot read the original type of hot-reload type
+'…_ItePanTem#3', treating it as its own original: TypeLoadException: …` at Debug and the edits are
+applied.
