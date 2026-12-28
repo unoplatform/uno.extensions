@@ -53,7 +53,7 @@ Scenario: Another attribute on the type cannot be loaded
 
 The second scenario drives the hot-reload entry point with a model type in that state. No such
 model type was seen; the scenario shows that one type whose original cannot be loaded does not stop
-the pass. Its warning step is checked by hand (see *Tests*).
+the pass. Its warning step is not automated (see *Tests*).
 
 ## Root cause (code-verified)
 
@@ -166,10 +166,24 @@ works, so the type reaches `GetOriginalType`.
 Not tested:
 
 - the warning: the hot-reload service logs through a logger created once, when the class first
-  loads, so a test cannot swap in a capturing provider. The live run checks it by hand;
+  loads, so a test cannot swap in a capturing provider. The live run could not show it either: the
+  Playground does not route MVUX's logs to the console;
 - Mono: the tests run on CoreCLR. The live run on WebAssembly (Mono) covers the unreadable
   original type, and checks that listing the attributes does not decode their arguments.
 
 ## Verification
 
-Filled in as the work is verified.
+- **Tests (CoreCLR)**: `Given_HotReloadService` and the hot-reload integration tests pass (16 passed,
+  1 skipped). The four new tests fail against the unfixed `GetOriginalType` and pass with the fix.
+- **Full `Uno.Extensions.Reactive.Tests` suite**: 1660 passed, 1 failed:
+  `Given_FeedToListFeedAdapter.When_ClassNoComparerAndUpdate_Then_TrackItemsUsingKeyEquality`, a
+  5-second timing test unrelated to hot reload. It passes on a clean checkout of this branch, alone
+  and alongside the hot-reload tests, and on `main`.
+- **Release build** of `Uno.Extensions.Reactive`: 0 warnings, 0 errors.
+- **Live, WebAssembly (Mono)**: the Playground sample, Uno SDK 7.1.35, with the fix and the same
+  temporary log line as *Live reproduction*, which also lists each type's attributes. Same three
+  saves. On the third save the new template's next generation
+  (`…StaPanΞ6_IteCon_ItePanΞ0_ItePanTem#3`) lists its five attributes without error, so Mono does not
+  decode their arguments while listing them, and `GetOriginalType` returns none instead of
+  throwing. All three edits show in the app.
+- **Docs**: markdownlint and cspell clean on this spec.
