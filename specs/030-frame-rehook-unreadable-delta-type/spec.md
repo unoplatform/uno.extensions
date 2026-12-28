@@ -4,20 +4,22 @@
 
 During a XAML hot reload, the console shows `NativeDispatcher unhandled exception` with a
 `TypeLoadException` thrown from `FrameNavigator.OriginalType` (#3352). The edit itself is applied.
-Seen in Uno Studio Live on WebAssembly, on a page with an `ItemsControl` and an
+Seen in Uno Studio Live on WebAssembly (Uno 7.1.0-dev.668), on a page with an `ItemsControl` and an
 `ItemsPanelTemplate`, after a `Button.Resources` block was added to a button.
 
-With Uno SDK 7.1.35 the same throw happens but is silent: Uno's element-update agent catches it
-and logs it at Trace only. The re-hook still stops half-way (see *Root cause*).
+With Uno SDK 7.1.35 the same throw happens, but no error reaches the console: Uno's element-update
+agent catches it, logs it at Trace and records it on the hot-reload operation, which marks that
+operation failed. The re-hook still stops half-way (see *Root cause*).
 
 ### Live reproduction
 
 Playground sample, WebAssembly, Uno SDK 7.1.35, Hot Reload on. On `HomePage.xaml`, first add an
 `ItemsControl` whose `ItemsPanelTemplate` holds a `StackPanel`, before the *Code behind samples*
-button, and restart the app. Then, one save each:
+button, and restart the app. Then save after each step. Steps 1 and 2 only advance the generated
+types; the delta of step 3 holds the unreadable one.
 
 1. Add a `Button.Resources` block to the *Code behind samples* button.
-2. In the same save, add `Spacing="8"` to that template's `StackPanel`, and add a second
+2. Add `Spacing="8"` to that template's `StackPanel`, and add a second
    `ItemsControl` with an `ItemsPanelTemplate` (`StackPanel Spacing="20"`) before the
    *View Model samples* button.
 3. Change `Spacing="20"` to `Spacing="28"`.
@@ -25,7 +27,10 @@ button, and restart the app. Then, one save each:
 The delta of step 3 lists
 `HomePage+__HomePage_<hash>#2+…_ItePanTem#3`, whose `MetadataUpdateOriginalTypeAttribute` names a
 type that does not exist (`…+__HomePage_<hash>+…_ItePanTem`, without the generation suffix).
-Reading its attributes throws `TypeLoadException` with the field's message.
+Reading its attributes throws `TypeLoadException: Could not load type …+__HomePage_<hash>+…_ItePanTem
+while decoding custom attribute: (null)`, the same message as in the report (#3352). The
+generation numbers depend on how the saves are batched: a second run, where step 2 went in as two
+hot reloads, produced `…#3+…_ItePanTem#4`.
 
 ## Requirements
 
@@ -104,8 +109,8 @@ MVUX `HotReloadService.UpdateApplication` is not affected by this case: it reads
 - The catch logs at Debug: the delta type's full name, and the exception's type and message (the
   message carries the name that could not be resolved). Not a warning: such a type is a template
   builder, never the view model, so treating it as its own original loses nothing, and the app
-  developer can do nothing about it. Uno 7.1.0-dev.668 also warned about the same type; 7.1.35
-  does not, so with 7.1.35 this case is visible only at Debug.
+  developer can do nothing about it. Uno 7.1.0-dev.668 warned about the same type; that warning
+  did not appear in the 7.1.35 runs, where this case showed only at Debug.
 
 **`ViewModelUpdatedBy` checks each delta type in a loop.** It returns at the first type that is
 the view model type itself, before reading any attribute, then compares original types. A
@@ -137,7 +142,9 @@ handler.
 ## Not covered
 
 - The toolchain emitting an original type that cannot be loaded is outside this repository.
-- MVUX `HotReloadService.GetOriginalType` has no guard. It is only reached for model types today.
+- MVUX `HotReloadService.GetOriginalType` has no guard. It is only reached for model types today
+  (#3361).
+- No test makes one region's re-hook fail, so the per-region catch is untested (#3362).
 
 ## Tests
 
@@ -162,8 +169,9 @@ Not tested:
 
 - the real hot-reload toolchain producing such a type: reproduced by hand only (*Live
   reproduction*), not by an automated test;
-- Mono: the tests run on CoreCLR (Skia desktop); the field failure was on WebAssembly. Mono reported
-  `TypeLoadException` in the field, so the catch covers it; another exception type from Mono for
+- Mono by an automated test: the tests run on CoreCLR (Skia desktop). Mono threw
+  `TypeLoadException` in the field and in the live reproduction (WebAssembly), where the fix
+  caught it; another exception type from Mono for
   a different unresolvable name would still be caught per region by the handler;
 - the load-wait cancel being queued after an unreadable type (it follows from the re-hook
   completing; spec 029's tests cover the cancel itself);
