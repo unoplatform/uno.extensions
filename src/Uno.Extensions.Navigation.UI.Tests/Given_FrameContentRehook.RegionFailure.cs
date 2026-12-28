@@ -22,12 +22,13 @@ namespace Uno.Extensions.Navigation.UI.Tests;
 /// regions (<see cref="RehookTwoFramesPage"/>) both get replaced content, and resolving one
 /// region's route throws during the re-hook (<see cref="FailingRouteResolver"/>). The test runs
 /// once per failing region, so in one of the two runs the failing region comes first in the walk,
-/// whatever order the walk uses.
+/// whatever order the walk uses. Each region shares its name with its route, so the warning check
+/// cannot tell the region name from the route name.
 /// </summary>
 public partial class Given_FrameContentRehook
 {
-	private const string RegionOne = "RegionOne";
-	private const string RegionTwo = "RegionTwo";
+	private const string RegionOne = RehookTwoFramesPage.RegionOneName;
+	private const string RegionTwo = RehookTwoFramesPage.RegionTwoName;
 
 	[TestMethod]
 	public Task When_RegionOneFailsToRehook_Then_RegionTwoIsStillRehooked()
@@ -64,11 +65,12 @@ public partial class Given_FrameContentRehook
 			otherReplacement.DataContext.Should().BeSameAs(otherVm,
 				$"'{otherRegion}' must be re-hooked as usual: a XAML-only delta keeps the copied view model");
 			failingReplacement.InjectedNavigator.Should().BeNull(
-				$"the re-hook of '{failingRegion}' stops at the failing lookup, before any refresh is queued");
+				$"the re-hook of '{failingRegion}' fails at the route lookup, which runs before it changes any state or queues a refresh");
 			logs.Entries.Should().ContainSingle(
 				entry => entry.Level == LogLevel.Warning
 					&& entry.Message.Contains(failingRegion)
-					&& entry.Exception is InvalidOperationException,
+					&& entry.Exception is InvalidOperationException
+					&& entry.Exception.Message.StartsWith(FailingRouteResolver.FailureMessagePrefix, StringComparison.Ordinal),
 				"the failing region is logged as a warning, with its name and the exception");
 		}
 		finally
@@ -123,7 +125,9 @@ public partial class Given_FrameContentRehook
 		var hostPage = FindHostPage(root)!;
 		var hostNavigator = hostPage.Navigator()
 			?? throw new InvalidOperationException("The host page has no navigator.");
-		await hostNavigator.NavigateRouteAsync(hostPage, "./" + RegionTwo);
+		var response = await hostNavigator.NavigateRouteAsync(hostPage, "./" + RegionTwo).WaitAsync(Timeout);
+		response.Should().NotBeNull($"precondition: the host page must answer the navigation to '{RegionTwo}'");
+		response!.Success.Should().BeTrue($"precondition: the host page must navigate its '{RegionTwo}' frame");
 		await UIHelper.WaitFor(() => HasViewModel(hostPage.FrameTwo), cts.Token);
 
 		return (host, resolver, hostPage);

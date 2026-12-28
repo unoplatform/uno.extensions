@@ -9,6 +9,9 @@ namespace Uno.Extensions.Navigation.UI.Tests;
 /// </summary>
 internal sealed class FailingRouteResolver : RouteResolverDefault
 {
+	/// <summary>Start of the message of every exception this resolver throws.</summary>
+	public const string FailureMessagePrefix = "Test failure resolving route";
+
 	public FailingRouteResolver(
 		ILogger<RouteResolverDefault> logger,
 		IRouteRegistry routes,
@@ -29,7 +32,7 @@ internal sealed class FailingRouteResolver : RouteResolverDefault
 		if (FailOnPath is not null && string.Equals(path, FailOnPath, StringComparison.Ordinal))
 		{
 			FailureCount++;
-			throw new InvalidOperationException($"Test failure resolving route '{path}'.");
+			throw new InvalidOperationException($"{FailureMessagePrefix} '{path}'.");
 		}
 
 		return base.InternalFindByPath(path);

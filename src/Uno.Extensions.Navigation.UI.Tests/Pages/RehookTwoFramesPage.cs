@@ -12,6 +12,12 @@ namespace Uno.Extensions.Navigation.UI.Tests.Pages;
 /// </summary>
 public sealed partial class RehookTwoFramesPage : Page
 {
+	/// <summary>Region name, and route name, of <see cref="FrameOne"/>.</summary>
+	public const string RegionOneName = "RegionOne";
+
+	/// <summary>Region name, and route name, of <see cref="FrameTwo"/>.</summary>
+	public const string RegionTwoName = "RegionTwo";
+
 	public Frame FrameOne { get; }
 
 	public Frame FrameTwo { get; }
@@ -23,10 +29,10 @@ public sealed partial class RehookTwoFramesPage : Page
 		outerGrid.ColumnDefinitions.Add(new ColumnDefinition());
 		outerGrid.ColumnDefinitions.Add(new ColumnDefinition());
 
-		FrameOne = CreateRegionFrame("RegionOne");
+		FrameOne = CreateRegionFrame(RegionOneName);
 		outerGrid.Children.Add(FrameOne);
 
-		FrameTwo = CreateRegionFrame("RegionTwo");
+		FrameTwo = CreateRegionFrame(RegionTwoName);
 		Grid.SetColumn(FrameTwo, 1);
 		outerGrid.Children.Add(FrameTwo);
 
