@@ -854,6 +854,12 @@ public class Navigator : INavigator, IInstance<IServiceProvider>
 			// Park before resolving defaults: DefaultRouteRequest would read an empty child set
 			// as "every child already has a route" and drop an empty-route request (#3364).
 			ParkPendingChildRequest(request);
+			if (Region.Children.Count > 0)
+			{
+				// A child re-attached before the park, so its HandleLoaded had nothing to resume.
+				_ = TryResumePendingChildRequestAsync();
+			}
+
 			return default;
 		}
 
@@ -888,13 +894,8 @@ public class Navigator : INavigator, IInstance<IServiceProvider>
 									).ToArray();
 		if (children.Length == 0)
 		{
-			// The child set can empty out while the request is in flight: ViewUnloaded
-			// detaches child regions from Parent.Children when the hosting tree is
-			// re-grafted (e.g. Hot Design re-hosting an ALC-loaded app's content during
-			// bootstrap) across the dispatcher hop above. Dropping the request here
-			// leaves the region permanently un-navigated (blank shell, spec 006) —
-			// park it instead, so the re-attaching child region resumes it via
-			// NavigationRegion.HandleLoaded.
+			// No attached child matches the route (e.g. a partial detach during a re-graft):
+			// park for the same re-attach resume as above (spec 006).
 			ParkPendingChildRequest(request);
 			return default;
 		}
