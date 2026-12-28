@@ -61,6 +61,9 @@ Park-and-resume, mirroring the existing `_pendingFailedRequest` precedent:
   resolved on resume, against the children that actually re-attached. Rejected: fixing the
   vacuous `All` in `DefaultRouteRequest` alone — it would resolve defaults against no children
   and park an already-expanded route, so a resume could not re-resolve against the real tree.
+  The fetch is a snapshot taken before an `await`: a child can re-attach after it and before the
+  park, and that child's `HandleLoaded` then finds nothing to resume. So when the live
+  `Region.Children` is non-empty at park time, the navigator resumes at once.
 - `NavigationRegion.HandleLoaded`: when a region attaches and is routable, ask the parent's
   navigator to resume any parked request (`TryResumePendingChildRequestAsync`) — the exact
   hook the in-vivo timeline shows firing reliably on every re-graft (`wasUnloaded=True`
@@ -75,7 +78,8 @@ logs at Information; the silent filtered-empty path is thereby also observable.
 ## Tests
 
 `Given_NestedNavReloadRecovery` (Navigation.UI.Tests): deterministically reproduces the kill —
-hooks the created Frame's `Loaded`, detaches the window content inside the handler (which lands
+hooks the created Frame's `Loaded` (synchronously, from the root's `Content` change: polling for
+the Frame missed it when an earlier test class left the window loading it within a tick), detaches the window content inside the handler (which lands
 in the gap between the early child check and the child filter, because the forwarding
 continuation is queued behind the Loaded dispatch), re-attaches on the next tick, and asserts
 the initial route reaches the Frame. RED on main (frame stays empty forever), GREEN with the
@@ -86,7 +90,8 @@ empty-route variant (#3364) on the view-model-only shell shape. On a live window
 too early for the `Loaded` seam to land in the gap, so the test detaches inside the root
 navigator's synchronous `Region has N children` trace line instead (`LogMessageHookProvider`),
 and asserts the hook fired so a reworded message fails the test rather than skipping the
-scenario. RED without the guard (warning above, frame never navigates), GREEN with it.
+scenario. It also asserts a park was logged and the `Route is still empty` warning was not, so a
+moved trace line cannot let the old path pass unnoticed. RED without the guard (warning above, frame never navigates), GREEN with it.
 
 ## Notes
 
