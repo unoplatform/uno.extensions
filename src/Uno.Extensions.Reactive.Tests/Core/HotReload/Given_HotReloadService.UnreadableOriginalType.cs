@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
@@ -11,75 +12,113 @@ using Uno.Extensions.Reactive.Core.HotReload;
 
 namespace Uno.Extensions.Reactive.Tests.Core.HotReload;
 
-/// <summary>
-/// uno.extensions#3361: a hot-reload delta can hold a generated type whose
-/// <see cref="MetadataUpdateOriginalTypeAttribute"/> names a type that cannot be loaded, so reading
-/// its attributes throws. See specs/031-mvux-hr-unreadable-original-type/spec.md.
-/// </summary>
+// see specs/031-mvux-hr-unreadable-original-type/spec.md
 public partial class Given_HotReloadService
 {
+	private const string MissingTypeInMissingAssembly = "MissingPage, Does.Not.Exist";
+
+	private static readonly ConstructorInfo _originalTypeAttributeConstructor
+		= typeof(MetadataUpdateOriginalTypeAttribute).GetConstructor(new[] { typeof(Type) })!;
+
+	private static readonly string _missingTypeInLoadedAssembly
+		= $"MissingPage+MissingTemplate, {typeof(Given_HotReloadService).Assembly.GetName().Name}";
+
+	[TestInitialize]
+	public void Initialize()
+		=> HotReloadService.Reset();
+
 	[TestMethod]
 	public void When_OriginalTypeCannotBeLoaded_Then_GetOriginalTypeReturnsNull()
 	{
-		var unreadable = CreateTypeWithUnloadableOriginalType(asModel: false);
+		var unreadable = CreateTypeWithOriginalTypeNamed(_missingTypeInLoadedAssembly);
+		AssertAttributesCannotBeRead<TypeLoadException>(unreadable);
 
 		var original = HotReloadService.GetOriginalType(unreadable);
 
-		original.Should().BeNull("a type whose original type cannot be read has no original type");
+		original.Should().BeNull("a type whose original type cannot be loaded has no original type");
 	}
 
 	[TestMethod]
-	public void When_UnreadableModelTypePrecedesModelUpdate_Then_ModelUpdateIsTracked()
+	public void When_OriginalTypeAssemblyCannotBeLoaded_Then_GetOriginalTypeReturnsNull()
 	{
-		var unreadableModel = CreateTypeWithUnloadableOriginalType(asModel: true);
-		var modelGeneration = CreateModelGeneration(originalModel: typeof(OriginalModelStub));
+		var unreadable = CreateTypeWithOriginalTypeNamed(MissingTypeInMissingAssembly);
+		AssertAttributesCannotBeRead<FileNotFoundException>(unreadable);
 
-		HotReloadService.UpdateApplication(new[] { unreadableModel, modelGeneration });
+		var original = HotReloadService.GetOriginalType(unreadable);
+
+		original.Should().BeNull("a type whose original type's assembly cannot be loaded has no original type");
+	}
+
+	[TestMethod]
+	public void When_AnotherAttributeCannotBeLoaded_Then_GetOriginalTypeStillFindsTheOriginal()
+	{
+		var builder = DefineEmittedType();
+		builder.SetCustomAttribute(new CustomAttributeBuilder(_originalTypeAttributeConstructor, new object[] { typeof(OriginalModelStub) }));
+		builder.SetCustomAttribute(typeof(TypeTagAttribute).GetConstructor(new[] { typeof(Type) })!, SingleTypeArgumentBlob(_missingTypeInLoadedAssembly));
+		var type = builder.CreateType()!;
+		AssertAttributesCannotBeRead<TypeLoadException>(type);
+
+		var original = HotReloadService.GetOriginalType(type);
+
+		original.Should().Be(typeof(OriginalModelStub), "an unrelated attribute that cannot be read must not hide the original type");
+	}
+
+	[TestMethod]
+	public void When_UnreadableModelTypePrecedesModelUpdate_Then_ModelUpdateIsTrackedAndFeedsAreNotified()
+	{
+		var unreadableModel = CreateModelWithOriginalTypeNamed(_missingTypeInLoadedAssembly);
+		var modelGeneration = CreateModelGeneration(originalModel: typeof(OriginalModelStub));
+		var delta = new[] { unreadableModel, modelGeneration };
+		Type[]? notified = null;
+		void OnApplicationUpdated(Type[] types) => notified = types;
+
+		HotReloadService.ApplicationUpdated += OnApplicationUpdated;
+		try
+		{
+			HotReloadService.UpdateApplication(delta);
+		}
+		finally
+		{
+			HotReloadService.ApplicationUpdated -= OnApplicationUpdated;
+		}
 
 		HotReloadService.TrackedShadowCount.Should().Be(1,
 			"the new generation of the other model must still be recorded after the unreadable type");
+		notified.Should().BeSameAs(delta, "feeds must still be told about the delta");
 	}
 
-	/// <summary>
-	/// Emits a model type linked to <paramref name="originalModel"/> by
-	/// <see cref="MetadataUpdateOriginalTypeAttribute"/>, the shape of a model hot reload recreated.
-	/// </summary>
 	private static Type CreateModelGeneration(Type originalModel)
 	{
 		var builder = DefineEmittedType();
 		builder.SetCustomAttribute(ModelAttributeBuilder());
-		var constructor = typeof(MetadataUpdateOriginalTypeAttribute).GetConstructor(new[] { typeof(Type) })!;
-		builder.SetCustomAttribute(new CustomAttributeBuilder(constructor, new object[] { originalModel }));
+		builder.SetCustomAttribute(new CustomAttributeBuilder(_originalTypeAttributeConstructor, new object[] { originalModel }));
 		return builder.CreateType()!;
 	}
 
-	/// <summary>
-	/// Emits a type carrying a <see cref="MetadataUpdateOriginalTypeAttribute"/> whose argument names a
-	/// type missing from an assembly that loads, the shape that makes reading its attributes throw.
-	/// </summary>
-	private static Type CreateTypeWithUnloadableOriginalType(bool asModel)
+	private static Type CreateTypeWithOriginalTypeNamed(string originalTypeName)
 	{
 		var builder = DefineEmittedType();
-		if (asModel)
-		{
-			builder.SetCustomAttribute(ModelAttributeBuilder());
-		}
+		builder.SetCustomAttribute(_originalTypeAttributeConstructor, SingleTypeArgumentBlob(originalTypeName));
+		return builder.CreateType()!;
+	}
 
-		var constructor = typeof(MetadataUpdateOriginalTypeAttribute).GetConstructor(new[] { typeof(Type) })!;
-		var missingType = $"MissingPage+MissingTemplate, {typeof(Given_HotReloadService).Assembly.GetName().Name}";
-		builder.SetCustomAttribute(constructor, SingleTypeArgumentBlob(missingType));
-
+	private static Type CreateModelWithOriginalTypeNamed(string originalTypeName)
+	{
+		var builder = DefineEmittedType();
+		builder.SetCustomAttribute(ModelAttributeBuilder());
+		builder.SetCustomAttribute(_originalTypeAttributeConstructor, SingleTypeArgumentBlob(originalTypeName));
 		var type = builder.CreateType()!;
-		FluentActions.Invoking(() => type.GetCustomAttributes(inherit: false))
-			.Should().Throw<TypeLoadException>("the test needs a type whose attributes cannot be read");
-		if (asModel)
-		{
-			type.GetCustomAttribute<ModelAttribute>().Should().NotBeNull(
-				"the type must pass the model check, so the hot-reload pass reaches its original type");
-		}
 
+		AssertAttributesCannotBeRead<TypeLoadException>(type);
+		type.GetCustomAttribute<ModelAttribute>().Should().NotBeNull(
+			"the type must pass the model check, so the hot-reload pass reaches its original type");
 		return type;
 	}
+
+	private static void AssertAttributesCannotBeRead<TException>(Type type)
+		where TException : Exception
+		=> FluentActions.Invoking(() => type.GetCustomAttributes(inherit: false))
+			.Should().Throw<TException>("the test needs a type whose attributes cannot all be read");
 
 	private static CustomAttributeBuilder ModelAttributeBuilder()
 		=> new(typeof(ModelAttribute).GetConstructor(new[] { typeof(Type) })!, new object[] { typeof(BindableStub) });
