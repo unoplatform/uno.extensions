@@ -55,12 +55,12 @@ Scenario: A XAML-only delta holds an unreadable type
 Scenario: One region fails to re-hook
   Given an app with several navigation regions
   When re-hooking one region after a hot reload fails
-  Then the failure is logged as a warning
+  Then a warning names the failing region
   And the other regions are still re-hooked
 ```
 
 The last scenario is a safeguard: no known input makes a region's re-hook fail once the
-unreadable type is handled, so no test drives it.
+unreadable type is handled. Its test makes one region fail on purpose (#3362).
 
 ## Root cause (code-verified)
 
@@ -144,12 +144,14 @@ handler.
 - The toolchain emitting an original type that cannot be loaded is outside this repository.
 - MVUX `HotReloadService.GetOriginalType` has no guard. It is only reached for model types today
   (#3361).
-- No test makes one region's re-hook fail, so the per-region catch is untested (#3362).
+- A frame region that a Visibility panel hides is not re-hooked at all: showing a child clears the
+  panel's region children (`PanelVisiblityNavigator`), so only the shown region is in the walk.
 
 ## Tests
 
-`Given_FrameContentRehook` (`Uno.Extensions.Navigation.UI.Tests`). They build a type with
-Reflection.Emit, so they are behind the same desktop-only guard as `Given_RouteResolverDefault`:
+`Given_FrameContentRehook` (`Uno.Extensions.Navigation.UI.Tests`). The two unreadable-type tests
+build a type with Reflection.Emit, so they are behind the same desktop-only guard as
+`Given_RouteResolverDefault`:
 
 - `When_DeltaHasUnreadableTypeAndViewModel_Then_ViewModelIsRebuilt` — goes through the hot-reload
   entry point (`NavigationFrameContentUpdateHandler.AfterVisualTreeUpdate`). The delta lists an
@@ -165,6 +167,25 @@ Both tests first assert that `GetCustomAttribute<MetadataUpdateOriginalTypeAttri
 emitted type throws `TypeLoadException`, so a runtime that resolves the name cannot pass them for
 the wrong reason.
 
+The per-region catch (#3362):
+
+- `When_RegionOneFailsToRehook_Then_RegionTwoIsStillRehooked` and
+  `When_RegionTwoFailsToRehook_Then_RegionOneIsStillRehooked` — a page holds two sibling frame
+  regions (`RehookTwoFramesPage`), both live in the region tree, and both get replaced content.
+  The app resolves routes through `FailingRouteResolver`, a test subclass of
+  `RouteResolverDefault` plugged in with `NavigationConfiguration.RouteResolver`, which throws
+  for one region's route. The re-hook of that region fails at the route lookup, before it changes
+  any state; the test checks
+  that nothing escapes the handler, the other region is re-hooked (its navigator is injected and
+  the copied view model kept), the failing one is not, and one warning holds the failing region's
+  name (shared with its route here) and the injected exception. A precondition checks that
+  exactly one lookup failed.
+- Running once per failing region puts the failing region first in the walk in one of the runs,
+  whatever order the walk uses. That run is the one that catches a walk that stops at the
+  failure: with the catch moved around the whole walk, its other region is never re-hooked. (The
+  other run fails too, but only because that warning has no region name.)
+- No production code changes for these tests.
+
 Not tested:
 
 - the real hot-reload toolchain producing such a type: reproduced by hand only (*Live
@@ -175,8 +196,11 @@ Not tested:
   a different unresolvable name would still be caught per region by the handler;
 - the load-wait cancel being queued after an unreadable type (it follows from the re-hook
   completing; spec 029's tests cover the cancel itself);
-- the per-region catch: once `OriginalType` no longer throws, no test can make a re-hook fail;
-- an assembly that cannot be loaded (the emitted type names a missing type in a loaded assembly).
+- an assembly that cannot be loaded (the emitted type names a missing type in a loaded assembly);
+- the children of a failing region: the region-failure tests use two sibling regions, so a catch
+  that wrapped a region together with its child regions would still pass them;
+- the state a failing region is left in: its navigator keeps the old content, and waits on the old
+  content are not cancelled.
 
 These classes are not in the CI runtime-test filter, which runs only `_HotReload` classes and the
 Storage, Authentication and Aspire test namespaces. They run locally.
