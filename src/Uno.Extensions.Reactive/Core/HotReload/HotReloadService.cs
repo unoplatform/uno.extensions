@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -223,18 +224,39 @@ public static class HotReloadService
 		}
 	}
 
-	// As the MetadataUpdateOriginalTypeAttribute might have been generated in the project, we have to use reflection instead of cannot use this:
-	//&& type.GetCustomAttribute<MetadataUpdateOriginalTypeAttribute>() is { OriginalType : not null } typeUpdate)
+	/// <summary>
+	/// Gets the type <paramref name="type"/> was hot-reloaded from, or <c>null</c> when it has none or it cannot be loaded.
+	/// </summary>
+	/// <param name="type">A type from a hot-reload delta.</param>
+	/// <returns>The original type, or <c>null</c>.</returns>
+	/// <remarks>
+	/// The attribute is matched by name, as a project may generate its own copy of it.
+	/// See specs/031-mvux-hr-unreadable-original-type/spec.md.
+	/// </remarks>
 	[RequiresUnreferencedCode("`MetadataUpdateOriginalTypeAttribute` may be a per-assembly type, so it cannot be statically known.")]
 	internal static Type? GetOriginalType(Type type)
-		=> type
-			.GetCustomAttributes()
-			.Select(attr =>
+	{
+		try
+		{
+			foreach (var attribute in type.GetCustomAttributesData())
 			{
-				var attrType = attr.GetType();
-				return attrType is { FullName: "System.Runtime.CompilerServices.MetadataUpdateOriginalTypeAttribute"}
-					? attrType.GetProperty("OriginalType")?.GetValue(attr) as Type
-					: null;
-			})
-			.FirstOrDefault(original => original is not null);
+				if (attribute.AttributeType.FullName == OriginalTypeAttributeName)
+				{
+					return attribute.ConstructorArguments is [{ Value: Type originalType }] ? originalType : null;
+				}
+			}
+
+			return null;
+		}
+		catch (Exception error) when (IsUnloadableTypeError(error))
+		{
+			if (_log.IsEnabled(LogLevel.Warning)) _log.Warn($"Cannot load the original type of hot-reloaded type '{type.FullName}', so it is not hot-patched: {error.GetType().Name}: {error.Message}");
+			return null;
+		}
+	}
+
+	private const string OriginalTypeAttributeName = "System.Runtime.CompilerServices.MetadataUpdateOriginalTypeAttribute";
+
+	private static bool IsUnloadableTypeError(Exception error)
+		=> error is TypeLoadException or FileNotFoundException or FileLoadException or BadImageFormatException;
 }
