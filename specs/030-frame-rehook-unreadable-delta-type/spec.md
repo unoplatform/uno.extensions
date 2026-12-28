@@ -74,8 +74,8 @@ MVUX `HotReloadService.UpdateApplication` is not affected by this case: it reads
 - A failure to resolve the type the attribute names is caught: `TypeLoadException`, and
   `FileNotFoundException`, `FileLoadException` or `BadImageFormatException` when the named
   assembly cannot be loaded. The type is returned as is.
-- The catch logs at Debug: the delta type's full name, with the exception (its message carries the
-  name that could not be resolved). Uno's client already warns about the same type in the same
+- The catch logs at Debug: the delta type's full name, and the exception's type and message (the
+  message carries the name that could not be resolved). Uno's client already warns about the same type in the same
   cycle (`Type load error while processing MetadataUpdateOriginalTypeAttribute`); a second warning
   would repeat it. If Uno drops that warning, this case is visible only at Debug.
 
@@ -90,7 +90,7 @@ The decision moves before `_content` is replaced, so nothing after the first sta
 attributes, and the load-wait cancel at the end is always queued once the content is adopted.
 
 **`NavigationFrameContentUpdateHandler` re-hooks each region on its own.** A failure re-hooking
-one region is logged as a warning (region name, exception) and the walk goes on to its children
+one region is logged as a warning (region name, exception type and message) and the walk goes on to its children
 and to the next regions. This is the same boundary rule `NavigationRouteUpdateHandler` already
 applies per context: the hot-reload pipeline has no resilience to an exception thrown back from a
 handler.

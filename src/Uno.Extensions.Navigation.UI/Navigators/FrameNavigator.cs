@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 
 namespace Uno.Extensions.Navigation.Navigators;
 
@@ -748,6 +749,10 @@ public class FrameNavigator : ControlNavigator<Frame>, IStackNavigator
 			Logger.LogDebugMessage($"Re-hooking frame content replaced by hot-reload for route '{Route?.Base}'");
 		}
 
+		// Before any state changes, so a failure cannot leave the content swapped without the cancel below.
+		var mapping = Route is { Base.Length: > 0 } routeToRefresh ? Resolver.FindByPath(routeToRefresh.Base) : null;
+		var viewModelUpdated = mapping is not null && ViewModelUpdatedBy(updatedTypes, mapping);
+
 		_content = current;
 
 		// Swapped together with the content, so a wait that starts during the re-hook (the view-model
@@ -763,10 +768,10 @@ public class FrameNavigator : ControlNavigator<Frame>, IStackNavigator
 			page.ReassignRegionParent();
 		}
 
-		if (Route is { Base.Length: > 0 } route && Resolver.FindByPath(route.Base) is { } mapping)
+		if (Route is { Base.Length: > 0 } route && mapping is not null)
 		{
 			var token = ++_hotReloadRefreshToken;
-			_ = RefreshViewModelAfterHotReloadAsync(current, route, mapping, ViewModelUpdatedBy(updatedTypes, mapping), token);
+			_ = RefreshViewModelAfterHotReloadAsync(current, route, mapping, viewModelUpdated, token);
 		}
 
 		// Last: a wait that gives up must find the replacement re-hooked. Queued, so the navigation
@@ -786,21 +791,54 @@ public class FrameNavigator : ControlNavigator<Frame>, IStackNavigator
 	/// <see cref="System.Runtime.CompilerServices.MetadataUpdateOriginalTypeAttribute"/> —
 	/// on either the delta side or the (possibly rebuilt) route-table side.
 	/// </summary>
-	private static bool ViewModelUpdatedBy(Type[]? updatedTypes, RouteInfo mapping)
+	private bool ViewModelUpdatedBy(Type[]? updatedTypes, RouteInfo mapping)
 	{
 		if (updatedTypes is null || mapping.ViewModel is not { } viewModelType)
 		{
 			return false;
 		}
 
+		if (Array.IndexOf(updatedTypes, viewModelType) >= 0)
+		{
+			return true;
+		}
+
 		var canonicalViewModel = OriginalType(viewModelType);
-		return updatedTypes.Any(updatedType => OriginalType(updatedType) == canonicalViewModel);
+		foreach (var updatedType in updatedTypes)
+		{
+			if (OriginalType(updatedType) == canonicalViewModel)
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
-	private static Type OriginalType(Type type)
-		=> type.GetCustomAttributes(inherit: false)
-			.OfType<System.Runtime.CompilerServices.MetadataUpdateOriginalTypeAttribute>()
-			.FirstOrDefault()?.OriginalType ?? type;
+	/// <summary>
+	/// The type <paramref name="type"/> was created from by hot reload, or <paramref name="type"/> itself
+	/// when it has no <see cref="System.Runtime.CompilerServices.MetadataUpdateOriginalTypeAttribute"/>
+	/// or the type that attribute names cannot be loaded (uno.extensions#3352).
+	/// </summary>
+	/// <param name="type">A type from a hot-reload delta or from the route table.</param>
+	/// <returns>The original type, or <paramref name="type"/>.</returns>
+	private Type OriginalType(Type type)
+	{
+		try
+		{
+			return type.GetCustomAttribute<System.Runtime.CompilerServices.MetadataUpdateOriginalTypeAttribute>(inherit: false)?.OriginalType ?? type;
+		}
+		catch (Exception ex) when (ex is TypeLoadException or FileNotFoundException or FileLoadException or BadImageFormatException)
+		{
+			// Uno's hot-reload client already logs a warning for the same type in the same cycle.
+			if (Logger.IsEnabled(LogLevel.Debug))
+			{
+				Logger.LogDebugMessage($"Cannot read the original type of hot-reload type '{type.FullName}', treating it as its own original: {ex.GetType().Name}: {ex.Message}");
+			}
+
+			return type;
+		}
+	}
 
 	private async Task RefreshViewModelAfterHotReloadAsync(FrameworkElement view, Route route, RouteInfo mapping, bool viewModelUpdated, int token)
 	{
