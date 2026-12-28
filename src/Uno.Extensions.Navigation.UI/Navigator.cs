@@ -848,6 +848,15 @@ public class Navigator : INavigator, IInstance<IServiceProvider>
 		// the visual hierarchy to locate the IServiceProvider
 		var navigators = await NestedNavigatorsAsync();
 
+		if (navigators.Length == 0)
+		{
+			// Every child region detached across the dispatcher hop (tree re-graft, spec 006).
+			// Park before resolving defaults: DefaultRouteRequest would read an empty child set
+			// as "every child already has a route" and drop an empty-route request (#3364).
+			ParkPendingChildRequest(request);
+			return default;
+		}
+
 		if (request.Route.IsEmpty())
 		{
 			// Update the request to include any default routes before attempting
