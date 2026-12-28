@@ -73,7 +73,9 @@ Park-and-resume, mirroring the existing `_pendingFailedRequest` precedent:
   the next park).
 
 Parking logs at Information (route Base only — no query/data, per the no-PII rule), resume
-logs at Information; the silent filtered-empty path is thereby also observable.
+logs at Information; the silent filtered-empty path is thereby also observable. Each park site
+names its reason in that line (`no child regions attached`, `child regions detached while the
+request was forwarded`, `no attached child region matches the route`), so a log tells them apart.
 
 ## Tests
 
