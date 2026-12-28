@@ -7,7 +7,6 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Uno.Extensions.Hosting;
 using Uno.Extensions.Navigation.UI.Controls;
@@ -71,29 +70,18 @@ public class Given_NestedNavReloadRecovery
 		IHost? host = null;
 		try
 		{
-			// Wait for the initial navigation to create the FrameView's inner Frame,
-			// and hook its Loaded before it fires (the Frame is created unloaded and
-			// only enters the tree on a later tick).
+			// Hook the inner Frame's Loaded synchronously, when the root shows the FrameView:
+			// polling for the Frame can miss it on a window that loads it within a tick.
 			Frame? frame = null;
 			var detachedDuringLoad = false;
-			using (var cts = new CancellationTokenSource(TestTimeout))
+			var contentCallback = root!.RegisterPropertyChangedCallback(ContentControl.ContentProperty, (_, _) =>
 			{
-				await UIHelper.WaitFor(
-					() =>
-					{
-						if (frame is null && FindDescendant<Frame>(root!) is { } f)
-						{
-							frame = f;
-							if (!f.IsLoaded)
-							{
-								f.Loaded += OnFrameLoaded;
-							}
-						}
-
-						return frame is not null;
-					},
-					cts.Token);
-			}
+				if (frame is null && root.Content is FrameView { Content: Frame f })
+				{
+					frame = f;
+					f.Loaded += OnFrameLoaded;
+				}
+			});
 
 			void OnFrameLoaded(object s, RoutedEventArgs e)
 			{
@@ -116,6 +104,7 @@ public class Given_NestedNavReloadRecovery
 			}
 
 			host = await initTask;
+			root.UnregisterPropertyChangedCallback(ContentControl.ContentProperty, contentCallback);
 
 			// Preconditions for the scenario: the detach really happened during load and
 			// the frame is still empty (the route was dropped, not delivered).
@@ -173,6 +162,7 @@ public class Given_NestedNavReloadRecovery
 		var detachAfterChildCheck = new LogMessageHookProvider(
 			"CoreNavigateAsync - Region has ",
 			() => window.Content = new Border());
+		var logs = new CapturingLoggerProvider();
 
 		IHost? host = null;
 		try
@@ -184,6 +174,7 @@ public class Given_NestedNavReloadRecovery
 					{
 						logging.SetMinimumLevel(LogLevel.Trace);
 						logging.AddProvider(detachAfterChildCheck);
+						logging.AddProvider(logs);
 					}))
 					.UseNavigation(
 						viewRouteBuilder: (views, routes) =>
@@ -224,6 +215,12 @@ public class Given_NestedNavReloadRecovery
 			(frame.Content is TestPageOne).Should().BeTrue(
 				"the default route must reach the frame once its region re-attaches — " +
 				"dropping it leaves the shell's frame permanently empty (#3364)");
+			logs.Entries.Should().Contain(
+				e => e.Message.Contains("Parking navigation"),
+				"the forward must be parked while the children are detached");
+			logs.Entries.Should().NotContain(
+				e => e.Message.Contains("Route is still empty after applying defaults"),
+				"the empty-route forward must not reach the default-route lookup with no children");
 		}
 		finally
 		{
@@ -234,26 +231,5 @@ public class Given_NestedNavReloadRecovery
 
 			UnitTestsUIContentHelper.RestoreOriginalContent();
 		}
-	}
-
-	private static T? FindDescendant<T>(DependencyObject parent)
-		where T : DependencyObject
-	{
-		var count = VisualTreeHelper.GetChildrenCount(parent);
-		for (var i = 0; i < count; i++)
-		{
-			var child = VisualTreeHelper.GetChild(parent, i);
-			if (child is T match)
-			{
-				return match;
-			}
-
-			if (FindDescendant<T>(child) is { } nested)
-			{
-				return nested;
-			}
-		}
-
-		return default;
 	}
 }
