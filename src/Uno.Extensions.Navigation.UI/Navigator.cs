@@ -828,7 +828,7 @@ public class Navigator : INavigator, IInstance<IServiceProvider>
 					Logger.LogWarningMessage($"Region '{Region.Name}' has no children to forward request to (route: '{request.Route.Base}', view loaded: {Region.View?.IsLoaded})");
 				}
 
-				ParkPendingChildRequest(request);
+				ParkPendingChildRequest(request, ParkReasonNoChildren);
 				return default;
 			}
 			if (Logger.IsEnabled(LogLevel.Trace)) Logger.LogTraceMessage($"Region has {Region.Children.Count} children");
@@ -847,6 +847,21 @@ public class Navigator : INavigator, IInstance<IServiceProvider>
 		// This needs to be done on the UI thread as it will access
 		// the visual hierarchy to locate the IServiceProvider
 		var navigators = await NestedNavigatorsAsync();
+
+		if (navigators.Length == 0)
+		{
+			// Every child region detached across the dispatcher hop (tree re-graft, spec 006).
+			// Park before resolving defaults: DefaultRouteRequest would read an empty child set
+			// as "every child already has a route" and drop an empty-route request (#3364).
+			ParkPendingChildRequest(request, ParkReasonChildrenDetachedDuringForward);
+			if (Region.Children.Count > 0)
+			{
+				// A child re-attached before the park, so its HandleLoaded had nothing to resume.
+				_ = TryResumePendingChildRequestAsync();
+			}
+
+			return default;
+		}
 
 		if (request.Route.IsEmpty())
 		{
@@ -879,14 +894,9 @@ public class Navigator : INavigator, IInstance<IServiceProvider>
 									).ToArray();
 		if (children.Length == 0)
 		{
-			// The child set can empty out while the request is in flight: ViewUnloaded
-			// detaches child regions from Parent.Children when the hosting tree is
-			// re-grafted (e.g. Hot Design re-hosting an ALC-loaded app's content during
-			// bootstrap) across the dispatcher hop above. Dropping the request here
-			// leaves the region permanently un-navigated (blank shell, spec 006) —
-			// park it instead, so the re-attaching child region resumes it via
-			// NavigationRegion.HandleLoaded.
-			ParkPendingChildRequest(request);
+			// No attached child matches the route (e.g. a partial detach during a re-graft):
+			// park for the same re-attach resume as above (spec 006).
+			ParkPendingChildRequest(request, ParkReasonNoMatchingChild);
 			return default;
 		}
 
@@ -904,7 +914,11 @@ public class Navigator : INavigator, IInstance<IServiceProvider>
 	// ControlNavigator. Only accessed on the UI dispatcher thread.
 	private NavigationRequest? _pendingChildRequest;
 
-	private void ParkPendingChildRequest(NavigationRequest request)
+	private const string ParkReasonNoChildren = "no child regions attached";
+	private const string ParkReasonChildrenDetachedDuringForward = "child regions detached while the request was forwarded";
+	private const string ParkReasonNoMatchingChild = "no attached child region matches the route";
+
+	private void ParkPendingChildRequest(NavigationRequest request, string reason)
 	{
 		if (request.Route.IsBackOrCloseNavigation())
 		{
@@ -915,7 +929,7 @@ public class Navigator : INavigator, IInstance<IServiceProvider>
 		if (Logger.IsEnabled(LogLevel.Information))
 		{
 			// Route.Base only — the full Route renders Query()/Data which can carry PII.
-			Logger.LogInformationMessage($"Parking navigation '{request.Route.Base}' for region '{Region.Name}' — no child regions attached; will resume when a child region attaches");
+			Logger.LogInformationMessage($"Parking navigation '{request.Route.Base}' for region '{Region.Name}' — {reason}; will resume when a child region attaches");
 		}
 	}
 
