@@ -27,6 +27,16 @@ t=3034→5772  re-enter, regions re-attach and re-commit (wasUnloaded=True)
    `NavigateChildRegions(empty)` returns null — silently (that path has no logging), and the
    overall response is still a non-empty "success" (`Route.Empty` region response), so even
    `HostAsync`'s "Initial navigation returned null … blank screen" warning stays quiet.
+
+   **Empty-route variant (#3364).** When the shell route maps only a view model
+   (`new ViewMap(ViewModel: typeof(ShellModel))`, the shape `NavigateAsync<Shell>()` apps use),
+   the request forwarded across that gap has an **empty** route: the Frame's page comes from the
+   shell's `IsDefault` child, resolved by `DefaultRouteRequest`. With the children detached, that
+   method reads the empty child set as "every child already has a route" (`All` over an empty
+   array is `true`), skips the default lookup, and the request is dropped with
+   `Route is still empty after applying defaults` — before the child filter that parks. Seen in
+   Uno Platform Studio on WebAssembly: Hot Design re-hosts a shared app's content while its first
+   navigation runs, and the app's frame stays empty.
 2. **Recovery hook #1 can't fire.** On re-attach, `NavigationRegion.HandleLoaded` has a
    re-cascade for `wasUnloaded` regions — but it requires
    `parentNav.Route is { Base.Length: > 0 }`, and in the FrameView pattern the parent's
@@ -46,6 +56,11 @@ Park-and-resume, mirroring the existing `_pendingFailedRequest` precedent:
   child filter → `NavigateChildRegions`) is extracted into `ForwardToChildrenAsync` so it can
   be re-entered without re-running the region's own `Show()` (a full `NavigateAsync` re-entry
   would re-create the FrameView).
+- `Navigator.ForwardToChildrenAsync`: when the nested-navigators fetch itself comes back empty,
+  park **before** default-route application, whatever the route (#3364). Defaults are then
+  resolved on resume, against the children that actually re-attached. Rejected: fixing the
+  vacuous `All` in `DefaultRouteRequest` alone — it would resolve defaults against no children
+  and park an already-expanded route, so a resume could not re-resolve against the real tree.
 - `NavigationRegion.HandleLoaded`: when a region attaches and is routable, ask the parent's
   navigator to resume any parked request (`TryResumePendingChildRequestAsync`) — the exact
   hook the in-vivo timeline shows firing reliably on every re-graft (`wasUnloaded=True`
@@ -65,6 +80,13 @@ in the gap between the early child check and the child filter, because the forwa
 continuation is queued behind the Loaded dispatch), re-attaches on the next tick, and asserts
 the initial route reaches the Frame. RED on main (frame stays empty forever), GREEN with the
 fix. Regression: `Given_NavigatorStartup`, navigation runtime suite.
+
+`When_ContentDetachedWhileDefaultRouteIsForwarded_Then_DefaultPageShownOnReattach` covers the
+empty-route variant (#3364) on the view-model-only shell shape. On a live window the Frame loads
+too early for the `Loaded` seam to land in the gap, so the test detaches inside the root
+navigator's synchronous `Region has N children` trace line instead (`LogMessageHookProvider`),
+and asserts the hook fired so a reworded message fails the test rather than skipping the
+scenario. RED without the guard (warning above, frame never navigates), GREEN with it.
 
 ## Notes
 
