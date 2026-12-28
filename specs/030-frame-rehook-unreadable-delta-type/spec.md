@@ -15,11 +15,11 @@ Scenario: A hot reload delta holds a type whose original type cannot be loaded
   And hot reload replaces the page outside navigation
   When the delta holds a generated type whose original type cannot be loaded
   Then no unhandled exception is reported
-  And the view model is still refreshed for the replacement page
+  And the replacement page gets its view model refreshed
 
 Scenario: The view model is in the same delta as an unreadable type
   Given the same page and replacement
-  When the delta holds the unreadable type and the mapped view model type
+  When the delta holds the unreadable type and a new generation of the mapped view model
   Then the view model is rebuilt for the replacement page
 
 Scenario: A XAML-only delta holds an unreadable type
@@ -33,6 +33,9 @@ Scenario: One region fails to re-hook
   Then the failure is logged as a warning
   And the other regions are still re-hooked
 ```
+
+The last scenario is a safeguard: no known input makes a region's re-hook fail once the
+unreadable type is handled, so no test drives it.
 
 ## Root cause (code-verified)
 
@@ -70,7 +73,9 @@ MVUX `HotReloadService.UpdateApplication` is not affected by this case: it reads
 **`OriginalType` treats a type whose original-type attribute cannot be read as its own original.**
 
 - It reads only `MetadataUpdateOriginalTypeAttribute` (`GetCustomAttribute<T>`), not every
-  attribute, so no unrelated attribute is constructed.
+  attribute, so no unrelated attribute is constructed. Matching by the framework attribute's type,
+  not by name, is unchanged: MVUX matches by name because a project can generate its own copy of
+  the attribute, which the framework copy makes unnecessary on the target frameworks of this repo.
 - A failure to resolve the type the attribute names is caught: `TypeLoadException`, and
   `FileNotFoundException`, `FileLoadException` or `BadImageFormatException` when the named
   assembly cannot be loaded. The type is returned as is.
@@ -87,7 +92,8 @@ logger.
 
 **`RehookCurrentViewAfterHotReload` decides "view model updated" before it changes any state.**
 The decision moves before `_content` is replaced, so nothing after the first state change reads
-attributes, and the load-wait cancel at the end is always queued once the content is adopted.
+attributes. Once the content is adopted, the load-wait cancel runs in a `finally`, so it is queued
+even if naming the page, re-parenting it or starting the refresh fails.
 
 **`NavigationFrameContentUpdateHandler` re-hooks each region on its own.** A failure re-hooking
 one region is logged as a warning (region name, exception type and message) and the walk goes on to its children
@@ -99,7 +105,8 @@ handler.
 
 - A type whose original type cannot be read never counts as the mapped view model unless it is
   that view model type itself.
-- `RehookCurrentViewAfterHotReload` reads no attribute after it changes `_content`.
+- `RehookCurrentViewAfterHotReload` reads no attribute after it changes `_content`, and always
+  queues the cancel of waits on the old content once it has changed it.
 - A failure in one region never stops the re-hook of another region.
 - Other exceptions from `OriginalType` are not caught there; the per-region catch in the handler
   is what keeps them from reaching the dispatcher.
@@ -116,12 +123,13 @@ Reflection.Emit, so they are behind the same desktop-only guard as `Given_RouteR
 
 - `When_DeltaHasUnreadableTypeAndViewModel_Then_ViewModelIsRebuilt` — goes through the hot-reload
   entry point (`NavigationFrameContentUpdateHandler.AfterVisualTreeUpdate`). The delta lists an
-  emitted type whose `MetadataUpdateOriginalTypeAttribute` names a type that does not exist,
-  before the page and view-model types. Without the fix the handler throws the same
-  `TypeLoadException` as in the field.
+  emitted type whose `MetadataUpdateOriginalTypeAttribute` names a type that does not exist, then
+  the page type, then an emitted new generation of the view model (linked to it by the same
+  attribute). The view model is found only by reading original types past the unreadable one.
+  Without the fix the handler throws the same `TypeLoadException` as in the field.
 - `When_XamlOnlyDeltaHasUnreadableType_Then_CopiedViewModelIsPreserved` — the delta lists the
-  unreadable type and the page type. After the queued refresh has run, the copied view model is
-  kept.
+  unreadable type and the page type. Once the refresh has injected the navigator into the
+  replacement page (it does in both branches), the copied view model is kept.
 
 Both tests first assert that `GetCustomAttribute<MetadataUpdateOriginalTypeAttribute>()` on the
 emitted type throws `TypeLoadException`, so a runtime that resolves the name cannot pass them for
@@ -131,7 +139,9 @@ Not tested:
 
 - the real hot-reload toolchain producing such a type: not reproduced live with Uno SDK 7.1.35
   (Playground, desktop and WebAssembly, about ten edits);
-- Mono: the tests run on CoreCLR (Skia desktop); the field failure was on WebAssembly;
+- Mono: the tests run on CoreCLR (Skia desktop); the field failure was on WebAssembly. Mono reported
+  `TypeLoadException` in the field, so the catch covers it; another exception type from Mono for
+  a different unresolvable name would still be caught per region by the handler;
 - the load-wait cancel being queued after an unreadable type (it follows from the re-hook
   completing; spec 029's tests cover the cancel itself);
 - the per-region catch: once `OriginalType` no longer throws, no test can make a re-hook fail;

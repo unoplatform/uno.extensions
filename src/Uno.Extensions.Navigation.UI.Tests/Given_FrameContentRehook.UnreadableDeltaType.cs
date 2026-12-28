@@ -9,8 +9,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using Microsoft.Extensions.Hosting;
-using Microsoft.UI.Dispatching;
-using Microsoft.UI.Xaml.Controls;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Uno.Extensions.Navigation.UI.Tests.Pages;
 using Uno.Extensions.Navigation.UI.Tests.ViewModels;
@@ -30,16 +28,18 @@ public partial class Given_FrameContentRehook
 	public async Task When_DeltaHasUnreadableTypeAndViewModel_Then_ViewModelIsRebuilt()
 	{
 		var unreadable = CreateTypeWithUnloadableOriginalType();
-		var (host, frame, frameNavigator) = await SetupNavigationAsync();
+		var viewModelGeneration = CreateTypeWithOriginalType(typeof(HotReloadVm));
+		var (host, frame, _) = await SetupNavigationAsync();
 
 		try
 		{
 			var originalVm = ((HotReloadVmPage)frame.Content).DataContext.Should().BeOfType<HotReloadVm>().Subject;
 			var replacement = SwapFrameContent(frame, originalVm);
 
-			// Through the hot-reload entry point. Listed before the view model, so every delta type
-			// after it must still be checked.
-			NavigationFrameContentUpdateHandler.AfterVisualTreeUpdate(new[] { unreadable, typeof(HotReloadVmPage), typeof(HotReloadVm) });
+			// Through the hot-reload entry point. The view model arrives as a new generation (as
+			// CreateNewOnMetadataUpdate emits it), listed after the unreadable type, so it is found only
+			// by reading original types past the one that cannot be read.
+			NavigationFrameContentUpdateHandler.AfterVisualTreeUpdate(new[] { unreadable, typeof(HotReloadVmPage), viewModelGeneration });
 
 			using var cts = new CancellationTokenSource(Timeout);
 			await UIHelper.WaitFor(
@@ -65,8 +65,8 @@ public partial class Given_FrameContentRehook
 
 			frameNavigator.RehookCurrentViewAfterHotReload(new[] { unreadable, typeof(HotReloadVmPage) });
 
-			await WaitForQueuedDispatcherWorkAsync(frame);
-			await Task.Delay(500);
+			using var cts = new CancellationTokenSource(Timeout);
+			await UIHelper.WaitFor(() => replacement.InjectedNavigator is not null, cts.Token);
 
 			replacement.DataContext.Should().BeSameAs(originalVm,
 				"a type whose original type cannot be read is not the mapped view model, so the copied DataContext stays");
@@ -78,14 +78,15 @@ public partial class Given_FrameContentRehook
 	}
 
 	/// <summary>
-	/// Completes once the work already queued on the frame's dispatcher (the deferred view-model
-	/// refresh) has run: a low-priority item runs after every normal-priority one queued before it.
+	/// Emits a type linked to <paramref name="originalType"/> by <see cref="MetadataUpdateOriginalTypeAttribute"/>,
+	/// the shape of a type hot reload recreated.
 	/// </summary>
-	private static Task WaitForQueuedDispatcherWorkAsync(Frame frame)
+	private static Type CreateTypeWithOriginalType(Type originalType)
 	{
-		var done = new TaskCompletionSource();
-		frame.DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => done.SetResult()).Should().BeTrue();
-		return done.Task;
+		var builder = DefineEmittedType();
+		var constructor = typeof(MetadataUpdateOriginalTypeAttribute).GetConstructor(new[] { typeof(Type) })!;
+		builder.SetCustomAttribute(new CustomAttributeBuilder(constructor, new object[] { originalType }));
+		return builder.CreateType()!;
 	}
 
 	/// <summary>
@@ -94,10 +95,7 @@ public partial class Given_FrameContentRehook
 	/// </summary>
 	private static Type CreateTypeWithUnloadableOriginalType()
 	{
-		var assemblyName = "UnreadableDeltaType_" + Guid.NewGuid().ToString("N");
-		var assembly = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName(assemblyName), AssemblyBuilderAccess.Run);
-		var builder = assembly.DefineDynamicModule(assemblyName).DefineType("Updated#2", TypeAttributes.Public | TypeAttributes.Class);
-
+		var builder = DefineEmittedType();
 		var constructor = typeof(MetadataUpdateOriginalTypeAttribute).GetConstructor(new[] { typeof(Type) })!;
 		var missingType = $"MissingPage+MissingTemplate, {typeof(Given_FrameContentRehook).Assembly.GetName().Name}";
 		builder.SetCustomAttribute(constructor, SingleTypeArgumentBlob(missingType));
@@ -107,6 +105,13 @@ public partial class Given_FrameContentRehook
 			.Should().Throw<TypeLoadException>("the test needs a type whose attributes cannot be read");
 
 		return type;
+	}
+
+	private static TypeBuilder DefineEmittedType()
+	{
+		var assemblyName = "HotReloadDeltaType_" + Guid.NewGuid().ToString("N");
+		var assembly = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName(assemblyName), AssemblyBuilderAccess.Run);
+		return assembly.DefineDynamicModule(assemblyName).DefineType("Updated#2", TypeAttributes.Public | TypeAttributes.Class);
 	}
 
 	// ECMA-335 II.23.3 custom attribute blob: prolog, one SerString argument, no named arguments.

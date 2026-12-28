@@ -749,7 +749,7 @@ public class FrameNavigator : ControlNavigator<Frame>, IStackNavigator
 			Logger.LogDebugMessage($"Re-hooking frame content replaced by hot-reload for route '{Route?.Base}'");
 		}
 
-		// Before any state changes, so a failure cannot leave the content swapped without the cancel below.
+		// Before any state changes: reading attributes can fail, and nothing below may run half-way.
 		var mapping = Route is { Base.Length: > 0 } routeToRefresh ? Resolver.FindByPath(routeToRefresh.Base) : null;
 		var viewModelUpdated = mapping is not null && ViewModelUpdatedBy(updatedTypes, mapping);
 
@@ -760,25 +760,31 @@ public class FrameNavigator : ControlNavigator<Frame>, IStackNavigator
 		var replaced = _contentReplaced;
 		_contentReplaced = new();
 
-		if (current is Page page)
+		try
 		{
-			// Mirror EnsurePageLoaded for the externally created instance: the region name
-			// drives PanelVisiblityNavigator.FindByPath and route resolution.
-			page.SetName(Route?.Base ?? string.Empty);
-			page.ReassignRegionParent();
-		}
+			if (current is Page page)
+			{
+				// Mirror EnsurePageLoaded for the externally created instance: the region name
+				// drives PanelVisiblityNavigator.FindByPath and route resolution.
+				page.SetName(Route?.Base ?? string.Empty);
+				page.ReassignRegionParent();
+			}
 
-		if (Route is { Base.Length: > 0 } route && mapping is not null)
-		{
-			var token = ++_hotReloadRefreshToken;
-			_ = RefreshViewModelAfterHotReloadAsync(current, route, mapping, viewModelUpdated, token);
+			if (Route is { Base.Length: > 0 } route && mapping is not null)
+			{
+				var token = ++_hotReloadRefreshToken;
+				_ = RefreshViewModelAfterHotReloadAsync(current, route, mapping, viewModelUpdated, token);
+			}
 		}
-
-		// Last: a wait that gives up must find the replacement re-hooked. Queued, so the navigation
-		// it resumes does not run inside the hot-reload element-update walk.
-		if (!Dispatcher.TryEnqueue(replaced.Cancel))
+		finally
 		{
-			replaced.Cancel();
+			// Last, and even when a step above fails: a wait that gives up must find the replacement
+			// re-hooked, and a wait left on the old content would never end. Queued, so the navigation
+			// it resumes does not run inside the hot-reload element-update walk.
+			if (!Dispatcher.TryEnqueue(replaced.Cancel))
+			{
+				replaced.Cancel();
+			}
 		}
 	}
 
@@ -844,9 +850,8 @@ public class FrameNavigator : ControlNavigator<Frame>, IStackNavigator
 	{
 		try
 		{
-			// Deferred onto the dispatcher queue — the same queue that executes control
-			// navigation (ControlCoreNavigateAsync) — so the refresh runs after the HR
-			// pipeline has drained instead of in the middle of the element-update walk.
+			// Runs inline when already on the UI thread with threading enabled, otherwise queued on
+			// the dispatcher — the same queue that executes control navigation (ControlCoreNavigateAsync).
 			await Dispatcher.ExecuteAsync(async _ =>
 			{
 				// A navigation or a newer HR cycle may have landed while this refresh was

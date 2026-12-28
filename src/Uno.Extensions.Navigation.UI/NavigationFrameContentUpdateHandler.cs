@@ -66,7 +66,7 @@ internal static class NavigationFrameContentUpdateHandler
 		{
 			if (Region.Logger.IsEnabled(LogLevel.Warning))
 			{
-				Region.Logger.LogWarningMessage($"Hot-reload re-hook failed for region '{region.Name}': {ex.GetType().Name}: {ex.Message}. Other regions will still be re-hooked.");
+				Region.Logger.LogWarning(ex, "Hot-reload re-hook failed for region '{Region}'. Other regions will still be re-hooked.", region.Name);
 			}
 		}
 	}
