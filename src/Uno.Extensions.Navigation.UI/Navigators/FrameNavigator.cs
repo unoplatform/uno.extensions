@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 
 namespace Uno.Extensions.Navigation.Navigators;
 
@@ -748,6 +749,10 @@ public class FrameNavigator : ControlNavigator<Frame>, IStackNavigator
 			Logger.LogDebugMessage($"Re-hooking frame content replaced by hot-reload for route '{Route?.Base}'");
 		}
 
+		// Before any state changes: reading attributes can fail, and nothing below may run half-way.
+		var mapping = Route is { Base.Length: > 0 } routeToRefresh ? Resolver.FindByPath(routeToRefresh.Base) : null;
+		var viewModelUpdated = mapping is not null && ViewModelUpdatedBy(updatedTypes, mapping);
+
 		_content = current;
 
 		// Swapped together with the content, so a wait that starts during the re-hook (the view-model
@@ -755,25 +760,31 @@ public class FrameNavigator : ControlNavigator<Frame>, IStackNavigator
 		var replaced = _contentReplaced;
 		_contentReplaced = new();
 
-		if (current is Page page)
+		try
 		{
-			// Mirror EnsurePageLoaded for the externally created instance: the region name
-			// drives PanelVisiblityNavigator.FindByPath and route resolution.
-			page.SetName(Route?.Base ?? string.Empty);
-			page.ReassignRegionParent();
-		}
+			if (current is Page page)
+			{
+				// Mirror EnsurePageLoaded for the externally created instance: the region name
+				// drives PanelVisiblityNavigator.FindByPath and route resolution.
+				page.SetName(Route?.Base ?? string.Empty);
+				page.ReassignRegionParent();
+			}
 
-		if (Route is { Base.Length: > 0 } route && Resolver.FindByPath(route.Base) is { } mapping)
-		{
-			var token = ++_hotReloadRefreshToken;
-			_ = RefreshViewModelAfterHotReloadAsync(current, route, mapping, ViewModelUpdatedBy(updatedTypes, mapping), token);
+			if (Route is { Base.Length: > 0 } route && mapping is not null)
+			{
+				var token = ++_hotReloadRefreshToken;
+				_ = RefreshViewModelAfterHotReloadAsync(current, route, mapping, viewModelUpdated, token);
+			}
 		}
-
-		// Last: a wait that gives up must find the replacement re-hooked. Queued, so the navigation
-		// it resumes does not run inside the hot-reload element-update walk.
-		if (!Dispatcher.TryEnqueue(replaced.Cancel))
+		finally
 		{
-			replaced.Cancel();
+			// Last, and even when a step above fails: a wait that gives up must find the replacement
+			// re-hooked, and a wait left on the old content would never end. Queued, so the navigation
+			// it resumes does not run inside the hot-reload element-update walk.
+			if (!Dispatcher.TryEnqueue(replaced.Cancel))
+			{
+				replaced.Cancel();
+			}
 		}
 	}
 
@@ -786,29 +797,61 @@ public class FrameNavigator : ControlNavigator<Frame>, IStackNavigator
 	/// <see cref="System.Runtime.CompilerServices.MetadataUpdateOriginalTypeAttribute"/> —
 	/// on either the delta side or the (possibly rebuilt) route-table side.
 	/// </summary>
-	private static bool ViewModelUpdatedBy(Type[]? updatedTypes, RouteInfo mapping)
+	private bool ViewModelUpdatedBy(Type[]? updatedTypes, RouteInfo mapping)
 	{
 		if (updatedTypes is null || mapping.ViewModel is not { } viewModelType)
 		{
 			return false;
 		}
 
+		if (Array.IndexOf(updatedTypes, viewModelType) >= 0)
+		{
+			return true;
+		}
+
 		var canonicalViewModel = OriginalType(viewModelType);
-		return updatedTypes.Any(updatedType => OriginalType(updatedType) == canonicalViewModel);
+		foreach (var updatedType in updatedTypes)
+		{
+			if (OriginalType(updatedType) == canonicalViewModel)
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
-	private static Type OriginalType(Type type)
-		=> type.GetCustomAttributes(inherit: false)
-			.OfType<System.Runtime.CompilerServices.MetadataUpdateOriginalTypeAttribute>()
-			.FirstOrDefault()?.OriginalType ?? type;
+	/// <summary>
+	/// The type <paramref name="type"/> was created from by hot reload, or <paramref name="type"/> itself
+	/// when it has no <see cref="System.Runtime.CompilerServices.MetadataUpdateOriginalTypeAttribute"/>
+	/// or the type that attribute names cannot be loaded (uno.extensions#3352).
+	/// </summary>
+	/// <param name="type">A type from a hot-reload delta or from the route table.</param>
+	/// <returns>The original type, or <paramref name="type"/>.</returns>
+	private Type OriginalType(Type type)
+	{
+		try
+		{
+			return type.GetCustomAttribute<System.Runtime.CompilerServices.MetadataUpdateOriginalTypeAttribute>(inherit: false)?.OriginalType ?? type;
+		}
+		catch (Exception ex) when (ex is TypeLoadException or FileNotFoundException or FileLoadException or BadImageFormatException)
+		{
+			// Debug, not Warning: see specs/030-frame-rehook-unreadable-delta-type/spec.md (Fix).
+			if (Logger.IsEnabled(LogLevel.Debug))
+			{
+				Logger.LogDebugMessage($"Cannot read the original type of hot-reload type '{type.FullName}', treating it as its own original: {ex.GetType().Name}: {ex.Message}");
+			}
+
+			return type;
+		}
+	}
 
 	private async Task RefreshViewModelAfterHotReloadAsync(FrameworkElement view, Route route, RouteInfo mapping, bool viewModelUpdated, int token)
 	{
 		try
 		{
-			// Deferred onto the dispatcher queue — the same queue that executes control
-			// navigation (ControlCoreNavigateAsync) — so the refresh runs after the HR
-			// pipeline has drained instead of in the middle of the element-update walk.
+			// Runs inline when already on the UI thread with threading enabled, otherwise queued on
+			// the dispatcher — the same queue that executes control navigation (ControlCoreNavigateAsync).
 			await Dispatcher.ExecuteAsync(async _ =>
 			{
 				// A navigation or a newer HR cycle may have landed while this refresh was

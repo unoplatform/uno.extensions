@@ -29,7 +29,7 @@ namespace Uno.Extensions.Navigation.UI.Tests;
 /// </summary>
 [TestClass]
 [RunsOnUIThread]
-public class Given_FrameContentRehook
+public partial class Given_FrameContentRehook
 {
 	private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 

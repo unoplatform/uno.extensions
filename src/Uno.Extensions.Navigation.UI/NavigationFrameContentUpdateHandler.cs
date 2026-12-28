@@ -45,12 +45,29 @@ internal static class NavigationFrameContentUpdateHandler
 	{
 		if (region.Navigator() is FrameNavigator frameNavigator)
 		{
-			frameNavigator.RehookCurrentViewAfterHotReload(updatedTypes);
+			RehookRegion(region, frameNavigator, updatedTypes);
 		}
 
 		foreach (var child in region.Children.ToArray())
 		{
 			RehookReplacedFrameContent(child, updatedTypes);
+		}
+	}
+
+	// The hot-reload pipeline has no resilience to an exception thrown back from a handler, so one
+	// region's failure is logged here and the walk goes on (same rule as NavigationRouteUpdateHandler).
+	private static void RehookRegion(IRegion region, FrameNavigator frameNavigator, Type[]? updatedTypes)
+	{
+		try
+		{
+			frameNavigator.RehookCurrentViewAfterHotReload(updatedTypes);
+		}
+		catch (Exception ex)
+		{
+			if (Region.Logger.IsEnabled(LogLevel.Warning))
+			{
+				Region.Logger.LogWarning(ex, "Hot-reload re-hook failed for region '{Region}'. Other regions will still be re-hooked.", region.Name);
+			}
 		}
 	}
 }
