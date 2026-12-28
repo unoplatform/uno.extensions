@@ -19,7 +19,7 @@ namespace Uno.Extensions.Reactive.Tests.Core.HotReload;
 /// host that loads previewed apps into their own collectible ALCs.
 /// </remarks>
 [TestClass]
-public class Given_HotReloadService
+public partial class Given_HotReloadService
 {
 	[TestCleanup]
 	public void Cleanup() => HotReloadService.Reset();
