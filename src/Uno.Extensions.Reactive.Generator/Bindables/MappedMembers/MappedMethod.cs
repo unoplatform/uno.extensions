@@ -21,7 +21,7 @@ internal record MappedMethod(IMethodSymbol _method) : IMappedMember
 	{
 		var parametersDeclaration = _method
 			.Parameters
-			.Select(p => $"{p.Type.ToFullString()} {p.Name} {(p.IsOptional ? "= " + (p.ExplicitDefaultValue ?? "default") : "")}")
+			.Select(p => p.ToFullString())
 			.JoinBy(", ");
 
 		var parametersUsage = _method

@@ -18,9 +18,7 @@ internal record ParameterInput(IParameterSymbol Parameter) : IInputInfo
 
 	/// <inheritdoc />
 	public (string? code, bool isOptional) GetCtorParameter()
-		=> Parameter.IsOptional
-			? ($"{Parameter.Type} {Parameter.Name} = {Parameter.ExplicitDefaultValue ?? "default"}", true)
-			: ($"{Parameter.Type} {Parameter.Name}", false);
+		=> (Parameter.ToFullString(), Parameter.IsOptional);
 
 	public string GetVMCtorParameter() => Parameter.Name;
 
