@@ -256,12 +256,10 @@ internal static class RoslynExtensions
 		bool IsPartialSyntax(SyntaxReference syntaxRef)
 		{
 			var syntax = syntaxRef.GetSyntax(CancellationToken.None);
-			return syntax switch
-			{
-				ClassDeclarationSyntax @class => @class.Modifiers.Any(SyntaxKind.PartialKeyword),
-				RecordDeclarationSyntax @record => @record.Modifiers.Any(SyntaxKind.PartialKeyword),
-				_ => false
-			};
+			// BaseTypeDeclarationSyntax covers class, record, record struct,
+			// struct and interface declarations (e.g. a partial struct container).
+			return syntax is BaseTypeDeclarationSyntax declaration
+				&& declaration.Modifiers.Any(SyntaxKind.PartialKeyword);
 		}
 	}
 

@@ -10,7 +10,7 @@ uid: Uno.Extensions.KeyEquality.Rules
 You have a record that has a property that can be used to generate `IKeyEquatable` implementation for that record,
 but it was not declared as `partial`.
 
-Add the `partial` modifier on your record, or turn off the `IKeyEquatable` implementation generated using `[ImplicitKeyEquality(IsEnabled = false)]` on the record itself or the whole assembly (not recommended).
+Add the `partial` modifier on your record, or turn off the `IKeyEquatable` implementation generated using `[ImplicitKeys(IsEnabled = false)]` on the record itself or the whole assembly (not recommended).
 
 ## KE0002
 
@@ -30,11 +30,11 @@ If you want to define a custom way to compute _key equality_, you have to implem
 
 ## KE0004
 
-**A record flagged with `[ImplicitKeyEquality]` attribute must have an eligible key property**
+**A record flagged with `[ImplicitKeys]` attribute must have an eligible key property**
 
-You have a record flagged with the `[ImplicitKeyEquality]` attribute, but no property matches any of the defined implicit keys.
+You have a record flagged with the `[ImplicitKeys]` attribute, but no property matches any of the defined implicit keys.
 
-You should remove the `[ImplicitKeyEquality]` attribute or add a valid property name.
+You should remove the `[ImplicitKeys]` attribute or add a valid property name.
 
 ## KE0005
 
@@ -46,6 +46,6 @@ You should either explicitly flag all needed key properties with the `[Key]` att
 
 > [!NOTE]
 > By default, the key equality generation will search for `Id` or `Key` properties.
-> You can customize it using the `ImplicitKeyEquality` attribute.
->, For instance, setting `[assembly:ImplicitKeyEquality("Id", "MyCustomKey")]` on your assembly will no longer search for `Key` properties,
+> You can customize it using the `ImplicitKeys` attribute.
+>, For instance, setting `[assembly:ImplicitKeys("Id", "MyCustomKey")]` on your assembly will no longer search for `Key` properties,
 > but will instead search for `MyCustomKey` properties.

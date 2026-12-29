@@ -204,6 +204,42 @@ public class Given_KeyEquatableRecord_Then_Generate
 	}
 
 	[TestMethod]
+	public void When_ReadonlyRecordStruct_Then_Generated()
+	{
+		var inst1 = new MyReadonlyKeyEquatableRecordStruct("42", 1);
+		var inst2 = new MyReadonlyKeyEquatableRecordStruct("42", 2);
+
+		inst1.GetKeyHashCode().Should().Be(inst2.GetKeyHashCode());
+		inst1.KeyEquals(inst2).Should().BeTrue();
+
+		((IKeyed<string>)inst1).Key.Should().Be("42");
+	}
+
+	[TestMethod]
+	public void When_NestedInPartialStruct_Then_Generated()
+	{
+		var inst1 = new MyKeyEqualityStructContainer.MyNestedKeyEquatableRecord(42);
+		var inst2 = new MyKeyEqualityStructContainer.MyNestedKeyEquatableRecord(42);
+
+		inst1.GetKeyHashCode().Should().Be(inst2.GetKeyHashCode());
+		inst1.KeyEquals(inst2).Should().BeTrue();
+
+		((IKeyed<int>)inst1).Key.Should().Be(42);
+	}
+
+	[TestMethod]
+	public void When_NestedInReadonlyPartialStruct_Then_Generated()
+	{
+		var inst1 = new MyKeyEqualityReadonlyStructContainer.MyNestedReadonlyKeyEquatableRecordStruct(42);
+		var inst2 = new MyKeyEqualityReadonlyStructContainer.MyNestedReadonlyKeyEquatableRecordStruct(42);
+
+		inst1.GetKeyHashCode().Should().Be(inst2.GetKeyHashCode());
+		inst1.KeyEquals(inst2).Should().BeTrue();
+
+		((IKeyed<int>)inst1).Key.Should().Be(42);
+	}
+
+	[TestMethod]
 	public void When_CustomImplementedKeyEquatable_Then_OnlyCustomImplIsUsed()
 	{
 		var inst1 = new MyCustomImplementationEquatableRecord(1, 2);
@@ -475,6 +511,8 @@ public partial record MyCustomKeyWithoutImplicitEquatableRecord(int Id, [propert
 
 public partial record struct MyKeyEquatableRecordStruct(int Id);
 
+public readonly partial record struct MyReadonlyKeyEquatableRecordStruct(string Key, int Modifiers);
+
 public partial record MyCustomImplementationEquatableRecord(int Id, int MySecondKey) : IKeyEquatable<MyCustomImplementationEquatableRecord>, IKeyed<int>
 {
 	/// <inheritdoc />
@@ -574,6 +612,16 @@ public partial class MyKeyEqualityTypesContainer
 	public partial record MyNestedKeyEquatableRecord(int Id);
 
 	public partial record struct MyNestedKeyEquatableRecordStruct(int Id);
+}
+
+public partial struct MyKeyEqualityStructContainer
+{
+	public partial record MyNestedKeyEquatableRecord(int Id);
+}
+
+public readonly partial struct MyKeyEqualityReadonlyStructContainer
+{
+	public readonly partial record struct MyNestedReadonlyKeyEquatableRecordStruct(int Id);
 }
 
 internal class KeyEquatableTestHelper : IDisposable
