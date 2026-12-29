@@ -86,22 +86,22 @@ You have several way to configure the keys:
     > [!NOTE]
     > You can use indifferently the `Uno.Extensions.Equality.KeyAttribute` or the `System.ComponentModel.DataAnnotations.KeyAttribute`
 
-2. Add the `[ImplicitKeyEquality]` attribute on your record
+2. Add the `[ImplicitKeys]` attribute on your record
 
     ```csharp
-    [ImplicitKeyEquality("EntityId")]
+    [ImplicitKeys("EntityId")]
     public partial record MyItem(Guid EntityId, string SourceId, string Value);
     ```
 
-3. Change the default keys for the whole project by setting the `[ImplicitKeyEquality]` on the assembly:
+3. Change the default keys for the whole project by setting the `[ImplicitKeys]` on the assembly:
 
     ```csharp
-    [assembly:ImplicitKeyEquality("Id", "Key", "EntityId")]
+    [assembly:ImplicitKeys("Id", "Key", "EntityId")]
     ```
 
     > [!IMPORTANT]
     > The generation of `IKeyEquatable<T>` using implicit keys will use only **one** matching property.
-    > The properties a tested in the order in which they have been defined on the `[ImplicitKeyEquality]` attribute.
+    > The properties a tested in the order in which they have been defined on the `[ImplicitKeys]` attribute.
     > This means that in the example above, if a record have 2 properties `Id` and `EntityId`, only the property named `Id` will be used.
 
 ## How to disable generation?

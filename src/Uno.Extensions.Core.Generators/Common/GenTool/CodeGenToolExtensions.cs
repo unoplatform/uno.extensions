@@ -32,9 +32,9 @@ internal static class CodeGenToolExtensions
 		var types = type
 			.GetContainingTypes()
 			.Reverse()
-			.Select(t => $"partial {t.ToDisplayString(_symbolDeclaration)}")
+			.Select(AsPartialDeclaration)
 			.ToList();
-		types.Add($"{attributes?.Align(0)}\r\npartial {type.ToDisplayString(_symbolDeclaration)}{(bases is null ? "" : $" : {bases}")}");
+		types.Add($"{attributes?.Align(0)}\r\n{AsPartialDeclaration(type)}{(bases is null ? "" : $" : {bases}")}");
 
 		return $@"{tool.GetFileHeader(3)}
 
@@ -46,12 +46,35 @@ internal static class CodeGenToolExtensions
 			}}".Align(0);
 	}
 
+	// `partial` must immediately precede the type keyword, so it cannot simply be
+	// prepended: a readonly struct displays as `readonly record struct Foo`, and
+	// `partial readonly record struct Foo` is CS0267. Insert it before the keyword.
+	private static string AsPartialDeclaration(INamedTypeSymbol type)
+	{
+		var declaration = type.ToDisplayString(_symbolDeclaration);
+		foreach (var keyword in new[] { "record struct", "record", "class", "struct", "interface" })
+		{
+			if (declaration.StartsWith(keyword + " "))
+			{
+				return $"partial {declaration}";
+			}
+
+			var index = declaration.IndexOf($" {keyword} ");
+			if (index >= 0)
+			{
+				return declaration.Insert(index + 1, "partial ");
+			}
+		}
+
+		return $"partial {declaration}";
+	}
+
 	public static string InSameNamespaceOf(this ICodeGenTool tool, INamedTypeSymbol type, string code, IEnumerable<string>? staticImports = null)
 	{
 		var types = type
 			.GetContainingTypes()
 			.Reverse()
-			.Select(t => $"partial {t.ToDisplayString(_symbolDeclaration)}")
+			.Select(AsPartialDeclaration)
 			.ToList();
 		var usings = new[] { "using global::System;", "using global::System.Linq;", "using global::System.Threading.Tasks;" }
 			.Concat(staticImports?.Select(import => $"using static {import};") ?? Enumerable.Empty<string>());
