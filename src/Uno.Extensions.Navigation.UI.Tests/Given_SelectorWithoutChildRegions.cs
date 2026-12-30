@@ -69,7 +69,7 @@ public class Given_SelectorWithoutChildRegions
 	/// finds the request only if it was parked first.
 	/// </summary>
 	[TestMethod]
-	public async Task When_ChildAttachesDuringTheCheck_Then_FindsTheParkedRequest()
+	public async Task When_ResumedDuringTheCheck_Then_FindsTheParkedRequest()
 	{
 		var result = await SwitchToTabTwoAsync<SelectorWithContentPage>(showsTabOne: true, onSwitch: (tabBar, logs) =>
 			logs.MessageLogged += (_, message) =>

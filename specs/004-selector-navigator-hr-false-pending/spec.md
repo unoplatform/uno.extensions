@@ -234,15 +234,15 @@ The warning can still appear although the page is shown when:
   or another sibling rejects it. That is one line out of 154 in the audit behind #3351;
 - the parent is neither a composite region, a visibility panel nor a selector (for example a
   `Frame`), or the request asks for a result, so `ParentCanNavigate` answers `false`;
-- the sibling `NavigationView` has not attached its content region yet, at startup or during hot
-  reload;
+- the sibling `NavigationView` or composite region has not attached its content region yet, at
+  startup or during hot reload;
 - the selector is wrapped in a composite region of its own, so the content region is not a sibling.
 
 It is missing when `DependsOn` sends a request to the selector alone although the parent accepts it.
 
 ### Verification
 
-`Given_SelectorWithoutChildRegions` has one test per row of the table. The first two fail without
+`Given_SelectorWithoutChildRegions` has at least one test per row of the table. The first two fail without
 the fix. The others pass before and after, and guard the warning. One more test resumes the parked
 request while the question is pending, and fails if the request is parked after it. The exception
 path has no test.
