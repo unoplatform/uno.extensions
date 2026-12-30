@@ -49,6 +49,13 @@ public class MappedRouteResolver : RouteResolverDefault
 		return base.InternalFindByViewModel(viewModelType);
 	}
 
+	internal override RouteInfo? FindExistingByViewModel(
+		[DynamicallyAccessedMembers(Uno.Extensions.Diagnostics.Annotations.ViewModelRequirements)]
+		Type viewModelType)
+		=> TryGetViewModel(viewModelType, out var bindableViewModel) ?
+			base.FindExistingByViewModel(bindableViewModel) :
+			base.FindExistingByViewModel(viewModelType);
+
 	protected override RouteInfo? InternalDefaultMapping(
 		string? path = null,
 		Type? view = null,

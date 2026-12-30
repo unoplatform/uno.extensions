@@ -28,6 +28,23 @@ internal static class RouteTypeIndex
 	}
 
 	/// <summary>
+	/// Adds to <paramref name="index"/> the classes of <paramref name="types"/> that <see cref="For"/> would have indexed
+	/// for <paramref name="anchor"/>. A name that is already indexed keeps its type.
+	/// </summary>
+	internal static void Add(IDictionary<string, Type> index, Assembly anchor, IEnumerable<Type> types)
+	{
+		var ownContext = AssemblyLoadContext.GetLoadContext(anchor) ?? AssemblyLoadContext.Default;
+		var assemblies = OwnAndDefaultContextAssemblies(ownContext).Where(IsIndexed).ToHashSet();
+		foreach (var type in types.Where(t => t.IsClass && assemblies.Contains(t.Assembly)))
+		{
+			index.TryAdd(type.Name, type);
+		}
+	}
+
+	private static bool IsIndexed(Assembly assembly)
+		=> !(assembly.FullName ?? string.Empty).StartsWith("_") && !AssemblyExtensions.IsExcluded(assembly);
+
+	/// <summary>
 	/// The assemblies of <paramref name="ownContext"/>, followed by those of the default context.
 	/// </summary>
 	/// <remarks>
@@ -56,13 +73,8 @@ internal static class RouteTypeIndex
 	private static IDictionary<string, Type> Build(IEnumerable<Assembly> assemblies, Action<Assembly, Exception>? onTypeLoadFailure)
 	{
 		var types = new Dictionary<string, Type>();
-		foreach (var asb in assemblies)
+		foreach (var asb in assemblies.Where(IsIndexed))
 		{
-			if ((asb.FullName ?? string.Empty).StartsWith("_") || AssemblyExtensions.IsExcluded(asb))
-			{
-				continue;
-			}
-
 			var asbTypes = asb.SafeGetTypes(out var error);
 			foreach (var t in asbTypes.Where(t => t.IsClass))
 			{

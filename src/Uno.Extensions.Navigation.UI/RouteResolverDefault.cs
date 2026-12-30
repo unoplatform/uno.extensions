@@ -39,6 +39,14 @@ public class RouteResolverDefault : RouteResolver
 		return map.Any() ? map : DefaultMapping(viewModel: viewModel);
 	}
 
+	internal override RouteInfo? FindExistingByPath(string path)
+		=> base.InternalFindByPath(path);
+
+	internal override RouteInfo? FindExistingByViewModel(
+		[DynamicallyAccessedMembers(Uno.Extensions.Diagnostics.Annotations.ViewModelRequirements)]
+		Type viewModelType)
+		=> base.InternalFindByViewModel(viewModelType).FirstOrDefault();
+
 	protected override RouteInfo[] InternalFindByView(Type? view)
 	{
 		var map = base.InternalFindByView(view);
@@ -236,9 +244,12 @@ public class RouteResolverDefault : RouteResolver
 		return TypeToPath(view, ViewSuffixes);
 	}
 
-	private string ViewModelTypeToPath(Type? view)
+	/// <summary>
+	/// The path of the route that would use <paramref name="viewModel"/> by naming convention.
+	/// </summary>
+	internal string ViewModelTypeToPath(Type? viewModel)
 	{
-		return TypeToPath(view, ViewModelSuffixes);
+		return TypeToPath(viewModel, ViewModelSuffixes);
 	}
 
 	private string TypeToPath(Type? view, IEnumerable<string> suffixes)
@@ -271,6 +282,18 @@ public class RouteResolverDefault : RouteResolver
 	{
 		[RequiresUnreferencedCode("From Assembly.GetTypes(): Types might be removed")]
 		get => LazyInitializer.EnsureInitialized(ref loadedTypes, ref loadedTypesLock, IndexLoadedTypes);
+	}
+
+	/// <summary>
+	/// Lets the by-name lookup find the types that a hot reload added after the index was built.
+	/// </summary>
+	internal void IndexUpdatedTypes(Type[] updatedTypes)
+	{
+		// An index that is not built yet will find these types by itself.
+		if (loadedTypes is { } types)
+		{
+			RouteTypeIndex.Add(types, typeof(RouteResolverDefault).Assembly, updatedTypes);
+		}
 	}
 
 	[RequiresUnreferencedCode("From Assembly.GetTypes(): Types might be removed")]

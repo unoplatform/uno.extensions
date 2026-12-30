@@ -126,6 +126,11 @@ internal static class NavigationRouteUpdateHandler
 			return;
 		}
 
+		if (updatedTypes is not null && resolver is RouteResolverDefault implicitResolver)
+		{
+			implicitResolver.IndexUpdatedTypes(updatedTypes);
+		}
+
 		// Snapshot current state so we can restore on failure.
 		ViewMap[]? previousViews = null;
 		RouteMap[]? previousRoutes = null;
@@ -198,13 +203,8 @@ internal static class NavigationRouteUpdateHandler
 		// runs and lets its async continuations make progress.
 		if (rebuiltSuccessfully && ctx.RootRegion is { } root)
 		{
-			// Only cascade if at least one updated type is registered as a view or
-			// view-model in the (just-rebuilt) route table.  A XAML-only HR cycle
-			// (e.g. a Text change on a page with x:Uid) produces updatedTypes that
-			// contain only the page's generated partial class, which is not a
-			// navigation-registered type.  Cascading unconditionally on every such
-			// cycle re-mounts the page and lets x:Uid overwrite the edited value,
-			// making the edit appear to revert.  See studio.live#2293.
+			// With implicit mapping off, a XAML-only edit must not cascade: it re-mounts the
+			// page and lets x:Uid overwrite the edited value. See studio.live#2293.
 			if (ShouldCascadeForUpdatedTypes(updatedTypes, resolver))
 			{
 				ScheduleCascade(root, resolver, updatedTypes);
@@ -218,14 +218,18 @@ internal static class NavigationRouteUpdateHandler
 
 	/// <summary>
 	/// Returns <see langword="true"/> when the hot-reload update should cascade
-	/// through the live region tree.
+	/// through the live region tree. With implicit mapping on, any update should: the route
+	/// builder, a page found by name and the target of a failed navigation are not registered types.
 	/// </summary>
 	internal static bool ShouldCascadeForUpdatedTypes(Type[]? updatedTypes, RouteResolver resolver)
-		=> updatedTypes is null || HasRouteRegisteredType(updatedTypes, resolver);
+		=> updatedTypes is null
+			|| (updatedTypes.Length > 0 && resolver is RouteResolverDefault { ReturnImplicitMapping: true })
+			|| HasRouteRegisteredType(updatedTypes, resolver);
 
 	/// <summary>
 	/// Returns <see langword="true"/> if at least one type in <paramref name="types"/>
-	/// is registered in the resolver as a view or view-model.
+	/// is registered in the resolver as a view or view-model. Must not be called with implicit
+	/// mapping on: these lookups would then make up a route for any type.
 	/// </summary>
 	private static bool HasRouteRegisteredType(Type[] types, RouteResolver resolver)
 	{
@@ -318,6 +322,7 @@ internal static class NavigationRouteUpdateHandler
 			// re-run its constructor or property initializers (#3142). Re-create just the
 			// view model, in place, for every region whose active route maps to an updated
 			// view-model type.
+			RestoreUpdatedImplicitRoutes(root, resolver, updatedTypes);
 			var updatedViewModels = CollectUpdatedViewModels(updatedTypes, resolver);
 			if (updatedViewModels.Count > 0)
 			{
@@ -336,8 +341,44 @@ internal static class NavigationRouteUpdateHandler
 	}
 
 	/// <summary>
-	/// Maps each updated type to the view-model type the (just-rebuilt) route table associates
-	/// with it. Resolving through <see cref="RouteResolver.FindByViewModel"/> — rather than
+	/// The rebuild dropped the routes found by name. Puts back those that a region shows and whose
+	/// view model was updated, so that <see cref="CollectUpdatedViewModels"/> finds them.
+	/// </summary>
+	private static void RestoreUpdatedImplicitRoutes(IRegion root, RouteResolver resolver, Type[]? updatedTypes)
+	{
+		if (updatedTypes is null || resolver is not RouteResolverDefault { ReturnImplicitMapping: true } implicitResolver)
+		{
+			return;
+		}
+
+		// A type whose name is the path itself has no view-model suffix.
+		var updatedPaths = NonViewTypes(updatedTypes)
+			.Where(t => implicitResolver.ViewModelTypeToPath(t) != t.Name)
+			.Select(implicitResolver.ViewModelTypeToPath)
+			.ToHashSet();
+		if (updatedPaths.Count > 0)
+		{
+			RestoreFrom(root);
+		}
+
+		void RestoreFrom(IRegion region)
+		{
+			if (region.Navigator()?.Route?.Base is { Length: > 0 } activeBase &&
+				updatedPaths.Contains(activeBase))
+			{
+				_ = resolver.FindByPath(activeBase);
+			}
+
+			foreach (var child in region.Children.ToArray())
+			{
+				RestoreFrom(child);
+			}
+		}
+	}
+
+	/// <summary>
+	/// Maps each updated type to the view-model type the current route table associates with it.
+	/// Resolving through <see cref="RouteResolver.FindExistingByViewModel"/> — rather than
 	/// comparing raw types — makes the MVUX case work: <see cref="MappedRouteResolver"/>
 	/// translates a model type (which is what the delta contains) to its generated bindable view
 	/// model (which is what <see cref="RouteInfo.ViewModel"/> holds). View types are deliberately
@@ -352,22 +393,18 @@ internal static class NavigationRouteUpdateHandler
 			return [];
 		}
 
-		// View types must never reach FindByViewModel — not merely because updated views are
-		// owned by the element-update walk: on a lookup miss, RouteResolverDefault's convention
-		// fallback derives the view's own route path from the type name and REPLACES the
-		// registered mapping with one whose ViewModel is the view type itself, corrupting every
-		// later navigation on that route (and making this walk "refresh" pages with a page
-		// instance as DataContext).
 		// IL2067: same read-only, type-identity lookup as HasRouteRegisteredType above (the
 		// lambda parameter shifts the trim diagnostic from IL2072 to IL2067).
 #pragma warning disable IL2067
-		return updatedTypes
-			.Where(t => !typeof(FrameworkElement).IsAssignableFrom(t))
-			.Select(t => resolver.FindByViewModel(t, navigator: null)?.ViewModel)
+		return NonViewTypes(updatedTypes)
+			.Select(t => resolver.FindExistingByViewModel(t)?.ViewModel)
 			.OfType<Type>()
 			.ToHashSet();
 #pragma warning restore IL2067
 	}
+
+	private static IEnumerable<Type> NonViewTypes(Type[] types)
+		=> types.Where(t => !typeof(FrameworkElement).IsAssignableFrom(t));
 
 	/// <summary>
 	/// Walks the live region tree and, for every region whose navigator's ACTIVE route maps to
@@ -379,7 +416,7 @@ internal static class NavigationRouteUpdateHandler
 	{
 		if (region.Navigator() is ControlNavigator cn &&
 			cn.Route?.Base is { Length: > 0 } activeBase &&
-			resolver.FindByPath(activeBase) is { ViewModel: { } viewModel } &&
+			resolver.FindExistingByPath(activeBase) is { ViewModel: { } viewModel } &&
 			updatedViewModels.Contains(viewModel))
 		{
 			if (Region.Logger.IsEnabled(LogLevel.Information))
@@ -442,7 +479,7 @@ internal static class NavigationRouteUpdateHandler
 
 		if (navigator is not null &&
 			!string.IsNullOrEmpty(currentBase) &&
-			resolver.FindByPath(currentBase) is { } routeInfo &&
+			resolver.FindExistingByPath(currentBase) is { } routeInfo &&
 			routeInfo.Nested?.FirstOrDefault(n => n.IsDefault) is { Path.Length: > 0 } defaultNested)
 		{
 			// Before dispatching, check whether a descendant region already has an

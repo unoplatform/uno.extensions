@@ -225,6 +225,20 @@ public class RouteResolver : IRouteResolver
 
 	}
 
+	/// <summary>
+	/// Finds the route at <paramref name="path"/> among the current mappings, without making one up from its name.
+	/// </summary>
+	internal virtual RouteInfo? FindExistingByPath(string path)
+		=> InternalFindByPath(path);
+
+	/// <summary>
+	/// Finds the route of <paramref name="viewModelType"/> among the current mappings, without making one up from its name.
+	/// </summary>
+	internal virtual RouteInfo? FindExistingByViewModel(
+		[DynamicallyAccessedMembers(Uno.Extensions.Diagnostics.Annotations.ViewModelRequirements)]
+		Type viewModelType)
+		=> InternalFindByViewModel(viewModelType).FirstOrDefault();
+
 	private RouteInfo? BestNavigatorRouteInfo(RouteInfo[] maps, INavigator? navigator)
 	{
 		if (maps.Length == 0)
