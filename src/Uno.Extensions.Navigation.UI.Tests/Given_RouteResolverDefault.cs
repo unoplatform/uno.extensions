@@ -10,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Uno.Extensions.Navigation;
+using Uno.Extensions.Navigation.UI;
 
 namespace Uno.Extensions.Navigation.UI.Tests;
 
@@ -47,6 +48,65 @@ public class Given_RouteResolverDefault
 		finally
 		{
 			otherContext.Unload();
+		}
+	}
+
+	/// <summary>
+	/// The by-name type index is built once. A type that hot reload adds later must still be found, so that a
+	/// navigation that failed for want of that type succeeds when it is retried.
+	/// </summary>
+	[TestMethod]
+	public void When_HotReloadAddsTypeAfterIndexIsBuilt_Then_ResolvedByName()
+	{
+		var id = Guid.NewGuid().ToString("N");
+		var resolver = CreateResolver(new CapturingLoggerProvider());
+		(resolver.FindByPath($"Late{id}")?.ViewModel).Should().BeNull("the type does not exist yet, and this builds the index");
+		var added = LoadEmittedAssembly(AssemblyLoadContext.Default, $"Late{id}", $"Late{id}Model").GetTypes().Single();
+
+		ApplyDelta(resolver, added);
+
+		(resolver.FindByPath($"Late{id}")?.ViewModel).Should().Be(added);
+	}
+
+	[TestMethod]
+	public void When_HotReloadAddsTypeInOtherLoadContext_Then_NotResolved()
+	{
+		var otherContext = new AssemblyLoadContext("OtherAppLoadContext", isCollectible: true);
+		try
+		{
+			var id = Guid.NewGuid().ToString("N");
+			var resolver = CreateResolver(new CapturingLoggerProvider());
+			resolver.FindByPath($"Other{id}");
+			var added = LoadEmittedAssembly(otherContext, $"Other{id}", $"Other{id}Model").GetTypes().Single();
+
+			ApplyDelta(resolver, added);
+
+			(resolver.FindByPath($"Other{id}")?.ViewModel).Should().BeNull("it belongs to another app");
+		}
+		finally
+		{
+			otherContext.Unload();
+		}
+	}
+
+	private static void ApplyDelta(RouteResolver resolver, params Type[] updatedTypes)
+	{
+		var services = new ServiceCollection();
+		var context = new NavigationRouteContext
+		{
+			RouteBuilder = (_, _) => { },
+			Views = new ViewRegistry(services),
+			Routes = new RouteRegistry(services),
+			Resolver = resolver,
+		};
+		NavigationRouteUpdateHandler.Register(context);
+		try
+		{
+			NavigationRouteUpdateHandler.UpdateApplication(updatedTypes);
+		}
+		finally
+		{
+			NavigationRouteUpdateHandler.Unregister(context);
 		}
 	}
 

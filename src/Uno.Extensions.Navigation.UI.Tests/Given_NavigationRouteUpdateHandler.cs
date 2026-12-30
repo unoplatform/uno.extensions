@@ -200,8 +200,8 @@ public partial class Given_NavigationRouteUpdateHandler
 	}
 
 	/// <summary>
-	/// #3353: production uses <see cref="MappedRouteResolver"/>, whose public lookups fall back to a route made
-	/// up from the type name. The plain <see cref="RouteResolver"/> the other tests use has no such fallback.
+	/// Apps use <see cref="RouteResolverDefault"/> or <see cref="MappedRouteResolver"/> (MVUX), whose public lookups
+	/// fall back to a route made up from the type name. The plain <see cref="RouteResolver"/> has no such fallback.
 	/// </summary>
 	[TestMethod]
 	public void When_DeltaHasTypesThatAreNotRoutes_Then_NothingIsWarnedAndRouteTableIsUnchanged()
@@ -209,6 +209,7 @@ public partial class Given_NavigationRouteUpdateHandler
 		var logs = new CapturingLoggerProvider();
 		var resolver = CreateMappedResolver(logs);
 		var routesBefore = resolver.Routes;
+		logs.Entries.Should().Contain(e => e.Message.Contains("RouteResolver constructed"), "the resolver must log to this provider");
 
 		ProcessDelta([typeof(GeneratedXamlPartial), typeof(NoteItem), typeof(SettingsModel)], resolver);
 
@@ -230,8 +231,27 @@ public partial class Given_NavigationRouteUpdateHandler
 
 		ProcessDelta([typeof(HomeModel)], resolver);
 
-		resolver.FindByPath("Home")!.Nested.Select(r => r.Path).Should().Equal(["Child"],
+		var route = resolver.FindByPath("Home")!;
+		route.RenderView.Should().Be(typeof(HomePage));
+		route.Nested.Select(r => r.Path).Should().Equal(["Child"],
 			"'HomeModel' is not registered, so it must not replace the registered 'Home' route");
+	}
+
+	[TestMethod]
+	public void When_DeltaHasClassWithTheNameOfARoute_Then_RegisteredRouteIsKept()
+	{
+		var services = new ServiceCollection();
+		var views = new MappedViewRegistry(services, new Dictionary<Type, Type>());
+		var routes = new RouteRegistry(services);
+		var product = new ViewMap<ProductPage>();
+		views.Register(product);
+		routes.Register(new RouteMap("Product", View: product, Nested: [new RouteMap("Child")]));
+		var resolver = new MappedRouteResolver(NullLogger<MappedRouteResolver>.Instance, routes, views);
+
+		ProcessDelta([typeof(Product)], resolver);
+
+		resolver.FindByPath("Product")!.Nested.Select(r => r.Path).Should().Equal(["Child"],
+			"the 'Product' data class is not the 'Product' route");
 	}
 
 	[TestMethod]
@@ -329,6 +349,14 @@ public partial class Given_NavigationRouteUpdateHandler
 	}
 
 	private sealed class HomeModel
+	{
+	}
+
+	private sealed class ProductPage
+	{
+	}
+
+	private sealed class Product
 	{
 	}
 

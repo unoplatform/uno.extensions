@@ -3,7 +3,9 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -160,43 +162,88 @@ public class Given_ActiveRouteVmRefresh
 	}
 
 	/// <summary>
-	/// A route resolved by name leaves the route table when hot reload rebuilds it. Its view model must still be
-	/// recognized in the delta (#3353 stopped the delta itself from adding such routes back).
+	/// A route resolved by name leaves the route table each time hot reload rebuilds it. Its view model must still
+	/// be recognized in the delta.
 	/// </summary>
 	[TestMethod]
-	public async Task When_ActiveRouteIsImplicitAndViewModelInDelta_Then_ViewModelRebuiltInPlace()
-	{
-		var window = new Window();
-		var host = await window.InitializeNavigationAsync(
-			buildHost: async () => UnoHost
-				.CreateDefaultBuilder(typeof(Given_ActiveRouteVmRefresh).Assembly)
-				.UseNavigation(viewRouteBuilder: (_, _) => { })
-				.Build(),
-			initialRoute: "ImplicitRoute");
-
-		try
+	public Task When_ActiveRouteIsImplicitAndViewModelInDelta_Then_ViewModelRebuiltInPlace()
+		=> RunImplicitRouteAppAsync("ImplicitRoute", async (_, frame, ct) =>
 		{
-			var root = (ContentControl)window.Content!;
-			ImplicitRoutePage? CurrentPage() =>
-				((root.Content as FrameView)?.FindName("NavigationFrame") as Frame)?.Content as ImplicitRoutePage;
-
-			using var cts = new CancellationTokenSource(Timeout);
-			await UIHelper.WaitFor(() => CurrentPage()?.DataContext is ImplicitRouteViewModel, cts.Token);
-			var page = CurrentPage()!;
+			await UIHelper.WaitFor(() => (frame.Content as ImplicitRoutePage)?.DataContext is ImplicitRouteViewModel, ct);
+			var page = (ImplicitRoutePage)frame.Content;
 			var originalVm = page.DataContext;
 
-			var context = NavigationRouteUpdateHandler.ActiveContexts.Last(ctx => ctx.Resolver is not null);
-			context.Resolver!.Rebuild();
-			NavigationRouteUpdateHandler.ScheduleCascadeForAllContextsIfRouteRelevant([typeof(ImplicitRouteViewModel)]);
+			NavigationRouteUpdateHandler.UpdateApplication([typeof(ImplicitRouteViewModel)]);
 
 			await UIHelper.WaitFor(
 				() => page.DataContext is ImplicitRouteViewModel vm && !ReferenceEquals(vm, originalVm),
+				ct);
+			frame.Content.Should().BeSameAs(page, "the refresh re-creates the view model only");
+		});
+
+	/// <summary>
+	/// The walk over the live regions must not search types by name for the shown route: nobody navigated.
+	/// </summary>
+	[TestMethod]
+	public Task When_ActiveRouteIsImplicitWithoutViewModel_Then_UnrelatedDeltaWarnsNothing()
+		=> RunImplicitRouteAppAsync("TabThree", async (logs, frame, ct) =>
+		{
+			await UIHelper.WaitFor(() => frame.Content is TabThreePage, ct);
+			logs.Entries.Should().Contain(
+				e => e.Message.Contains("Could not resolve type for path 'TabThree'"),
+				"navigating to the page logs the missing view model, which proves the logger is wired");
+			logs.Entries.Clear();
+
+			NavigationRouteUpdateHandler.UpdateApplication([typeof(HotReloadTarget)]);
+			await UIHelper.WaitFor(() => logs.Entries.Any(e => e.Message.Contains("Scheduling cascade walk")), ct);
+			await Task.Delay(500, ct);
+
+			logs.Entries.Where(e => e.Message.Contains("Could not resolve type")).Select(e => e.Message)
+				.Should().BeEmpty("the hot reload did not touch the page and nothing navigated");
+		});
+
+	private static async Task RunImplicitRouteAppAsync(string route, Func<CapturingLoggerProvider, Frame, CancellationToken, Task> act)
+	{
+		using var cts = new CancellationTokenSource(Timeout);
+		var logs = new CapturingLoggerProvider();
+		var window = UnitTestsUIContentHelper.CurrentTestWindow!;
+		var root = new ContentControl
+		{
+			HorizontalContentAlignment = HorizontalAlignment.Stretch,
+			VerticalContentAlignment = VerticalAlignment.Stretch,
+		};
+
+		UnitTestsUIContentHelper.SaveOriginalContent();
+		window.Content = root;
+
+		IHost? host = null;
+		try
+		{
+			host = await window.InitializeNavigationAsync(
+				buildHost: async () => UnoHost
+					.CreateDefaultBuilder(typeof(Given_ActiveRouteVmRefresh).Assembly)
+					.ConfigureServices(services => services.AddLogging(logging => logging
+						.SetMinimumLevel(LogLevel.Trace)
+						.AddProvider(logs)))
+					.UseNavigation(viewRouteBuilder: (_, _) => { })
+					.Build(),
+				navigationRoot: root,
+				initialRoute: route);
+
+			Frame? frame = null;
+			await UIHelper.WaitFor(
+				() => (frame = (root.Content as FrameView)?.FindName("NavigationFrame") as Frame) is not null,
 				cts.Token);
-			CurrentPage().Should().BeSameAs(page, "the refresh re-creates the view model only");
+
+			await act(logs, frame!, cts.Token);
 		}
 		finally
 		{
-			await host.StopAsync();
+			if (host is not null)
+			{
+				await host.StopAsync();
+			}
+			UnitTestsUIContentHelper.RestoreOriginalContent();
 		}
 	}
 }

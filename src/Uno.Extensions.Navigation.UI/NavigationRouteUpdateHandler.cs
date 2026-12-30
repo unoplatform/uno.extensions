@@ -79,9 +79,7 @@ internal static class NavigationRouteUpdateHandler
 	/// method body may have been replaced) and rebuilds the resolver's lookup
 	/// tables.
 	/// </summary>
-#pragma warning disable IDE0051 // Remove unused private members — called by the runtime via MetadataUpdateHandler
-	static void UpdateApplication(Type[]? updatedTypes)
-#pragma warning restore IDE0051
+	internal static void UpdateApplication(Type[]? updatedTypes)
 	{
 		if (Region.Logger.IsEnabled(LogLevel.Information))
 		{
