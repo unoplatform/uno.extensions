@@ -807,8 +807,9 @@ public class Navigator : INavigator, IInstance<IServiceProvider>
 				// to Debug so the bundle doesn't fill up with the same race-symptom
 				// across every HR delta. An empty route is the normal case for a
 				// page without nested regions (the route was fully consumed), so it
-				// is not a misconfiguration either. Real misconfigurations (unconsumed
-				// route, no pending retry) still surface at Warning.
+				// is not a misconfiguration either. Nor is a selector (TabBar) whose
+				// sibling region shows the view (spec 004). Real misconfigurations
+				// (unconsumed route, no pending retry) still surface at Warning.
 				var inPendingRetry = (Region.Navigator() as ControlNavigator)?.HasPendingFailedRequest ?? false;
 				if (inPendingRetry)
 				{
@@ -830,7 +831,7 @@ public class Navigator : INavigator, IInstance<IServiceProvider>
 					{
 						if (Logger.IsEnabled(LogLevel.Debug))
 						{
-							Logger.LogDebugMessage($"Region '{Region.Name}' has no children - a sibling region is expected to show route '{request.Route.Base}'");
+							Logger.LogDebugMessage($"Region '{Region.Name}' has no children - a sibling region is expected to show route '{request.Route.Base}' (request stays parked)");
 						}
 
 						return default;
@@ -872,29 +873,37 @@ public class Navigator : INavigator, IInstance<IServiceProvider>
 			return false;
 		}
 
-		try
+		return await Dispatcher.ExecuteAsync(async ct =>
 		{
-			var isShownBySibling = await Dispatcher.ExecuteAsync(async ct =>
-				parent.Children.Any(sibling => sibling != Region && ShowsForwardedRoute(sibling, parent, route)));
-
-			return isShownBySibling && await ParentCanNavigate(route);
-		}
-		catch (Exception ex)
-		{
-			// Regions can attach or detach while they are enumerated. Never fail the navigation for a log level.
-			if (Logger.IsEnabled(LogLevel.Debug))
+			// Catch inside the delegate: a queued delegate that throws also rethrows on the
+			// dispatcher, where nothing can handle it.
+			try
 			{
-				Logger.LogDebugMessage($"Unable to determine whether a sibling region shows route '{route.Base}': {ex.Message}");
+				return parent.Children.Any(sibling => sibling != Region && ShowsForwardedRoute(sibling, parent, route))
+					&& await ParentCanNavigate(route);
 			}
+			catch (Exception ex)
+			{
+				// Never fail the navigation for a log level. Type only: the message can come from
+				// an app's navigator and carry route data.
+				if (Logger.IsEnabled(LogLevel.Debug))
+				{
+					Logger.LogDebugMessage($"Unable to determine whether a sibling region shows route '{route.Base}': {ex.GetType().Name}");
+				}
 
-			return false;
-		}
+				return false;
+			}
+		}, CancellationToken.None);
 	}
 
 	private static bool ShowsForwardedRoute(IRegion region, IRegion parent, Route route)
 		=> region.ReceivesForwardedRoute(route, parent.Navigator()?.Route) &&
-			(region.Navigator() is not ControlNavigator { DelegatesView: true } ||
+			(HasOwnView(region.Navigator()) ||
 				region.Children.Any(child => ShowsForwardedRoute(child, region, route)));
+
+	// Composite regions and selectors only pass the route on.
+	private static bool HasOwnView(INavigator? navigator)
+		=> navigator is not null && !navigator.IsComposite() && navigator is not ControlNavigator { DelegatesView: true };
 
 	private async Task<NavigationResponse?> ForwardToChildrenAsync(NavigationRequest request)
 	{

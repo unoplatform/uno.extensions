@@ -11,6 +11,9 @@ internal sealed class CapturingLoggerProvider : ILoggerProvider
 {
 	public ConcurrentQueue<(LogLevel Level, string Message, Exception? Exception)> Entries { get; } = new();
 
+	/// <summary>Raised synchronously for every entry, so a test can act at that exact point.</summary>
+	public event EventHandler<string>? MessageLogged;
+
 	public ILogger CreateLogger(string categoryName) => new CapturingLogger(this);
 
 	public void Dispose()
@@ -31,6 +34,10 @@ internal sealed class CapturingLoggerProvider : ILoggerProvider
 		public bool IsEnabled(LogLevel logLevel) => true;
 
 		public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-			=> _owner.Entries.Enqueue((logLevel, formatter(state, exception), exception));
+		{
+			var message = formatter(state, exception);
+			_owner.Entries.Enqueue((logLevel, message, exception));
+			_owner.MessageLogged?.Invoke(_owner, message);
+		}
 	}
 }

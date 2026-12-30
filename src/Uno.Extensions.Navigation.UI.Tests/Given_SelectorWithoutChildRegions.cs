@@ -14,6 +14,7 @@ using Uno.Extensions.Hosting;
 using Uno.Extensions.Navigation.UI.Controls;
 using Uno.Extensions.Navigation.UI.Tests.Pages;
 using Uno.Extensions.Navigation.UI.Tests.Pages.SelectorNav;
+using Uno.Toolkit.UI;
 using Uno.UI.RuntimeTests;
 
 namespace Uno.Extensions.Navigation.UI.Tests;
@@ -50,12 +51,39 @@ public class Given_SelectorWithoutChildRegions
 		=> AssertWarns(await SwitchToTabTwoAsync<SelectorWithOtherNamedContentPage>(showsTabOne: false));
 
 	[TestMethod]
+	public async Task When_WrappedContentRegionHasAnotherName_Then_Warns()
+		=> AssertWarns(await SwitchToTabTwoAsync<SelectorWithOtherNamedContentInWrapperPage>(showsTabOne: false));
+
+	[TestMethod]
 	public async Task When_AnotherRegionRejectsTheTab_Then_WarnsAndTheOldPageStays()
 	{
 		var result = await SwitchToTabTwoAsync<SelectorsWithDifferentTabsPage>(showsTabOne: true);
 
 		AssertWarns(result);
 		result.IsTabOneShown.Should().BeTrue("the content region never received the route");
+	}
+
+	/// <summary>
+	/// A child region can attach while the sibling check is pending. "Selector: Found matching item"
+	/// is logged during that check (and earlier, when nothing is parked yet), so resuming on it
+	/// finds the request only if it was parked first.
+	/// </summary>
+	[TestMethod]
+	public async Task When_ChildAttachesDuringTheCheck_Then_FindsTheParkedRequest()
+	{
+		var result = await SwitchToTabTwoAsync<SelectorWithContentPage>(showsTabOne: true, onSwitch: (tabBar, logs) =>
+			logs.MessageLogged += (_, message) =>
+			{
+				if (message.Contains("Selector: Found matching item for path 'TabTwo'"))
+				{
+					_ = ((Navigator)tabBar.Navigator()!).TryResumePendingChildRequestAsync();
+				}
+			});
+
+		result.Logs.Entries
+			.Select(e => e.Message)
+			.Where(m => m.Contains("'TabTwo'"))
+			.Should().Contain(m => m.Contains("Resuming parked navigation 'TabTwo'"));
 	}
 
 	private static void AssertDoesNotWarn(TabSwitch result)
@@ -65,7 +93,7 @@ public class Given_SelectorWithoutChildRegions
 			.Where(e => e.Level >= LogLevel.Information)
 			.Select(e => e.Message)
 			.Should().NotContain(
-				m => m.Contains("has no children to forward request to") || m.Contains("Parking navigation 'TabTwo'"),
+				m => m.Contains("has no children to forward request to (route: 'TabTwo'") || m.Contains("Parking navigation 'TabTwo'"),
 				"the region beside the selector shows the page");
 		result.Logs.Entries.Should().Contain(
 			e => e.Level == LogLevel.Debug && e.Message.Contains("a sibling region is expected to show route 'TabTwo'"),
@@ -82,7 +110,10 @@ public class Given_SelectorWithoutChildRegions
 
 	/// <summary>Boots <typeparamref name="TShell"/> on TabOne and switches it to TabTwo.</summary>
 	/// <param name="showsTabOne">Whether the shell can show TabOne; when it can, waits for it first.</param>
-	private static async Task<TabSwitch> SwitchToTabTwoAsync<TShell>(bool showsTabOne)
+	/// <param name="onSwitch">Runs right before the switch.</param>
+	private static async Task<TabSwitch> SwitchToTabTwoAsync<TShell>(
+		bool showsTabOne,
+		Action<TabBar, CapturingLoggerProvider>? onSwitch = null)
 		where TShell : SelectorShellPage, new()
 	{
 		using var cts = new CancellationTokenSource(Timeout);
@@ -111,6 +142,7 @@ public class Given_SelectorWithoutChildRegions
 					&& (!showsTabOne || IsShown<TestPageOne>(shell)),
 				cts.Token);
 
+			onSwitch?.Invoke(shell!.TabBar, logs);
 			await shell!.TabBar.Navigator()!.NavigateRouteAsync(shell, "TabTwo");
 
 			shell.TabBar.SelectedIndex.Should().Be(1, "the selector handled the route");

@@ -175,7 +175,7 @@ A tab is clicked, or requested through the selector's own navigator:
 | Selector beside a `NavigationView` that hosts the content region | Debug |
 | Selector with no other region beside it | Warning |
 | Selector beside other selectors only, none of which hosts a content region | Warning |
-| Selector beside a content region whose name does not match the route | Warning |
+| Selector beside a content region whose name does not match the route, directly or in a composite region | Warning |
 | Selector beside a content region, but another region under the same parent rejects the route | Warning |
 
 In the last row the composite parent rejects the route because one of its children does. The
@@ -183,7 +183,7 @@ selector then handles the request alone and the content region never receives it
 selected and the old page stays. The warning is the only one logged for that mistake.
 
 The Debug line is `Region '<name>' has no children - a sibling region is expected to show route
-'<Route.Base>'`. It carries `Route.Base` only, never the full route, whose data can hold tokens. It
+'<Route.Base>' (request stays parked)`. It carries `Route.Base` only, never the full route, whose data can hold tokens. It
 replaces the Information line `Parking navigation '<route>' ... will resume when a child region
 attaches`, which is just as misleading for a selector that has no children to wait for.
 
@@ -196,8 +196,9 @@ of these must hold, cheapest first:
 1. **The navigator delegates its view**: `IsNullShowResultExpected` is `true`.
 2. **A sibling receives the route and shows content.** It receives it when it is unnamed, or its
    name matches the route or the parent's current route: the filter `ForwardToChildrenAsync` uses,
-   shared as `RegionExtensions.ReceivesForwardedRoute`. It shows content when it does not delegate
-   its view itself, or when one of its own children receives the route and shows content.
+   shared as `RegionExtensions.ReceivesForwardedRoute`. It shows content when it has a view of
+   its own. A selector or a composite region has none: one of its children must receive the route
+   and show content.
 3. **The parent accepts the route** (`ParentCanNavigate`). `RedirectNavigateAsync` asks the same
    question to choose between sending the request to the parent and handling it in the selector.
 
@@ -208,9 +209,13 @@ of these must hold, cheapest first:
   childless for a moment while its content is re-grafted (spec 006). If a child attached while the
   question was pending and the request was not parked yet, nothing would resume it.
 - **The question never fails a navigation.** It only picks a log level. An exception is logged at
-  Debug and the warning is kept.
+  Debug, by type only, and the warning is kept. The `catch` is inside the dispatched delegate:
+  without threading (WebAssembly) every delegate is queued, and `DispatcherQueueExtensions`
+  rethrows its exception on the dispatcher, out of reach of a `catch` around the call.
 - **Only logging changes.** Routing, waiting for children and parking stay as they are.
-- The question is asked only when Warning is enabled.
+- The question is asked only when Warning is enabled. It costs two or three dispatcher hops per tab
+  switch on WebAssembly, in the selector's own task, so the page is not held back. It repeats the
+  `CanNavigate` calls the redirect already made.
 
 ### Rejected
 
@@ -227,8 +232,8 @@ The warning can still appear although the page is shown when:
 
 - a request comes from above (for example `Main/TabTwo`) and either the selector has no item for it
   or another sibling rejects it. That is one line out of 154 in the audit behind #3351;
-- the parent is not a composite region, or the request asks for a result, so `ParentCanNavigate`
-  answers `false`;
+- the parent is neither a composite region, a visibility panel nor a selector (for example a
+  `Frame`), or the request asks for a result, so `ParentCanNavigate` answers `false`;
 - the sibling `NavigationView` has not attached its content region yet, at startup or during hot
   reload;
 - the selector is wrapped in a composite region of its own, so the content region is not a sibling.
@@ -238,7 +243,9 @@ It is missing when `DependsOn` sends a request to the selector alone although th
 ### Verification
 
 `Given_SelectorWithoutChildRegions` has one test per row of the table. The first two fail without
-the fix. The others pass before and after, and guard the warning.
+the fix. The others pass before and after, and guard the warning. One more test resumes the parked
+request while the question is pending, and fails if the request is parked after it. The exception
+path has no test.
 
 ## How to apply
 

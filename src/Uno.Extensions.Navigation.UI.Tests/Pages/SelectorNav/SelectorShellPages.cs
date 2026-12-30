@@ -39,11 +39,16 @@ public abstract partial class SelectorShellPage : Page
 		return tabBar;
 	}
 
-	protected static Grid CreateContentRegion()
+	protected static Grid CreateContentRegion(string? name = null)
 	{
 		var content = new Grid();
 		Region.SetAttached(content, true);
 		Region.SetNavigator(content, "Visibility");
+		if (name is not null)
+		{
+			Region.SetName(content, name);
+		}
+
 		return content;
 	}
 }
@@ -100,15 +105,26 @@ public sealed partial class TwoSelectorsWithoutContentPage : SelectorShellPage
 /// </summary>
 public sealed partial class SelectorWithOtherNamedContentPage : SelectorShellPage
 {
-	public SelectorWithOtherNamedContentPage() : base(CreateOtherNamedContentRegion())
+	public SelectorWithOtherNamedContentPage() : base(CreateContentRegion("Elsewhere"))
+	{
+	}
+}
+
+/// <summary>
+/// Misconfigured in the same way, one level down: the region beside the selector is a composite
+/// region that accepts the route but has no child to forward it to.
+/// </summary>
+public sealed partial class SelectorWithOtherNamedContentInWrapperPage : SelectorShellPage
+{
+	public SelectorWithOtherNamedContentInWrapperPage() : base(CreateWrapper())
 	{
 	}
 
-	private static Grid CreateOtherNamedContentRegion()
+	private static Grid CreateWrapper()
 	{
-		var content = CreateContentRegion();
-		Region.SetName(content, "Elsewhere");
-		return content;
+		var wrapper = new Grid { Children = { CreateContentRegion("Elsewhere") } };
+		Region.SetAttached(wrapper, true);
+		return wrapper;
 	}
 }
 

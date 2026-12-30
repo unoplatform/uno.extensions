@@ -244,7 +244,8 @@ public abstract class ControlNavigator : Navigator
 	/// missing view wrongly arms <see cref="RememberPendingFailedRequest"/>, which the
 	/// hot-reload retry walk (<see cref="UI.NavigationRouteUpdateHandler"/>) then re-issues
 	/// on every later delta — thrashing the active selection — and logs a misleading
-	/// "Show() returned null" warning on every navigation. See spec 004.
+	/// "Show() returned null" warning on every navigation. It also turns the "no children to
+	/// forward request to" warning into Debug while a sibling region shows the view. See spec 004.
 	/// </remarks>
 	protected virtual bool IsNullShowResultExpected => false;
 
