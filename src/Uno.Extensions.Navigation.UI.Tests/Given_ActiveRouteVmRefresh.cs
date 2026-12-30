@@ -162,47 +162,62 @@ public class Given_ActiveRouteVmRefresh
 	}
 
 	/// <summary>
-	/// A route resolved by name leaves the route table each time hot reload rebuilds it. Its view model must still
-	/// be recognized in the delta.
+	/// A route that is not registered leaves the route table each time hot reload rebuilds it. Its view model must
+	/// still be recognized in the delta, however the route got it.
 	/// </summary>
 	[TestMethod]
-	public Task When_ActiveRouteIsImplicitAndViewModelInDelta_Then_ViewModelRebuiltInPlace()
-		=> RunImplicitRouteAppAsync("ImplicitRoute", async (_, frame, ct) =>
+	[DataRow("ImplicitRoute", DisplayName = "Path without the view suffix")]
+	[DataRow("ImplicitRoutePage", DisplayName = "Path with the view suffix")]
+	public Task When_ActiveRouteIsImplicitAndViewModelInDelta_Then_ViewModelRebuiltInPlace(string route)
+		=> AssertViewModelRebuiltInPlace<ImplicitRouteViewModel>(route, _ => { });
+
+	[TestMethod]
+	public Task When_ActiveRouteComesFromViewMapAndViewModelInDelta_Then_ViewModelRebuiltInPlace()
+		=> AssertViewModelRebuiltInPlace<DashboardViewModel>(
+			"ImplicitRoute",
+			views => views.Register(new ViewMap<ImplicitRoutePage, DashboardViewModel>()));
+
+	private static Task AssertViewModelRebuiltInPlace<TViewModel>(string route, Action<IViewRegistry> registerViews)
+		=> RunImplicitRouteAppAsync(route, registerViews, async (_, frame, ct) =>
 		{
-			await UIHelper.WaitFor(() => (frame.Content as ImplicitRoutePage)?.DataContext is ImplicitRouteViewModel, ct);
+			await UIHelper.WaitFor(() => (frame.Content as ImplicitRoutePage)?.DataContext is TViewModel, ct);
 			var page = (ImplicitRoutePage)frame.Content;
 			var originalVm = page.DataContext;
 
-			NavigationRouteUpdateHandler.UpdateApplication([typeof(ImplicitRouteViewModel)]);
+			NavigationRouteUpdateHandler.UpdateApplication([typeof(TViewModel)]);
 
-			await UIHelper.WaitFor(
-				() => page.DataContext is ImplicitRouteViewModel vm && !ReferenceEquals(vm, originalVm),
-				ct);
+			await UIHelper.WaitFor(() => page.DataContext is TViewModel && !ReferenceEquals(page.DataContext, originalVm), ct);
 			frame.Content.Should().BeSameAs(page, "the refresh re-creates the view model only");
 		});
 
 	/// <summary>
-	/// The walk over the live regions must not search types by name for the shown route: nobody navigated.
+	/// The walk over the live regions must not warn about the shown route: nobody navigated.
 	/// </summary>
 	[TestMethod]
 	public Task When_ActiveRouteIsImplicitWithoutViewModel_Then_UnrelatedDeltaWarnsNothing()
-		=> RunImplicitRouteAppAsync("TabThree", async (logs, frame, ct) =>
+		=> RunImplicitRouteAppAsync("TabThree", _ => { }, async (logs, frame, ct) =>
 		{
 			await UIHelper.WaitFor(() => frame.Content is TabThreePage, ct);
 			logs.Entries.Should().Contain(
-				e => e.Message.Contains("Could not resolve type for path 'TabThree'"),
+				e => e.Level == LogLevel.Warning && e.Message.Contains("Could not resolve type for path 'TabThree'"),
 				"navigating to the page logs the missing view model, which proves the logger is wired");
 			logs.Entries.Clear();
 
 			NavigationRouteUpdateHandler.UpdateApplication([typeof(HotReloadTarget)]);
-			await UIHelper.WaitFor(() => logs.Entries.Any(e => e.Message.Contains("Scheduling cascade walk")), ct);
-			await Task.Delay(500, ct);
 
-			logs.Entries.Where(e => e.Message.Contains("Could not resolve type")).Select(e => e.Message)
+			// The walk is already queued on this dispatcher, so it has run once this callback does.
+			var walked = new TaskCompletionSource();
+			frame.DispatcherQueue.TryEnqueue(walked.SetResult);
+			await walked.Task.WaitAsync(ct);
+
+			logs.Entries.Where(e => e.Level >= LogLevel.Warning).Select(e => e.Message)
 				.Should().BeEmpty("the hot reload did not touch the page and nothing navigated");
 		});
 
-	private static async Task RunImplicitRouteAppAsync(string route, Func<CapturingLoggerProvider, Frame, CancellationToken, Task> act)
+	private static async Task RunImplicitRouteAppAsync(
+		string route,
+		Action<IViewRegistry> registerViews,
+		Func<CapturingLoggerProvider, Frame, CancellationToken, Task> act)
 	{
 		using var cts = new CancellationTokenSource(Timeout);
 		var logs = new CapturingLoggerProvider();
@@ -225,7 +240,7 @@ public class Given_ActiveRouteVmRefresh
 					.ConfigureServices(services => services.AddLogging(logging => logging
 						.SetMinimumLevel(LogLevel.Trace)
 						.AddProvider(logs)))
-					.UseNavigation(viewRouteBuilder: (_, _) => { })
+					.UseNavigation(viewRouteBuilder: (views, _) => registerViews(views))
 					.Build(),
 				navigationRoot: root,
 				initialRoute: route);

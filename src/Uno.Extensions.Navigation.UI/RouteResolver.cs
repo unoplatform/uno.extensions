@@ -83,7 +83,7 @@ public class RouteResolver : IRouteResolver
 	/// Called by the C# hot-reload handler after the route builder delegate is
 	/// re-invoked with updated code.
 	/// </summary>
-	internal void Rebuild()
+	internal virtual void Rebuild()
 	{
 		Mappings.Clear();
 

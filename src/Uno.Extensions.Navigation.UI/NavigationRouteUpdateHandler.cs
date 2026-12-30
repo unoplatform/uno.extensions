@@ -229,7 +229,7 @@ internal static class NavigationRouteUpdateHandler
 	/// <summary>
 	/// Returns <see langword="true"/> if at least one type in <paramref name="types"/>
 	/// is registered in the resolver as a view or view-model. Must not be called with implicit
-	/// mapping on: these lookups would then make up a route for any type.
+	/// mapping on: <see cref="RouteResolver.FindByView"/> would then make up a route for any type.
 	/// </summary>
 	private static bool HasRouteRegisteredType(Type[] types, RouteResolver resolver)
 	{
@@ -241,10 +241,10 @@ internal static class NavigationRouteUpdateHandler
 			}
 
 			// IL2072: t comes from a Type[] whose elements don't carry DynamicallyAccessedMembers
-			// annotations, but FindByViewModel uses them only for lookup — no construction or
+			// annotations, but FindExistingByViewModel uses them only for lookup — no construction or
 			// property access is performed. The call is safe for this read-only, type-identity check.
 #pragma warning disable IL2072
-			if (resolver.FindByViewModel(t, navigator: null) is not null)
+			if (resolver.FindExistingByViewModel(t) is not null)
 #pragma warning restore IL2072
 			{
 				return true;
@@ -322,7 +322,6 @@ internal static class NavigationRouteUpdateHandler
 			// re-run its constructor or property initializers (#3142). Re-create just the
 			// view model, in place, for every region whose active route maps to an updated
 			// view-model type.
-			RestoreUpdatedImplicitRoutes(root, resolver, updatedTypes);
 			var updatedViewModels = CollectUpdatedViewModels(updatedTypes, resolver);
 			if (updatedViewModels.Count > 0)
 			{
@@ -338,42 +337,6 @@ internal static class NavigationRouteUpdateHandler
 			// is given a chance to recover.
 			RetryPendingFailedRequestsFromRoot(root);
 		});
-	}
-
-	/// <summary>
-	/// The rebuild dropped the routes found by name. Puts back those that a region shows and whose
-	/// view model was updated, so that <see cref="CollectUpdatedViewModels"/> finds them.
-	/// </summary>
-	private static void RestoreUpdatedImplicitRoutes(IRegion root, RouteResolver resolver, Type[]? updatedTypes)
-	{
-		if (updatedTypes is null || resolver is not RouteResolverDefault { ReturnImplicitMapping: true } implicitResolver)
-		{
-			return;
-		}
-
-		// A type whose name is the path itself has no view-model suffix.
-		var updatedPaths = NonViewTypes(updatedTypes)
-			.Where(t => implicitResolver.ViewModelTypeToPath(t) != t.Name)
-			.Select(implicitResolver.ViewModelTypeToPath)
-			.ToHashSet();
-		if (updatedPaths.Count > 0)
-		{
-			RestoreFrom(root);
-		}
-
-		void RestoreFrom(IRegion region)
-		{
-			if (region.Navigator()?.Route?.Base is { Length: > 0 } activeBase &&
-				updatedPaths.Contains(activeBase))
-			{
-				_ = resolver.FindByPath(activeBase);
-			}
-
-			foreach (var child in region.Children.ToArray())
-			{
-				RestoreFrom(child);
-			}
-		}
 	}
 
 	/// <summary>
@@ -396,15 +359,13 @@ internal static class NavigationRouteUpdateHandler
 		// IL2067: same read-only, type-identity lookup as HasRouteRegisteredType above (the
 		// lambda parameter shifts the trim diagnostic from IL2072 to IL2067).
 #pragma warning disable IL2067
-		return NonViewTypes(updatedTypes)
+		return updatedTypes
+			.Where(t => !typeof(FrameworkElement).IsAssignableFrom(t))
 			.Select(t => resolver.FindExistingByViewModel(t)?.ViewModel)
 			.OfType<Type>()
 			.ToHashSet();
 #pragma warning restore IL2067
 	}
-
-	private static IEnumerable<Type> NonViewTypes(Type[] types)
-		=> types.Where(t => !typeof(FrameworkElement).IsAssignableFrom(t));
 
 	/// <summary>
 	/// Walks the live region tree and, for every region whose navigator's ACTIVE route maps to

@@ -103,22 +103,26 @@ that matters may hold no registered type:
 So the guard of studio.live#2293 (no walk for a XAML-only edit) **works only with implicit mapping off**.
 That was already the case; the comments that said otherwise are corrected.
 
-**The shown by-name route is put back only when its own view model was updated.** After the cascade,
-`RestoreUpdatedImplicitRoutes` compares the by-name path of each updated view model with the paths shown
-by the live regions. Only on a match does it resolve that path, which finds the view model. The updated
-view models are then collected once, and the matching regions are refreshed.
+**A rebuild keeps the routes found by name.** `RouteResolverDefault` remembers the paths that the by-name
+search resolved to a view or a view model. `Rebuild` first reloads the registered routes, then resolves
+those paths again, unless one of them is registered now. Resolving again, instead of keeping the old
+route, picks up an edited `ViewMap` and a view model that the delta adds. A type that is still missing is
+logged at Debug: nothing navigates during a rebuild. The walk, the view-model refresh and the re-hook of a
+replaced page then all find the shown route in the table.
 
 **The by-name type index learns the types of the delta.** `RouteResolverDefault` builds the index once.
-Types the delta adds are now merged into it, when they belong to a load context the index covers. No route
-is created. Before, a page added by hot reload could be reached by name only while the route made up from
-its delta was in the table; without the merge, this fix would remove that.
+Types the delta adds are now merged into it, when they belong to a load context the index covers. As when
+the index is built, a type of the app's own context wins over a same-named type of the default one. No
+route is created. Before, a page added by hot reload could be reached by name only while the route made up
+from its delta was in the table; without the merge, this fix would remove that. The index is a
+`ConcurrentDictionary`, because a navigation may read it from another thread.
 
 ## Invariants
 
-- A type in the delta never adds, replaces or removes a route by itself. The only by-name route that hot
-  reload puts back is the one a region already shows, when its view model is in the delta.
-- Hot reload never logs "Could not resolve type" for a type or a region that nothing navigated to.
-- Implicit routes are restored **before** the updated view models are collected.
+- A type in the delta never adds, replaces or removes a route by itself. A rebuild restores only routes
+  that navigation found before.
+- A route rebuild and the walk after it never log "Could not resolve type" as a warning.
+- A registered route always wins over a restored one.
 - The index never holds a type of another app's load context.
 
 ## Rejected
@@ -129,6 +133,8 @@ its delta was in the table; without the merge, this fix would remove that.
   above. A narrower trigger (route table changed, a retry is pending, or a shown page is in the delta)
   could make the studio.live#2293 guard work by default. It changes when regions are walked, so it does
   not belong in this fix.
+- **Restore the shown route only when the name of an updated view model matches its path.** It misses a
+  `ViewMap` whose view model is not named after the page, and a path that keeps the view suffix.
 - **Rebuild the type index after each hot reload.** It scans every loaded assembly again, on the UI
   thread.
 
@@ -137,11 +143,12 @@ its delta was in the table; without the merge, this fix would remove that.
 - A region name that a control asks for during navigation, and that does not resolve, still warns. The
   `Files` line of the field logs appears five seconds after the app starts, before any hot reload.
 - A resolver that an app derives from `RouteResolverDefault` and that overrides the protected
-  `InternalFindBy*` methods is not asked through them during a hot reload.
+  `InternalFindBy*` methods is not asked through them during a hot reload. Its `InternalDefaultMapping`
+  still is.
 
 ## Tests
 
-All in `Uno.Extensions.Navigation.UI.Tests`, with the resolvers apps use. Red on `main`:
+In `Uno.Extensions.Navigation.UI.Tests`, with the resolvers apps use. Red on `main`:
 
 - `Given_NavigationRouteUpdateHandler`
   - `When_DeltaHasTypesThatAreNotRoutes_Then_NothingIsWarnedAndRouteTableIsUnchanged`: fails with the
@@ -155,12 +162,17 @@ All in `Uno.Extensions.Navigation.UI.Tests`, with the resolvers apps use. Red on
 Green before and after, to keep what works:
 
 - the three `ImplicitMapping` tests of `Given_NavigationRouteUpdateHandler`: when the regions are walked;
-- `Given_ActiveRouteVmRefresh.When_ActiveRouteIsImplicitAndViewModelInDelta_Then_ViewModelRebuiltInPlace`;
+- `Given_ActiveRouteVmRefresh.When_ActiveRouteIsImplicitAndViewModelInDelta_Then_ViewModelRebuiltInPlace`
+  (path with and without the view suffix) and
+  `When_ActiveRouteComesFromViewMapAndViewModelInDelta_Then_ViewModelRebuiltInPlace`;
 - `Given_RouteResolverDefault.When_HotReloadAddsTypeInOtherLoadContext_Then_NotResolved`;
 - `Given_RouteResolverDefault.When_ViewModelOnlyInOtherLoadContext_Then_NotResolvedAndWarningNamesSearchedContexts`:
   the warning for a real lookup;
 - `Given_TabBar_HotReload.When_MainPageGetsTabBarPagesAndRoutesAddedViaHR_Then_FirstPageIsDefaultlySelected`:
   a route added in code, with real hot reload. Its last delta holds only the class that gates the routes.
+
+`Uno.Extensions.Navigation.Tests`:
+`Given_RouteTypeIndex.When_TypeIsAddedToOwnLoadContext_Then_ItWinsOverIndexedDefaultType`.
 
 The report itself is checked by hand (*Live reproduction*). The tests above call the same entry point as
 the runtime, `NavigationRouteUpdateHandler.UpdateApplication`, or the two decisions it makes.

@@ -17,6 +17,10 @@ public class RouteResolverDefault : RouteResolver
 
 	private string loadedTypesScope = string.Empty;
 
+	private readonly HashSet<string> implicitPaths = new();
+
+	private bool isRestoringImplicitRoutes;
+
 	public RouteResolverDefault(
 		ILogger<RouteResolverDefault> logger,
 		IRouteRegistry routes,
@@ -67,9 +71,38 @@ public class RouteResolverDefault : RouteResolver
 			// routemap may already be added to the Mappings table, so remove it.
 			Mappings.Remove(route => route.Path == routeMap.Path);
 			Mappings.Add(routeMap);
+			if (routeMap.RenderView is not null || routeMap.ViewModel is not null)
+			{
+				implicitPaths.Add(routeMap.Path);
+			}
 			return new[] { routeMap };
 		}
 		return Array.Empty<RouteInfo>();
+	}
+
+	/// <summary>
+	/// Rebuilds the registered routes, then resolves again the implicit routes that navigation already found.
+	/// Nothing navigates here, so what is still missing is not a warning.
+	/// </summary>
+	internal override void Rebuild()
+	{
+		base.Rebuild();
+
+		isRestoringImplicitRoutes = true;
+		try
+		{
+			foreach (var path in implicitPaths.ToArray())
+			{
+				if (FindExistingByPath(path) is null)
+				{
+					DefaultMapping(path: path);
+				}
+			}
+		}
+		finally
+		{
+			isRestoringImplicitRoutes = false;
+		}
 	}
 
 	protected virtual RouteInfo? InternalDefaultMapping(
@@ -208,7 +241,12 @@ public class RouteResolverDefault : RouteResolver
 				}
 			}
 		}
-		if (Logger.IsEnabled(LogLevel.Warning))
+		if (isRestoringImplicitRoutes)
+		{
+			if (Logger.IsEnabled(LogLevel.Debug))
+				Logger.LogDebugMessage($"Auto-resolve: No type found again for path '{path}' after a route rebuild");
+		}
+		else if (Logger.IsEnabled(LogLevel.Warning))
 			Logger.LogWarningMessage($"Navigation failed: Could not resolve type for path '{path}'. Searched {loadedTypesScope}; types in any other load context need an explicit ViewMap/RouteMap.");
 
 		return null;
@@ -244,12 +282,9 @@ public class RouteResolverDefault : RouteResolver
 		return TypeToPath(view, ViewSuffixes);
 	}
 
-	/// <summary>
-	/// The path of the route that would use <paramref name="viewModel"/> by naming convention.
-	/// </summary>
-	internal string ViewModelTypeToPath(Type? viewModel)
+	private string ViewModelTypeToPath(Type? view)
 	{
-		return TypeToPath(viewModel, ViewModelSuffixes);
+		return TypeToPath(view, ViewModelSuffixes);
 	}
 
 	private string TypeToPath(Type? view, IEnumerable<string> suffixes)
