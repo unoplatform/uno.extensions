@@ -146,6 +146,100 @@ separate page *types* created on demand, as a generated TabBar shell emits) inst
 pre-instantiated named child panels, so it exercises the on-demand `FrameView` + selector
 path that the production scaffolding actually produces.
 
+## Forwarding stage: a selector without child regions (#3351)
+
+The fix above corrects how the `null` is read while the request is **executed**. The same
+delegation was misread one step later, when the request is **forwarded**.
+
+### Problem
+
+Every tab switch logs, although the page is shown:
+
+```text
+warn: Uno.Extensions.Navigation.Toolkit.Navigators.TabBarNavigator[0]
+      CoreNavigateAsync - Region '' has no children to forward request to (route: 'Projects', view loaded: True)
+```
+
+After `Show()`, `ControlNavigator.CoreNavigateAsync` hands the untrimmed route to
+`Navigator.CoreNavigateAsync`, which forwards it to the region's children. A `TabBar` never has
+any: the page is shown by a sibling region, which received its own copy of the request from the
+composite parent. The empty child set is therefore normal, not a misconfiguration.
+
+### Expected behavior
+
+A tab is clicked, or requested through the selector's own navigator:
+
+| Shell | The selector logs |
+| --- | --- |
+| Selector beside a content region that shows the tab | Debug |
+| Selector beside a `NavigationView` that hosts the content region | Debug |
+| Selector with no other region beside it | Warning |
+| Selector beside other selectors only, none of which hosts a content region | Warning |
+| Selector beside a content region whose name does not match the route | Warning |
+| Selector beside a content region, but another region under the same parent rejects the route | Warning |
+
+In the last row the composite parent rejects the route because one of its children does. The
+selector then handles the request alone and the content region never receives it: the tab is
+selected and the old page stays. The warning is the only one logged for that mistake.
+
+The Debug line is `Region '<name>' has no children - a sibling region is expected to show route
+'<Route.Base>'`. It carries `Route.Base` only, never the full route, whose data can hold tokens. It
+replaces the Information line `Parking navigation '<route>' ... will resume when a child region
+attaches`, which is just as misleading for a selector that has no children to wait for.
+
+### Fix: `Navigator.IsHandedToSiblingRegionAsync`
+
+The no-children branch of `Navigator.CoreNavigateAsync` asks this private method which level to
+log at. It is a heuristic, because the selector cannot see where the parent sent the request. All
+of these must hold, cheapest first:
+
+1. **The navigator delegates its view**: `IsNullShowResultExpected` is `true`.
+2. **A sibling receives the route and shows content.** It receives it when it is unnamed, or its
+   name matches the route or the parent's current route: the filter `ForwardToChildrenAsync` uses,
+   shared as `RegionExtensions.ReceivesForwardedRoute`. It shows content when it does not delegate
+   its view itself, or when one of its own children receives the route and shows content.
+3. **The parent accepts the route** (`ParentCanNavigate`). `RedirectNavigateAsync` asks the same
+   question to choose between sending the request to the parent and handling it in the selector.
+
+### Invariants
+
+- **Park first, then ask.** The request is parked in the same dispatcher turn as the
+  `Region.Children.Count == 0` check, before anything is awaited. A `NavigationView` can be
+  childless for a moment while its content is re-grafted (spec 006). If a child attached while the
+  question was pending and the request was not parked yet, nothing would resume it.
+- **The question never fails a navigation.** It only picks a log level. An exception is logged at
+  Debug and the warning is kept.
+- **Only logging changes.** Routing, waiting for children and parking stay as they are.
+- The question is asked only when Warning is enabled.
+
+### Rejected
+
+- **Never warn for a selector.** Hides the misconfigured shells above, which log no other warning.
+- **Stop at "a sibling exists".** Two selectors with no content region would silence each other.
+- **Skip the forwarding stage for selectors.** A `NavigationView` that hosts its content region
+  depends on it.
+- **Let the parent tell the selector.** It needs per-hop state on the public `NavigationRequest`,
+  cleared on every redirect and kept out of parked requests. Too much for a log level.
+
+### Known limits
+
+The warning can still appear although the page is shown when:
+
+- a request comes from above (for example `Main/TabTwo`) and either the selector has no item for it
+  or another sibling rejects it. That is one line out of 154 in the audit behind #3351;
+- the parent is not a composite region, or the request asks for a result, so `ParentCanNavigate`
+  answers `false`;
+- the sibling `NavigationView` has not attached its content region yet, at startup or during hot
+  reload;
+- the selector is wrapped in a composite region of its own, so the content region is not a sibling.
+
+It is missing when `DependsOn` sends a request to the selector alone although the parent accepts it.
+
+### Verification
+
+`Given_SelectorWithoutChildRegions` has one test per row of the table. The first two fail without
+the fix. The others pass before and after, and guard the warning.
+
 ## How to apply
 
 When a navigator returns `null` from `Show()` as a *contract* (it delegated the view to
@@ -155,3 +249,6 @@ keyed off the failure signal — here, spec 003's hot-reload retry walk re-issue
 selector navigation on every delta. The `FrameView` wrapper and the `SelectorNavigator` are
 two shapes of the same "intentionally null" contract; a third shape should reuse
 `IsNullShowResultExpected`.
+
+That one property covers both stages: execution (no failed-view warning, no hot-reload retry) and
+forwarding (no missing-children warning while a sibling shows the view).
