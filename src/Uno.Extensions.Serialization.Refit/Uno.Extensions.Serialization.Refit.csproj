@@ -2,6 +2,7 @@
 	<Import Project="..\tfms-non-ui.props" />
 
 	<PropertyGroup>
+		<TargetFrameworks Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0.100'))">$(TargetFrameworks);net11.0</TargetFrameworks>
 		<Description>Serialization Extensions for working with ISerializer with HTTP and Refit for the Uno Platform, UWP and WinUI</Description>
 
 		<!--Temporary disable missing XML doc until fixed in the whole package-->

@@ -2,6 +2,7 @@
 	<Import Project="..\tfms-non-ui.props" />
 
 	<PropertyGroup>
+		<TargetFrameworks Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0.100'))">$(TargetFrameworks);net11.0</TargetFrameworks>
 		<Description>HTTP Refit Extensions for registering Refit endpoints for Uno Platform, UWP and WinUI</Description>
 
 		<!--Temporary disable missing XML doc until fixed in the whole package-->
@@ -11,6 +12,7 @@
 	<ItemGroup>
 		<PackageReference Include="Refit" />
 		<PackageReference Include="Refit.HttpClientFactory" />
+		<PackageReference Include="Refit.HttpClientFactory.Reflection" />
 	</ItemGroup>
 
 	<ItemGroup>

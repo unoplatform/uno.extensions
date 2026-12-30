@@ -1,4 +1,8 @@
 <Project>
+	<PropertyGroup>
+		<!-- Uno.Sdk otherwise pins Logging.Console below the version required by Microsoft.Extensions.Hosting. -->
+		<MicrosoftLoggingVersion>10.0.16</MicrosoftLoggingVersion>
+	</PropertyGroup>
 	<ItemGroup>
 		<PackageVersion Include="Uno.Extensions.Aspire" Version="$(AspireE2EPackageVersion)" />
 		<PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.20.1" />
