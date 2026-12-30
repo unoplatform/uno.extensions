@@ -158,4 +158,45 @@ public class Given_ActiveRouteVmRefresh
 			await host.StopAsync();
 		}
 	}
+
+	/// <summary>
+	/// A route resolved by name leaves the route table when hot reload rebuilds it. Its view model must still be
+	/// recognized in the delta (#3353 stopped the delta itself from adding such routes back).
+	/// </summary>
+	[TestMethod]
+	public async Task When_ActiveRouteIsImplicitAndViewModelInDelta_Then_ViewModelRebuiltInPlace()
+	{
+		var window = new Window();
+		var host = await window.InitializeNavigationAsync(
+			buildHost: async () => UnoHost
+				.CreateDefaultBuilder(typeof(Given_ActiveRouteVmRefresh).Assembly)
+				.UseNavigation(viewRouteBuilder: (_, _) => { })
+				.Build(),
+			initialRoute: "ImplicitRoute");
+
+		try
+		{
+			var root = (ContentControl)window.Content!;
+			ImplicitRoutePage? CurrentPage() =>
+				((root.Content as FrameView)?.FindName("NavigationFrame") as Frame)?.Content as ImplicitRoutePage;
+
+			using var cts = new CancellationTokenSource(Timeout);
+			await UIHelper.WaitFor(() => CurrentPage()?.DataContext is ImplicitRouteViewModel, cts.Token);
+			var page = CurrentPage()!;
+			var originalVm = page.DataContext;
+
+			var context = NavigationRouteUpdateHandler.ActiveContexts.Last(ctx => ctx.Resolver is not null);
+			context.Resolver!.Rebuild();
+			NavigationRouteUpdateHandler.ScheduleCascadeForAllContextsIfRouteRelevant([typeof(ImplicitRouteViewModel)]);
+
+			await UIHelper.WaitFor(
+				() => page.DataContext is ImplicitRouteViewModel vm && !ReferenceEquals(vm, originalVm),
+				cts.Token);
+			CurrentPage().Should().BeSameAs(page, "the refresh re-creates the view model only");
+		}
+		finally
+		{
+			await host.StopAsync();
+		}
+	}
 }
