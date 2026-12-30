@@ -248,6 +248,11 @@ public abstract class ControlNavigator : Navigator
 	/// </remarks>
 	protected virtual bool IsNullShowResultExpected => false;
 
+	/// <summary>
+	/// Whether another region shows the view for the routes this navigator handles.
+	/// </summary>
+	internal bool DelegatesView => IsNullShowResultExpected;
+
 	// The most recent NavigationRequest whose Show() resolved to null because
 	// the target view type could not be created — typically the type doesn't
 	// exist yet in the loaded assembly (hot-reload scaffolding).
