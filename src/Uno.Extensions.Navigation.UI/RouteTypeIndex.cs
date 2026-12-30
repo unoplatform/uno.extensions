@@ -1,4 +1,5 @@
-﻿using System.Diagnostics.CodeAnalysis;
+﻿using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.Loader;
 
@@ -28,6 +29,34 @@ internal static class RouteTypeIndex
 	}
 
 	/// <summary>
+	/// Adds to <paramref name="index"/> the classes of <paramref name="types"/> that <see cref="For"/> would have indexed
+	/// for <paramref name="anchor"/>. As there, a type of the own context wins over a same-named type of the default one.
+	/// </summary>
+	internal static void Add(IDictionary<string, Type> index, Assembly anchor, IEnumerable<Type> types)
+	{
+		var newTypes = types.Where(t => t.IsClass && !(index.TryGetValue(t.Name, out var known) && known == t)).ToArray();
+		if (newTypes.Length == 0)
+		{
+			return;
+		}
+
+		var ownContext = AssemblyLoadContext.GetLoadContext(anchor) ?? AssemblyLoadContext.Default;
+		var assemblies = OwnAndDefaultContextAssemblies(ownContext).Where(IsIndexed).ToHashSet();
+		foreach (var type in newTypes.Where(t => assemblies.Contains(t.Assembly)))
+		{
+			if (!index.TryAdd(type.Name, type) && IsOwn(type) && !IsOwn(index[type.Name]))
+			{
+				index[type.Name] = type;
+			}
+		}
+
+		bool IsOwn(Type type) => AssemblyLoadContext.GetLoadContext(type.Assembly) == ownContext;
+	}
+
+	private static bool IsIndexed(Assembly assembly)
+		=> !(assembly.FullName ?? string.Empty).StartsWith("_") && !AssemblyExtensions.IsExcluded(assembly);
+
+	/// <summary>
 	/// The assemblies of <paramref name="ownContext"/>, followed by those of the default context.
 	/// </summary>
 	/// <remarks>
@@ -55,14 +84,10 @@ internal static class RouteTypeIndex
 	[RequiresUnreferencedCode("From Assembly.GetTypes(): Types might be removed")]
 	private static IDictionary<string, Type> Build(IEnumerable<Assembly> assemblies, Action<Assembly, Exception>? onTypeLoadFailure)
 	{
-		var types = new Dictionary<string, Type>();
-		foreach (var asb in assemblies)
+		// Hot reload adds to the index while a navigation may read it from another thread.
+		var types = new ConcurrentDictionary<string, Type>();
+		foreach (var asb in assemblies.Where(IsIndexed))
 		{
-			if ((asb.FullName ?? string.Empty).StartsWith("_") || AssemblyExtensions.IsExcluded(asb))
-			{
-				continue;
-			}
-
 			var asbTypes = asb.SafeGetTypes(out var error);
 			foreach (var t in asbTypes.Where(t => t.IsClass))
 			{

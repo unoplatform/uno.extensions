@@ -3,7 +3,9 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -156,6 +158,107 @@ public class Given_ActiveRouteVmRefresh
 		finally
 		{
 			await host.StopAsync();
+		}
+	}
+
+	/// <summary>
+	/// A route that is not registered leaves the route table each time hot reload rebuilds it. Its view model must
+	/// still be recognized in the delta, however the route got it.
+	/// </summary>
+	[TestMethod]
+	[DataRow("ImplicitRoute", DisplayName = "Path without the view suffix")]
+	[DataRow("ImplicitRoutePage", DisplayName = "Path with the view suffix")]
+	public Task When_ActiveRouteIsImplicitAndViewModelInDelta_Then_ViewModelRebuiltInPlace(string route)
+		=> AssertViewModelRebuiltInPlace<ImplicitRouteViewModel>(route, _ => { });
+
+	[TestMethod]
+	public Task When_ActiveRouteComesFromViewMapAndViewModelInDelta_Then_ViewModelRebuiltInPlace()
+		=> AssertViewModelRebuiltInPlace<DashboardViewModel>(
+			"ImplicitRoute",
+			views => views.Register(new ViewMap<ImplicitRoutePage, DashboardViewModel>()));
+
+	private static Task AssertViewModelRebuiltInPlace<TViewModel>(string route, Action<IViewRegistry> registerViews)
+		=> RunImplicitRouteAppAsync(route, registerViews, async (_, frame, ct) =>
+		{
+			await UIHelper.WaitFor(() => (frame.Content as ImplicitRoutePage)?.DataContext is TViewModel, ct);
+			var page = (ImplicitRoutePage)frame.Content;
+			var originalVm = page.DataContext;
+
+			NavigationRouteUpdateHandler.UpdateApplication([typeof(TViewModel)]);
+
+			await UIHelper.WaitFor(() => page.DataContext is TViewModel && !ReferenceEquals(page.DataContext, originalVm), ct);
+			frame.Content.Should().BeSameAs(page, "the refresh re-creates the view model only");
+		});
+
+	/// <summary>
+	/// The walk over the live regions must not warn about the shown route: nobody navigated.
+	/// </summary>
+	[TestMethod]
+	public Task When_ActiveRouteIsImplicitWithoutViewModel_Then_UnrelatedDeltaWarnsNothing()
+		=> RunImplicitRouteAppAsync("TabThree", _ => { }, async (logs, frame, ct) =>
+		{
+			await UIHelper.WaitFor(() => frame.Content is TabThreePage, ct);
+			logs.Entries.Should().Contain(
+				e => e.Level == LogLevel.Warning && e.Message.Contains("Could not resolve type for path 'TabThree'"),
+				"navigating to the page logs the missing view model, which proves the logger is wired");
+			logs.Entries.Clear();
+
+			NavigationRouteUpdateHandler.UpdateApplication([typeof(HotReloadTarget)]);
+
+			// The walk is already queued on this dispatcher, so it has run once this callback does.
+			var walked = new TaskCompletionSource();
+			frame.DispatcherQueue.TryEnqueue(walked.SetResult);
+			await walked.Task.WaitAsync(ct);
+
+			logs.Entries.Where(e => e.Level >= LogLevel.Warning).Select(e => e.Message)
+				.Should().BeEmpty("the hot reload did not touch the page and nothing navigated");
+		});
+
+	private static async Task RunImplicitRouteAppAsync(
+		string route,
+		Action<IViewRegistry> registerViews,
+		Func<CapturingLoggerProvider, Frame, CancellationToken, Task> act)
+	{
+		using var cts = new CancellationTokenSource(Timeout);
+		var logs = new CapturingLoggerProvider();
+		var window = UnitTestsUIContentHelper.CurrentTestWindow!;
+		var root = new ContentControl
+		{
+			HorizontalContentAlignment = HorizontalAlignment.Stretch,
+			VerticalContentAlignment = VerticalAlignment.Stretch,
+		};
+
+		UnitTestsUIContentHelper.SaveOriginalContent();
+		window.Content = root;
+
+		IHost? host = null;
+		try
+		{
+			host = await window.InitializeNavigationAsync(
+				buildHost: async () => UnoHost
+					.CreateDefaultBuilder(typeof(Given_ActiveRouteVmRefresh).Assembly)
+					.ConfigureServices(services => services.AddLogging(logging => logging
+						.SetMinimumLevel(LogLevel.Trace)
+						.AddProvider(logs)))
+					.UseNavigation(viewRouteBuilder: (views, _) => registerViews(views))
+					.Build(),
+				navigationRoot: root,
+				initialRoute: route);
+
+			Frame? frame = null;
+			await UIHelper.WaitFor(
+				() => (frame = (root.Content as FrameView)?.FindName("NavigationFrame") as Frame) is not null,
+				cts.Token);
+
+			await act(logs, frame!, cts.Token);
+		}
+		finally
+		{
+			if (host is not null)
+			{
+				await host.StopAsync();
+			}
+			UnitTestsUIContentHelper.RestoreOriginalContent();
 		}
 	}
 }

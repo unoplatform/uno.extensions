@@ -83,7 +83,7 @@ public class RouteResolver : IRouteResolver
 	/// Called by the C# hot-reload handler after the route builder delegate is
 	/// re-invoked with updated code.
 	/// </summary>
-	internal void Rebuild()
+	internal virtual void Rebuild()
 	{
 		Mappings.Clear();
 
@@ -224,6 +224,20 @@ public class RouteResolver : IRouteResolver
 		return Mappings.FirstOrDefault(x => x.Path == path);
 
 	}
+
+	/// <summary>
+	/// Finds the route at <paramref name="path"/> among the current mappings, without making one up from its name.
+	/// </summary>
+	internal virtual RouteInfo? FindExistingByPath(string path)
+		=> InternalFindByPath(path);
+
+	/// <summary>
+	/// Finds the route of <paramref name="viewModelType"/> among the current mappings, without making one up from its name.
+	/// </summary>
+	internal virtual RouteInfo? FindExistingByViewModel(
+		[DynamicallyAccessedMembers(Uno.Extensions.Diagnostics.Annotations.ViewModelRequirements)]
+		Type viewModelType)
+		=> InternalFindByViewModel(viewModelType).FirstOrDefault();
 
 	private RouteInfo? BestNavigatorRouteInfo(RouteInfo[] maps, INavigator? navigator)
 	{

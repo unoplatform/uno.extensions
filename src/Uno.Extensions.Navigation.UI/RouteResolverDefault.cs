@@ -17,6 +17,10 @@ public class RouteResolverDefault : RouteResolver
 
 	private string loadedTypesScope = string.Empty;
 
+	private readonly HashSet<string> implicitPaths = new();
+
+	private bool isRestoringImplicitRoutes;
+
 	public RouteResolverDefault(
 		ILogger<RouteResolverDefault> logger,
 		IRouteRegistry routes,
@@ -39,6 +43,14 @@ public class RouteResolverDefault : RouteResolver
 		return map.Any() ? map : DefaultMapping(viewModel: viewModel);
 	}
 
+	internal override RouteInfo? FindExistingByPath(string path)
+		=> base.InternalFindByPath(path);
+
+	internal override RouteInfo? FindExistingByViewModel(
+		[DynamicallyAccessedMembers(Uno.Extensions.Diagnostics.Annotations.ViewModelRequirements)]
+		Type viewModelType)
+		=> base.InternalFindByViewModel(viewModelType).FirstOrDefault();
+
 	protected override RouteInfo[] InternalFindByView(Type? view)
 	{
 		var map = base.InternalFindByView(view);
@@ -59,9 +71,35 @@ public class RouteResolverDefault : RouteResolver
 			// routemap may already be added to the Mappings table, so remove it.
 			Mappings.Remove(route => route.Path == routeMap.Path);
 			Mappings.Add(routeMap);
+			if (routeMap.RenderView is not null || routeMap.ViewModel is not null)
+			{
+				implicitPaths.Add(routeMap.Path);
+			}
 			return new[] { routeMap };
 		}
 		return Array.Empty<RouteInfo>();
+	}
+
+	/// <summary>
+	/// Rebuilds the registered routes, then resolves again the implicit routes that navigation already found.
+	/// Nothing navigates here, so what is still missing is not a warning.
+	/// </summary>
+	internal override void Rebuild()
+	{
+		base.Rebuild();
+
+		isRestoringImplicitRoutes = true;
+		try
+		{
+			foreach (var path in implicitPaths.Where(p => FindExistingByPath(p) is null).ToArray())
+			{
+				DefaultMapping(path: path);
+			}
+		}
+		finally
+		{
+			isRestoringImplicitRoutes = false;
+		}
 	}
 
 	protected virtual RouteInfo? InternalDefaultMapping(
@@ -200,7 +238,12 @@ public class RouteResolverDefault : RouteResolver
 				}
 			}
 		}
-		if (Logger.IsEnabled(LogLevel.Warning))
+		if (isRestoringImplicitRoutes)
+		{
+			if (Logger.IsEnabled(LogLevel.Debug))
+				Logger.LogDebugMessage($"Auto-resolve: No type found again for path '{path}' after a route rebuild");
+		}
+		else if (Logger.IsEnabled(LogLevel.Warning))
 			Logger.LogWarningMessage($"Navigation failed: Could not resolve type for path '{path}'. Searched {loadedTypesScope}; types in any other load context need an explicit ViewMap/RouteMap.");
 
 		return null;
@@ -271,6 +314,18 @@ public class RouteResolverDefault : RouteResolver
 	{
 		[RequiresUnreferencedCode("From Assembly.GetTypes(): Types might be removed")]
 		get => LazyInitializer.EnsureInitialized(ref loadedTypes, ref loadedTypesLock, IndexLoadedTypes);
+	}
+
+	/// <summary>
+	/// Lets the by-name lookup find the types that a hot reload added after the index was built.
+	/// </summary>
+	internal void IndexUpdatedTypes(Type[] updatedTypes)
+	{
+		// An index that is not built yet will find these types by itself.
+		if (loadedTypes is { } types)
+		{
+			RouteTypeIndex.Add(types, typeof(RouteResolverDefault).Assembly, updatedTypes);
+		}
 	}
 
 	[RequiresUnreferencedCode("From Assembly.GetTypes(): Types might be removed")]

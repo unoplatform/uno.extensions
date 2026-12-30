@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -198,6 +199,118 @@ public partial class Given_NavigationRouteUpdateHandler
 			"the registered route has no view model; a view-typed ViewModel here is route-table corruption");
 	}
 
+	/// <summary>
+	/// Apps use <see cref="RouteResolverDefault"/> or <see cref="MappedRouteResolver"/> (MVUX), whose public lookups
+	/// fall back to a route made up from the type name. The plain <see cref="RouteResolver"/> has no such fallback.
+	/// </summary>
+	[TestMethod]
+	public void When_DeltaHasTypesThatAreNotRoutes_Then_NothingIsWarnedAndRouteTableIsUnchanged()
+	{
+		var logs = new CapturingLoggerProvider();
+		var resolver = CreateMappedResolver(logs);
+		var routesBefore = resolver.Routes;
+		logs.Entries.Should().Contain(e => e.Message.Contains("RouteResolver constructed"), "the resolver must log to this provider");
+
+		ProcessDelta([typeof(GeneratedXamlPartial), typeof(NoteItem), typeof(SettingsModel)], resolver);
+
+		logs.Entries.Where(e => e.Level >= LogLevel.Warning).Select(e => e.Message).Should().BeEmpty(
+			"a type of the delta that is not a route is not a failed navigation");
+		resolver.Routes.Should().Equal(routesBefore, "asking about a type must not make it a route");
+	}
+
+	[TestMethod]
+	public void When_DeltaHasUnregisteredViewModelNamedLikeARoute_Then_RegisteredRouteIsKept()
+	{
+		var services = new ServiceCollection();
+		var views = new ViewRegistry(services);
+		var routes = new RouteRegistry(services);
+		var home = new ViewMap<HomePage>();
+		views.Register(home);
+		routes.Register(new RouteMap("Home", View: home, Nested: [new RouteMap("Child")]));
+		var resolver = new RouteResolverDefault(NullLogger<RouteResolverDefault>.Instance, routes, views);
+
+		ProcessDelta([typeof(HomeModel)], resolver);
+
+		var route = resolver.FindByPath("Home")!;
+		route.RenderView.Should().Be(typeof(HomePage));
+		route.Nested.Select(r => r.Path).Should().Equal(["Child"],
+			"'HomeModel' is not registered, so it must not replace the registered 'Home' route");
+	}
+
+	[TestMethod]
+	public void When_DeltaHasClassWithTheNameOfARoute_Then_RegisteredRouteIsKept()
+	{
+		var services = new ServiceCollection();
+		var views = new MappedViewRegistry(services, new Dictionary<Type, Type>());
+		var routes = new RouteRegistry(services);
+		var product = new ViewMap<ProductPage>();
+		views.Register(product);
+		routes.Register(new RouteMap("Product", View: product, Nested: [new RouteMap("Child")]));
+		var resolver = new MappedRouteResolver(NullLogger<MappedRouteResolver>.Instance, routes, views);
+
+		ProcessDelta([typeof(Product)], resolver);
+
+		resolver.FindByPath("Product")!.Nested.Select(r => r.Path).Should().Equal(["Child"],
+			"the 'Product' data class is not the 'Product' route");
+	}
+
+	[TestMethod]
+	public void When_ImplicitMappingIsEnabled_Then_CascadeIsAllowedForUnregisteredType()
+	{
+		var resolver = CreateMappedResolver(new CapturingLoggerProvider());
+
+		NavigationRouteUpdateHandler.ShouldCascadeForUpdatedTypes([typeof(NoteItem)], resolver).Should().BeTrue(
+			"the delta that adds a route to the route builder lists the type holding the builder, not the route's types");
+	}
+
+	[TestMethod]
+	public void When_ImplicitMappingIsEnabledAndDeltaIsEmpty_Then_CascadeIsSkipped()
+	{
+		var resolver = CreateMappedResolver(new CapturingLoggerProvider());
+
+		NavigationRouteUpdateHandler.ShouldCascadeForUpdatedTypes([], resolver).Should().BeFalse();
+	}
+
+	[TestMethod]
+	public void When_ImplicitMappingIsDisabled_Then_CascadeFollowsRegisteredTypes()
+	{
+		var resolver = CreateMappedResolver(new CapturingLoggerProvider());
+		resolver.ReturnImplicitMapping = false;
+
+		NavigationRouteUpdateHandler.ShouldCascadeForUpdatedTypes([typeof(NoteItem)], resolver).Should().BeFalse();
+		NavigationRouteUpdateHandler.ShouldCascadeForUpdatedTypes([typeof(RegisteredPage)], resolver).Should().BeTrue();
+		NavigationRouteUpdateHandler.ShouldCascadeForUpdatedTypes([typeof(MappedModel)], resolver).Should().BeTrue();
+	}
+
+	private static void ProcessDelta(Type[] updatedTypes, RouteResolver resolver)
+	{
+		NavigationRouteUpdateHandler.ShouldCascadeForUpdatedTypes(updatedTypes, resolver);
+		NavigationRouteUpdateHandler.CollectUpdatedViewModels(updatedTypes, resolver);
+	}
+
+	private static ProbeMappedRouteResolver CreateMappedResolver(CapturingLoggerProvider logs)
+	{
+		var services = new ServiceCollection();
+		var views = new MappedViewRegistry(services, new Dictionary<Type, Type>
+		{
+			[typeof(MappedModel)] = typeof(BindableMappedModel),
+		});
+		var routes = new RouteRegistry(services);
+		views.Register(new ViewMap<RegisteredPage, MappedModel>());
+		routes.Register(new RouteMap("Mapped", View: views.FindByViewModel<MappedModel>()));
+
+		var loggerFactory = LoggerFactory.Create(builder => builder.AddProvider(logs).SetMinimumLevel(LogLevel.Trace));
+		return new ProbeMappedRouteResolver(loggerFactory.CreateLogger<MappedRouteResolver>(), routes, views);
+	}
+
+	private sealed class ProbeMappedRouteResolver(
+		ILogger<MappedRouteResolver> logger,
+		IRouteRegistry routes,
+		MappedViewRegistry views) : MappedRouteResolver(logger, routes, views)
+	{
+		public RouteInfo[] Routes => [.. Mappings];
+	}
+
 	private static RouteResolver CreateResolver()
 	{
 		var services = new ServiceCollection();
@@ -220,6 +333,30 @@ public partial class Given_NavigationRouteUpdateHandler
 	}
 
 	private sealed class GeneratedXamlPartial
+	{
+	}
+
+	private sealed class NoteItem
+	{
+	}
+
+	private sealed class SettingsModel
+	{
+	}
+
+	private sealed class HomePage
+	{
+	}
+
+	private sealed class HomeModel
+	{
+	}
+
+	private sealed class ProductPage
+	{
+	}
+
+	private sealed class Product
 	{
 	}
 

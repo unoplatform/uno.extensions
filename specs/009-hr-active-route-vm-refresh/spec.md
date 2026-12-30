@@ -53,9 +53,10 @@ entangling `updatedTypes` into the cascade's conflict check:
 cascade and retry walks, runs a third walk:
 
 1. `CollectUpdatedViewModels(updatedTypes, resolver)` maps each updated type to the view-model type
-   the (just-rebuilt) route table associates with it, via `RouteResolver.FindByViewModel`. Going
+   the (just-rebuilt) route table associates with it, via `RouteResolver.FindExistingByViewModel`
+   (table only, no by-name fallback: spec 032). Going
    through the resolver — instead of comparing raw types — makes the MVUX case work:
-   `MappedRouteResolver.InternalFindByViewModel` translates a model type (`OverviewModel`, which is
+   `MappedRouteResolver` translates a model type (`OverviewModel`, which is
    what the delta contains) to its generated bindable view model (which is what
    `RouteInfo.ViewModel` holds).
 2. `RefreshUpdatedActiveRoutesFromRoot` walks the live region tree; every region whose navigator's

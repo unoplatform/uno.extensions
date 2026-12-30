@@ -74,12 +74,9 @@ internal static class NavigationVisibilityUpdateHandler
 		{
 			newRegion.MarkReplacedByHotReload();
 
-			// Only trigger a route cascade when at least one updated type is a
-			// navigation-registered view or view-model.  A XAML-only HR cycle
-			// (e.g. a Text or colour change) replaces the element instance but
-			// does not add new routes; cascading here re-mounts the page and
-			// lets x:Uid resolution overwrite property edits that Hot Design
-			// just wrote, making them appear to revert.  See studio.live#2293.
+			// With implicit mapping off, a XAML-only edit (e.g. a Text or colour change)
+			// must not cascade: it re-mounts the page and lets x:Uid resolution overwrite
+			// the property that Hot Design just wrote. See studio.live#2293.
 			NavigationRouteUpdateHandler.ScheduleCascadeForAllContextsIfRouteRelevant(updatedTypes);
 		}
 

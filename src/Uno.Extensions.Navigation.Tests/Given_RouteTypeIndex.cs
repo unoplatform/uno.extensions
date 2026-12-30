@@ -155,6 +155,28 @@ public class Given_RouteTypeIndex
 		}
 	}
 
+	[TestMethod]
+	public void When_TypeIsAddedToOwnLoadContext_Then_ItWinsOverIndexedDefaultType()
+	{
+		var appContext = new AssemblyLoadContext("AppLoadContextWithAddedType", isCollectible: true);
+		try
+		{
+			var appAssembly = LoadEmittedAssembly(appContext, "AppWithAddedType", "AppWithAddedTypeModel");
+			var index = IndexFor(appAssembly);
+			index[nameof(DefaultLoadContextOnlyModel)].Should().Be(typeof(DefaultLoadContextOnlyModel));
+			var added = LoadEmittedAssembly(appContext, "AddedTypes", nameof(DefaultLoadContextOnlyModel)).GetTypes()[0];
+
+			RouteTypeIndex.Add(index, appAssembly, [added]);
+			RouteTypeIndex.Add(index, appAssembly, [typeof(DefaultLoadContextOnlyModel)]);
+
+			index[nameof(DefaultLoadContextOnlyModel)].Should().Be(added, "the app's own type wins, as when the index is built");
+		}
+		finally
+		{
+			appContext.Unload();
+		}
+	}
+
 	private static IDictionary<string, Type> IndexFor(Assembly anchor)
 		=> RouteTypeIndex.For(anchor).Types;
 
