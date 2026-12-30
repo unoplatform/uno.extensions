@@ -791,6 +791,10 @@ public class Navigator : INavigator, IInstance<IServiceProvider>
 
 			if (Region.Children.Count == 0)
 			{
+				// Park before any await: a child region that attaches in the meantime must
+				// find the request, or nothing resumes it (spec 006).
+				var isParked = TryParkPendingChildRequest(request);
+
 				// The "no children to forward" condition is a true misconfiguration
 				// in steady state, but during HR cold-start it's the symptom of a
 				// transient race: the parent navigator forwards the request while
@@ -803,8 +807,9 @@ public class Navigator : INavigator, IInstance<IServiceProvider>
 				// to Debug so the bundle doesn't fill up with the same race-symptom
 				// across every HR delta. An empty route is the normal case for a
 				// page without nested regions (the route was fully consumed), so it
-				// is not a misconfiguration either. Real misconfigurations (unconsumed
-				// route, no pending retry) still surface at Warning.
+				// is not a misconfiguration either. Nor is a selector (TabBar) whose
+				// sibling region shows the view (spec 004). Real misconfigurations
+				// (unconsumed route, no pending retry) still surface at Warning.
 				var inPendingRetry = (Region.Navigator() as ControlNavigator)?.HasPendingFailedRequest ?? false;
 				if (inPendingRetry)
 				{
@@ -822,13 +827,27 @@ public class Navigator : INavigator, IInstance<IServiceProvider>
 				}
 				else if (Logger.IsEnabled(LogLevel.Warning))
 				{
+					if (await IsHandedToSiblingRegionAsync(request.Route))
+					{
+						if (Logger.IsEnabled(LogLevel.Debug))
+						{
+							Logger.LogDebugMessage($"Region '{Region.Name}' has no children - a sibling region is expected to show route '{request.Route.Base}' (request stays parked)");
+						}
+
+						return default;
+					}
+
 					// Log Route.Base (not Route.ToString()) — the full Route renders
 					// Query() built from Data, which can carry tokens or PII that
 					// must never appear in Uno.Extensions.* log output.
 					Logger.LogWarningMessage($"Region '{Region.Name}' has no children to forward request to (route: '{request.Route.Base}', view loaded: {Region.View?.IsLoaded})");
 				}
 
-				ParkPendingChildRequest(request);
+				if (isParked)
+				{
+					LogParkedChildRequest(request);
+				}
+
 				return default;
 			}
 			if (Logger.IsEnabled(LogLevel.Trace)) Logger.LogTraceMessage($"Region has {Region.Children.Count} children");
@@ -840,6 +859,51 @@ public class Navigator : INavigator, IInstance<IServiceProvider>
 			await PostNavigateAsync();
 		}
 	}
+
+	/// <summary>
+	/// Whether this region only selects an item (TabBar, NavigationView) and a sibling region is
+	/// expected to show the view for <paramref name="route"/>. A heuristic that only picks a log
+	/// level. See spec 004, "Forwarding stage".
+	/// </summary>
+	private async Task<bool> IsHandedToSiblingRegionAsync(Route route)
+	{
+		if (this is not ControlNavigator { DelegatesView: true } ||
+			Region.Parent is not { } parent)
+		{
+			return false;
+		}
+
+		return await Dispatcher.ExecuteAsync(async ct =>
+		{
+			// Catch inside the delegate: a queued delegate that throws also rethrows on the
+			// dispatcher, where nothing can handle it.
+			try
+			{
+				return parent.Children.Any(sibling => sibling != Region && ShowsForwardedRoute(sibling, parent, route))
+					&& await ParentCanNavigate(route);
+			}
+			catch (Exception ex)
+			{
+				// Never fail the navigation for a log level. Type only: the message can come from
+				// an app's navigator and carry route data.
+				if (Logger.IsEnabled(LogLevel.Debug))
+				{
+					Logger.LogDebugMessage($"Unable to determine whether a sibling region shows route '{route.Base}': {ex.GetType().Name}");
+				}
+
+				return false;
+			}
+		}, CancellationToken.None);
+	}
+
+	private static bool ShowsForwardedRoute(IRegion region, IRegion parent, Route route)
+		=> region.ReceivesForwardedRoute(route, parent.Navigator()?.Route) &&
+			(HasOwnView(region.Navigator()) ||
+				region.Children.Any(child => ShowsForwardedRoute(child, region, route)));
+
+	// Composite regions and selectors only pass the route on.
+	private static bool HasOwnView(INavigator? navigator)
+		=> navigator is not null && !navigator.IsComposite() && navigator is not ControlNavigator { DelegatesView: true };
 
 	private async Task<NavigationResponse?> ForwardToChildrenAsync(NavigationRequest request)
 	{
@@ -868,15 +932,7 @@ public class Navigator : INavigator, IInstance<IServiceProvider>
 		}
 		#endregion
 
-		var children = Region.Children.Where(region =>
-									// Unnamed child regions
-									string.IsNullOrWhiteSpace(region.Name)   // Required for Test: Given_PageNavigation.When_PageNavigationXAML
-																			 // Regions whose name matches the next route segment
-									|| region.Name == request.Route.Base    // Required for Test: Given_Apps_Commerce.When_Commerce_Responsive
-																			// Regions whose name matches the current route
-																			// eg currently selected tab
-									|| region.Name == Route?.Base // Required for Test: Given_ContentDialog.When_ComplexContentDialog
-									).ToArray();
+		var children = Region.Children.Where(region => region.ReceivesForwardedRoute(request.Route, Route)).ToArray();
 		if (children.Length == 0)
 		{
 			// The child set can empty out while the request is in flight: ViewUnloaded
@@ -906,12 +962,25 @@ public class Navigator : INavigator, IInstance<IServiceProvider>
 
 	private void ParkPendingChildRequest(NavigationRequest request)
 	{
+		if (TryParkPendingChildRequest(request))
+		{
+			LogParkedChildRequest(request);
+		}
+	}
+
+	private bool TryParkPendingChildRequest(NavigationRequest request)
+	{
 		if (request.Route.IsBackOrCloseNavigation())
 		{
-			return;
+			return false;
 		}
 
 		_pendingChildRequest = request;
+		return true;
+	}
+
+	private void LogParkedChildRequest(NavigationRequest request)
+	{
 		if (Logger.IsEnabled(LogLevel.Information))
 		{
 			// Route.Base only — the full Route renders Query()/Data which can carry PII.

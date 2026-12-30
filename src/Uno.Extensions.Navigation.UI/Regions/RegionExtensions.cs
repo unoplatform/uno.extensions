@@ -17,6 +17,19 @@ public static class RegionExtensions
 		(region.Name == parentRoute?.Base);  // Where an un-named region is nested, the name is updated to the current route
 
 	/// <summary>
+	/// Whether a parent region that is on <paramref name="parentRoute"/> forwards
+	/// <paramref name="route"/> to this child region
+	/// </summary>
+	/// <param name="region">The child region</param>
+	/// <param name="route">The route being forwarded</param>
+	/// <param name="parentRoute">The current route of the parent region</param>
+	/// <returns>True if the child region receives the route</returns>
+	internal static bool ReceivesForwardedRoute(this IRegion region, Route route, Route? parentRoute) =>
+		string.IsNullOrWhiteSpace(region.Name) ||   // Required for Test: Given_PageNavigation.When_PageNavigationXAML
+		region.Name == route.Base ||                // Required for Test: Given_Apps_Commerce.When_Commerce_Responsive
+		region.Name == parentRoute?.Base;           // eg currently selected tab. Required for Test: Given_ContentDialog.When_ComplexContentDialog
+
+	/// <summary>
 	/// Returns the root region at the top of the region hierarchy
 	/// </summary>
 	/// <param name="region">The start point of the hierarchy search</param>
