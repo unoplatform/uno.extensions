@@ -5,7 +5,7 @@
 		<WinAppSdkVersion>2.5.1</WinAppSdkVersion>
 		<!-- Matches what the pinned Uno.Sdk.Private supplies; Uno.Extensions.Hosting.WinUI now requires it. -->
 		<WinAppSdkBuildToolsVersion>10.0.28000.2957</WinAppSdkBuildToolsVersion>
-		<MicrosoftLoggingVersion>10.0.14</MicrosoftLoggingVersion>
+		<MicrosoftLoggingVersion>10.0.16</MicrosoftLoggingVersion>
 		<WindowsCompatibilityVersion>8.0.15</WindowsCompatibilityVersion>
 		<MicrosoftIdentityClientVersion>4.92.0</MicrosoftIdentityClientVersion>
 		<CommunityToolkitMvvmVersion>8.4.2</CommunityToolkitMvvmVersion>
