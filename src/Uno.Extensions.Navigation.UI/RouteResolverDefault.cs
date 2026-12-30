@@ -91,12 +91,9 @@ public class RouteResolverDefault : RouteResolver
 		isRestoringImplicitRoutes = true;
 		try
 		{
-			foreach (var path in implicitPaths.ToArray())
+			foreach (var path in implicitPaths.Where(p => FindExistingByPath(p) is null).ToArray())
 			{
-				if (FindExistingByPath(path) is null)
-				{
-					DefaultMapping(path: path);
-				}
+				DefaultMapping(path: path);
 			}
 		}
 		finally
